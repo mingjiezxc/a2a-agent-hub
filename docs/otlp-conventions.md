@@ -1,0 +1,84 @@
+# OTLP conventions
+
+The hub exports **traces and metrics** over OTLP/HTTP. Set
+`OTEL_EXPORTER_OTLP_ENDPOINT` (for example `http://192.168.188.103:4318`).
+An empty endpoint disables export; export failures never block a request.
+
+## Resource
+
+| attribute | value |
+|---|---|
+| `service.name` | `OTEL_SERVICE_NAME` (default `a2a-agent-hub`) |
+| `service.version` | build version |
+| `deployment.environment` | `APP_ENV` |
+
+## Required attributes
+
+These exact keys are required by the product spec and must be present on every
+chat/tool span (empty string when unknown):
+
+| attribute | example | notes |
+|---|---|---|
+| `user_id` | `u_01J...` | hub user id (not Lark open_id) |
+| `agent_id` | `ag_01J...` | hub agent id |
+| `tool.name` | `web_search` | MCP or agent-reported tool |
+| `tool.source` | `mcp` / `agent` / `lark` | where the call was observed |
+| `tool.status` | `ok` / `error` | |
+| `gen_ai.usage.input_tokens` | `128` | only when reported |
+| `gen_ai.usage.output_tokens` | `64` | only when reported |
+| `gen_ai.usage.total_tokens` | `192` | only when reported |
+| `gen_ai.usage.source` | `reported` / `unknown` | never estimate |
+
+Additional context: `lark.open_id`, `lark.app_id`, `lark.chat_id`,
+`a2a.task_id`, `a2a.context_id`, `a2a.transport`, `agent.url`, `chat.source`,
+`mcp.server`, `lark.message_id`.
+
+## Span names
+
+| span | when |
+|---|---|
+| `chat.turn` | one user/agent turn (root for web/Lark/MCP chat) |
+| `a2a.resolve_card` | card fetch/refresh |
+| `a2a.send_streaming_message` | outbound A2A streaming call |
+| `mcp.authenticate` | PAT verification on `/mcp` |
+| `mcp.tool.call` | core or upstream MCP tool invocation |
+| `lark.message.handle` | inbound bot event handling |
+| `lark.card.create` / `lark.card.update` / `lark.card.finalize` | CardKit calls |
+| `auth.lark.login` | OAuth start/callback |
+
+## Propagation
+
+- Outbound A2A HTTP requests carry W3C `traceparent`/`tracestate`, plus
+  `x-a2a-hub-user-id`, `x-a2a-hub-agent-id`, `x-a2a-hub-turn-id`.
+- Message metadata carries the same identifiers under `a2a_hub` (see
+  `docs/api-contract.md`), so an instrumented agent can attach its own spans to
+  the same trace.
+- Upstream MCP calls get `traceparent` when the server accepts headers.
+
+## Metrics
+
+| metric | type | attributes |
+|---|---|---|
+| `chat_turns_total` | counter | `agent_id`, `source`, `status`, `user_id` (optional) |
+| `chat_turn_duration_seconds` | histogram | `agent_id`, `source` |
+| `gen_ai_tokens_total` | counter | `agent_id`, `type=input\|output\|total`, `user_id` (optional) |
+| `mcp_tool_calls_total` | counter | `agent_id`, `tool`, `status`, `user_id` (optional) |
+| `lark_card_updates_total` | counter | `lark.app_id`, `status` |
+
+`user_id` on metrics is controlled by `OTEL_METRIC_USER_LABELS` (default `true`).
+Disable it if the user count is large and cardinality matters; traces still keep
+`user_id`.
+
+## Usage parsing
+
+The hub looks for usage on A2A `Task`, `TaskStatusUpdateEvent`,
+`TaskArtifactUpdateEvent` and `Message` metadata:
+
+1. `metadata.a2a_hub.usage.{input_tokens,output_tokens,total_tokens}`
+2. `metadata.usage` / `metadata.token_usage` / `metadata.tokens`
+3. flat `prompt_tokens` / `completion_tokens` / `total_tokens`
+4. `gen_ai.usage.input_tokens` / `gen_ai.usage.output_tokens`
+
+Tools are read from `metadata.a2a_hub.tools`, `metadata.tools`, or
+`metadata.tool_calls` (`[{name,status,duration_ms}]`). Anything absent is
+recorded as unknown with zero tokens; the hub does not estimate.

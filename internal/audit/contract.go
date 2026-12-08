@@ -1,0 +1,52 @@
+// Package audit defines the append-only audit contract.
+package audit
+
+import "context"
+
+const (
+	ActionLoginStart       = "auth.login.start"
+	ActionLoginSuccess     = "auth.login.success"
+	ActionLoginFailure     = "auth.login.failure"
+	ActionLogout           = "auth.logout"
+	ActionAdminBootstrap   = "auth.admin.bootstrap"
+	ActionCredentialCreate = "credential.create"
+	ActionCredentialRevoke = "credential.revoke"
+	ActionAgentCreate      = "agent.create"
+	ActionAgentUpdate      = "agent.update"
+	ActionAgentDelete      = "agent.delete"
+	ActionAgentRefresh     = "agent.refresh"
+	ActionLarkAppCreate    = "lark_app.create"
+	ActionLarkAppUpdate    = "lark_app.update"
+	ActionLarkAppDelete    = "lark_app.delete"
+	ActionLarkAppEnable    = "lark_app.enable"
+	ActionLarkAppDisable   = "lark_app.disable"
+	ActionLarkAppTest      = "lark_app.test"
+	ActionMCPAuthSuccess   = "mcp.authenticate.success"
+	ActionMCPAuthFailure   = "mcp.authenticate.failure"
+	ActionMCPToolCall      = "mcp.tool.call"
+	ActionLarkBotMessage   = "lark.bot.message"
+	ActionLarkCardError    = "lark.card.error"
+)
+
+// Event is one audit entry. DetailJSON must already be redacted.
+type Event struct {
+	ActorUserID string
+	ActorType   string // user | token | system | anonymous
+	Action      string
+	TargetType  string
+	TargetID    string
+	Outcome     string // success | failure
+	Reason      string
+	IP          string
+	UserAgent   string
+	DetailJSON  string
+	TraceID     string
+}
+
+type Recorder interface {
+	Record(ctx context.Context, e Event) error
+}
+
+type Noop struct{}
+
+func (Noop) Record(context.Context, Event) error { return nil }

@@ -1,0 +1,21 @@
+services:
+  hub:
+    build:
+      context: .
+      args:
+        VERSION: ${VERSION:-dev}
+    image: a2a-agent-hub:local
+    container_name: a2a-agent-hub
+    restart: unless-stopped
+    env_file:
+      - ${ENV_FILE:-.env}
+    ports:
+      - "${BIND_ADDR:-127.0.0.1}:8788:8788"
+    volumes:
+      - "${DATA_DIR:-./.data}:/data"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8788/healthz"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 10s

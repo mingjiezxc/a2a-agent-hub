@@ -1,0 +1,17 @@
+.git
+.gitignore
+.env
+.env.*
+!.env.example
+.data
+data
+bin
+.gocache
+.gomodcache
+.gopath
+web/node_modules
+web/dist
+internal/webui/dist
+e2e/test-results
+e2e/playwright-report
+*.log

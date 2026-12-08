@@ -1,0 +1,38 @@
+# local secrets / env
+.env
+.env.*
+!.env.example
+*.local
+
+# runtime data
+.data/
+data/
+*.db
+*.db-shm
+*.db-wal
+
+# Go build & caches
+bin/
+.gocache/
+.gomodcache/
+.gopath/
+coverage.out
+
+# Web
+web/node_modules/
+web/dist/
+internal/webui/dist/*
+!internal/webui/dist/.gitkeep
+web/playwright-report/
+web/test-results/
+e2e/test-results/
+e2e/playwright-report/
+
+# misc
+.DS_Store
+*.log
+.tmp*
+
+# pnpm local store (home cache is read-only in the sandbox)
+.pnpm-store/
+.pnpm-cache/

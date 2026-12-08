@@ -1,0 +1,277 @@
+# API contract (frozen for parallel implementation)
+
+Base URL in production: `https://a2a.majorc.eu.org`.
+All browser endpoints are same-origin. JSON responses use this envelope:
+
+```json
+{ "code": 0, "data": {}, "message": "ok", "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736" }
+```
+
+- Success: HTTP 2xx, `code` 0.
+- Failure: non-2xx, `code` one of:
+
+| code | HTTP | meaning |
+|---|---|---|
+| 1001 | 400 | invalid_request / validation |
+| 1002 | 401 | unauthorized |
+| 1003 | 403 | forbidden |
+| 1004 | 404 | not_found |
+| 1005 | 409 | conflict |
+| 1006 | 502 | upstream_error |
+| 1007 | 429 | rate_limited |
+| 1008 | 500 | internal |
+
+`data` may be `null`. `message` is user-facing Chinese where practical.
+
+## Authentication
+
+- **Browser**: `a2a_session` cookie (HttpOnly, SameSite=Lax, Secure on HTTPS).
+  Mutating requests must send `X-CSRF-Token`, equal to the `a2a_csrf` cookie.
+- **MCP**: `Authorization: Bearer ahub_<prefix>_<secret>` on `/mcp` only.
+- Roles: `admin` (manage agents/apps/tokens/audit, see all usage) and `member`
+  (chat, own conversations/tokens, own usage).
+- `GET /api/me`:
+
+```json
+{
+  "user": { "id": "u_...", "open_id": "ou_...", "name": "张三", "avatar_url": "", "email": "", "role": "admin" },
+  "csrf_token": "...",
+  "features": { "dev_login": false, "oauth_enabled": true },
+  "version": "0.1.0"
+}
+```
+
+## Health
+
+- `GET /healthz` → `{ "code": 0, "data": { "status": "ok" } }`
+- `GET /readyz` → DB ping; 503 when not ready.
+- `GET /metrics` → OTLP/Prometheus metrics if enabled (may require bearer).
+
+## Auth endpoints
+
+| Method | Path | Body / query | Notes |
+|---|---|---|---|
+| GET | `/api/auth/lark/start` | `?return_to=/agents` | 302 to Lark authorize; sets OAuth state cookie |
+| GET | `/api/auth/lark/callback` | `?code=&state=` | 302 to `/`; creates session + audit |
+| POST | `/api/auth/dev-login` | optional `{ "name": "dev" }` | only when `AUTH_DEV_LOGIN=1`; creates dev admin |
+| POST | `/api/auth/logout` | — | revokes session, audit |
+| GET | `/api/me` | — | current principal |
+
+## Agents
+
+Agent object (never includes secrets):
+
+```json
+{
+  "id": "ag_...",
+  "name": "Research Agent",
+  "description": "...",
+  "url": "https://agent.example.com",
+  "card_url": "https://agent.example.com/.well-known/agent-card.json",
+  "protocol_version": "1.0",
+  "transport": "JSONRPC",
+  "status": "online",
+  "status_detail": "",
+  "auth_type": "none",
+  "auth_header_name": "",
+  "has_auth": false,
+  "skills": [{ "id": "web", "name": "Web search", "description": "", "tags": [] }],
+  "capabilities": { "streaming": true, "pushNotifications": false, "extendedAgentCard": false },
+  "interfaces": [{ "url": "https://agent.example.com", "transport": "JSONRPC", "protocolVersion": "1.0" }],
+  "mcp_server_count": 0,
+  "created_at": "2026-12-09T00:00:00Z",
+  "updated_at": "2026-12-09T00:00:00Z",
+  "last_checked_at": "2026-12-09T00:00:00Z"
+}
+```
+
+| Method | Path | Body | Notes |
+|---|---|---|---|
+| GET | `/api/agents` | — | all authenticated users |
+| POST | `/api/agents` | `{ "name"?, "description"?, "url", "auth": { "type": "none\|bearer\|header", "header_name"?, "token"? } }` | admin; fetches card synchronously (15s), saves even on failure with `status=error` |
+| GET | `/api/agents/{id}` | — | includes `card` raw object |
+| PATCH | `/api/agents/{id}` | same as create, all optional; `auth.token` omitted = keep | admin |
+| DELETE | `/api/agents/{id}` | — | admin; soft-fails if conversations exist? Delete cascades conversations only on explicit confirm |
+| POST | `/api/agents/{id}/refresh` | — | admin; re-resolve card |
+| GET | `/api/agents/{id}/mcp-servers` | — | admin |
+| POST | `/api/agents/{id}/mcp-servers` | `{ "name", "url", "headers": { "Authorization": "Bearer ..." } }` | admin |
+| PATCH | `/api/mcp-servers/{id}` | same | admin |
+| DELETE | `/api/mcp-servers/{id}` | — | admin |
+| POST | `/api/mcp-servers/{id}/refresh` | — | admin; refresh tool cache |
+
+MCP server object:
+
+```json
+{ "id": "mcps_...", "agent_id": "ag_...", "name": "search", "url": "https://mcp.example.com/mcp",
+  "enabled": true, "tools": [{ "name": "search", "description": "" }], "tools_refreshed_at": "..." }
+```
+
+## Conversations and chat
+
+Conversation:
+
+```json
+{ "id": "cv_...", "agent_id": "ag_...", "agent_name": "Research Agent", "title": "新对话",
+  "source": "web", "context_id": null, "task_id": null, "last_message": "…",
+  "created_at": "...", "updated_at": "..." }
+```
+
+Message:
+
+```json
+{ "id": "msg_...", "conversation_id": "cv_...", "role": "user|assistant",
+  "content": "markdown", "parts": [], "usage": { "input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "source": "unknown" },
+  "tools": [{ "name": "web_search", "status": "ok", "source": "agent", "duration_ms": 120 }],
+  "trace_id": "...", "created_at": "..." }
+```
+
+| Method | Path | Body | Notes |
+|---|---|---|---|
+| GET | `/api/conversations?agent_id=` | — | own conversations, newest first |
+| POST | `/api/conversations` | `{ "agent_id", "title"? }` | own |
+| GET | `/api/conversations/{id}` | — | own; includes messages |
+| PATCH | `/api/conversations/{id}` | `{ "title" }` | own |
+| DELETE | `/api/conversations/{id}` | — | own |
+| POST | `/api/conversations/{id}/turns` | `{ "text", "context_id"?, "task_id"? }` | SSE response, `Content-Type: text/event-stream` |
+| POST | `/api/turns/{id}/cancel` | — | own running turn |
+
+SSE events use `event:` names and one JSON object per `data:`. See plan §5.3.
+The stream always ends with `done` or `error`; heartbeat comments `: ping`
+every 15s.
+
+## Lark apps (admin)
+
+```json
+{
+  "id": "la_...", "name": "A2A Bot", "app_id": "cli_...", "mode": "ws",
+  "use_for_login": true, "default_agent_id": "ag_...", "default_agent_name": "Research Agent",
+  "bot_name": "A2A", "bot_open_id": "ou_...", "enabled": true,
+  "status": "active", "status_detail": "",
+  "redirect_url": "https://a2a.majorc.eu.org/api/auth/lark/callback",
+  "required_scopes": ["contact:user.base:readonly", "im:message", "im:message:send_as_bot", "cardkit:card:write"],
+  "event_keys": ["im.message.receive_v1"],
+  "created_at": "...", "updated_at": "..."
+}
+```
+
+| Method | Path | Body | Notes |
+|---|---|---|---|
+| GET | `/api/lark/apps` | — | admin; secrets masked |
+| POST | `/api/lark/apps` | `{ "name", "app_id", "app_secret", "mode": "ws\|webhook", "verification_token"?, "encrypt_key"?, "use_for_login", "default_agent_id"? }` | admin; encrypted at rest |
+| PATCH | `/api/lark/apps/{id}` | same, secret fields omitted = keep | admin |
+| DELETE | `/api/lark/apps/{id}` | — | admin |
+| POST | `/api/lark/apps/{id}/test` | — | fetch tenant token + bot info |
+| POST | `/api/lark/apps/{id}/enable` / `disable` / `restart` | — | manage WS client |
+| POST | `/api/lark/events/{appID}` | Lark webhook envelope | optional webhook mode; challenge/verify/decrypt |
+| POST | `/api/lark/apps/{id}/test-message` | `{ "chat_id" }` | admin; send a simple card/text to verify scopes |
+
+## Credentials (personal access tokens)
+
+Credential object (never includes secret):
+
+```json
+{ "id": "pat_...", "name": "Claude MCP", "prefix": "ahub_ab12cd34",
+  "scopes": ["agents:read", "chat:write", "tasks:read", "mcp:tools"],
+  "agent_ids": [], "created_at": "...", "expires_at": null, "last_used_at": null, "revoked_at": null }
+```
+
+`agent_ids: []` means all agents. Create response additionally contains
+`"token": "ahub_ab12cd34_<secret>"` exactly once.
+
+| Method | Path | Body |
+|---|---|---|
+| GET | `/api/credentials` | — |
+| POST | `/api/credentials` | `{ "name", "scopes", "agent_ids"?, "expires_in_days"? }` |
+| DELETE | `/api/credentials/{id}` | — (revoke) |
+
+Scopes: `agents:read`, `chat:write`, `tasks:read`, `mcp:tools`.
+`mcp:tools` is required for upstream MCP proxy tools.
+
+## Audit
+
+`GET /api/audit?action=&outcome=&actor=&from=&to=&limit=&cursor=` (admin)
+returns `{ "items": [...], "next_cursor": "" }`. Audit item:
+
+```json
+{ "id": "au_...", "created_at": "...", "actor_user_id": "u_...", "actor_name": "张三",
+  "actor_type": "user|token|system|anonymous", "action": "auth.login.success",
+  "target_type": "session", "target_id": "s_...", "outcome": "success",
+  "reason": "", "ip": "1.2.3.4", "user_agent": "...", "trace_id": "...", "detail": {} }
+```
+
+Actions include `auth.login.start`, `auth.login.success`, `auth.login.failure`,
+`auth.logout`, `auth.admin.bootstrap`, `credential.create`, `credential.revoke`,
+`agent.create/update/delete/refresh`, `lark_app.create/update/delete/enable/disable/test`,
+`mcp.authenticate.success`, `mcp.authenticate.failure`, `mcp.tool.call`,
+`lark.bot.message`, `lark.card.error`.
+
+`GET /api/audit/export.csv` returns `text/csv` with the same filters.
+
+## Usage / observability
+
+`GET /api/usage/summary?from=&to=&agent_id=&user_id=`:
+
+```json
+{
+  "turns": 10, "input_tokens": 1200, "output_tokens": 800, "total_tokens": 2000,
+  "tool_calls": 14, "reported_turns": 8,
+  "by_agent": [{ "agent_id": "ag_...", "agent_name": "...", "turns": 10, "total_tokens": 2000, "tool_calls": 14 }],
+  "by_tool": [{ "tool": "web_search", "calls": 5 }],
+  "by_user": [{ "user_id": "u_...", "user_name": "...", "turns": 10, "total_tokens": 2000 }]
+}
+```
+
+`GET /api/usage/events?limit=&cursor=&user_id=&agent_id=` returns recent
+`usage_events` + `tool_calls` rows (member limited to self).
+
+## MCP endpoint
+
+`POST /mcp` — Streamable HTTP, JSON-RPC. `Authorization: Bearer ahub_...`.
+
+Core tools:
+
+| Tool | Input schema |
+|---|---|
+| `list_agents` | `{ "type": "object", "properties": {} }` |
+| `get_agent_card` | `{ "type":"object", "properties": { "agent": { "type":"string" } }, "required": ["agent"] }` |
+| `send_message` | `{ "type":"object", "properties": { "agent": {"type":"string"}, "message": {"type":"string"}, "conversation_id": {"type":"string"}, "context_id": {"type":"string"}, "task_id": {"type":"string"} }, "required": ["agent","message"] }` |
+| `get_task` | `{ "agent", "task_id" }` |
+| `cancel_task` | `{ "agent", "task_id" }` |
+
+`agent` accepts id or unique name. Upstream tools are exposed as
+`mcp__<agentSlug>__<serverSlug>__<toolSlug>` with the upstream JSON Schema
+passed through unchanged.
+
+Errors use MCP `isError: true` plus text; auth failures return HTTP 401/403
+with no JSON-RPC result.
+
+## A2A metadata convention (outbound)
+
+```json
+{
+  "a2a_hub": {
+    "user_id": "u_...",
+    "agent_id": "ag_...",
+    "trace_id": "4bf92f...",
+    "traceparent": "00-4bf92f...-00f067aa0ba902b7-01"
+  }
+}
+```
+
+HTTP headers also carry `traceparent`, `x-a2a-hub-user-id`,
+`x-a2a-hub-agent-id`, `x-a2a-hub-turn-id`.
+
+Agents may report usage/tools back on any Task/Status/Artifact event metadata:
+
+```json
+{
+  "a2a_hub": {
+    "usage": { "input_tokens": 128, "output_tokens": 64, "total_tokens": 192 },
+    "tools": [{ "name": "web_search", "status": "ok", "duration_ms": 120 }]
+  }
+}
+```
+
+Top-level `usage` / `token_usage` / `prompt_tokens` / `completion_tokens` /
+`total_tokens` are also accepted. Unknown usage is recorded as `unknown`, never
+estimated.
