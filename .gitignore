@@ -36,3 +36,6 @@ e2e/playwright-report/
 # pnpm local store (home cache is read-only in the sandbox)
 .pnpm-store/
 .pnpm-cache/
+
+# local deployment secrets/data
+.deploy/
