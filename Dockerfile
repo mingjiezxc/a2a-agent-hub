@@ -1,13 +1,13 @@
-# syntax=docker/dockerfile:1
 ARG NODE_IMAGE=node:24-slim
 ARG GO_IMAGE=golang:1.27-alpine
 ARG RUNTIME_IMAGE=alpine:3.22
 
 FROM ${NODE_IMAGE} AS web
+ARG NPM_REGISTRY=https://registry.npmmirror.com
 WORKDIR /src/web
-RUN npm install -g pnpm@9.15.9
+RUN npm install -g pnpm@9.15.9 --registry=$NPM_REGISTRY
 COPY web/package.json web/pnpm-lock.yaml web/.npmrc ./
-RUN pnpm install --frozen-lockfile
+RUN pnpm config set registry $NPM_REGISTRY && pnpm install --frozen-lockfile
 COPY web/ ./
 RUN pnpm build
 

@@ -1,0 +1,1012 @@
+package chat
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	sdka2a "github.com/a2aproject/a2a-go/v2/a2a"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
+
+	"github.com/mingjiezxc/a2a-agent-hub/internal/a2a"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/apperr"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/audit"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/config"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/domain"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/httpx"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/telemetry"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/turn"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/usage"
+)
+
+// Span names used by the chat turn instrumentation (docs/otlp-conventions.md).
+const (
+	SpanChatTurn  = "chat.turn"
+	SpanA2ASend   = "a2a.send_streaming_message"
+	SpanAgentTool = "agent.tool"
+)
+
+// AgentProvider is the narrow agent surface chat needs (implemented by
+// agents.Service).
+type AgentProvider interface {
+	Get(ctx context.Context, id string) (*domain.Agent, error)
+	Auth(ctx context.Context, a *domain.Agent) (a2a.Auth, error)
+}
+
+// Deps are the chat service collaborators.
+type Deps struct {
+	DB     *sql.DB
+	Agents AgentProvider
+	A2A    *a2a.Factory
+	Usage  usage.Recorder
+	Audit  audit.Recorder
+	Config *config.Config
+	// TracerProvider receives the chat.turn spans. Defaults to the global
+	// provider, which is a no-op when OTLP is disabled.
+	TracerProvider trace.TracerProvider
+	// Metrics records chat/token counters. May be nil.
+	Metrics *telemetry.Metrics
+	// TurnTimeout overrides cfg.A2ATurnTimeout.
+	TurnTimeout time.Duration
+}
+
+// Service runs chat turns and manages conversations for every entry point.
+type Service struct {
+	db          *sql.DB
+	repo        repo
+	agents      AgentProvider
+	a2a         *a2a.Factory
+	usage       usage.Recorder
+	audit       audit.Recorder
+	config      *config.Config
+	turnTimeout time.Duration
+	now         func() time.Time
+	tracer      trace.Tracer
+	metrics     *telemetry.Metrics
+
+	mu      sync.Mutex
+	running map[string]*runningTurn
+}
+
+// NewService builds the chat service.
+func NewService(d Deps) *Service {
+	log := d.Audit
+	if log == nil {
+		log = audit.Noop{}
+	}
+	recorder := d.Usage
+	if recorder == nil {
+		recorder = usage.Noop{}
+	}
+	timeout := d.TurnTimeout
+	if timeout <= 0 && d.Config != nil {
+		timeout = d.Config.A2ATurnTimeout
+	}
+	if timeout <= 0 {
+		timeout = 3 * time.Minute
+	}
+	tp := d.TracerProvider
+	if tp == nil {
+		tp = otel.GetTracerProvider()
+	}
+	return &Service{
+		db:          d.DB,
+		repo:        repo{db: d.DB},
+		agents:      d.Agents,
+		a2a:         d.A2A,
+		usage:       recorder,
+		audit:       log,
+		config:      d.Config,
+		turnTimeout: timeout,
+		now:         domain.Now,
+		tracer:      tp.Tracer(telemetry.InstrumentationName),
+		metrics:     d.Metrics,
+		running:     make(map[string]*runningTurn),
+	}
+}
+
+// runningTurn is the in-process cancel handle for one executing turn.
+type runningTurn struct {
+	TurnID         string
+	UserID         string
+	AgentID        string
+	ConversationID string
+	cancel         context.CancelFunc
+
+	mu        sync.Mutex
+	taskID    string
+	contextID string
+}
+
+func (r *runningTurn) setTask(taskID, contextID string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if taskID != "" {
+		r.taskID = taskID
+	}
+	if contextID != "" {
+		r.contextID = contextID
+	}
+}
+
+func (r *runningTurn) task() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.taskID
+}
+
+// turnState tracks a single turn from begin to persist.
+type turnState struct {
+	input        turn.Input
+	conversation *conversationRow
+	agent        *domain.Agent
+	auth         a2a.Auth
+	turnID       string
+	userMsgID    string
+	traceID      string
+	startedAt    time.Time
+	ctx          context.Context
+	otelCtx      context.Context
+	span         trace.Span
+	cancel       context.CancelFunc
+	running      *runningTurn
+}
+
+func (s *turnState) taskID() string { return s.running.task() }
+
+// findLarkConversation is the shared implementation behind the exported
+// FindLarkConversation helpers.
+func (s *Service) findLarkConversation(ctx context.Context, appID, chatID, threadID string) (*domain.Conversation, error) {
+	appID = strings.TrimSpace(appID)
+	chatID = strings.TrimSpace(chatID)
+	if appID == "" || chatID == "" {
+		return nil, apperr.Invalid("Lark app_id 与 chat_id 不能为空")
+	}
+	row, err := s.repo.findLarkConversation(ctx, "", appID, chatID, strings.TrimSpace(threadID))
+	if err != nil {
+		return nil, apperr.Internal(err)
+	}
+	if row == nil {
+		return nil, ErrNotFound
+	}
+	out := row.Conversation
+	return &out, nil
+}
+
+// FindLarkConversation returns the newest conversation bound to a Lark chat.
+// The Lark bot uses it to resolve a chat to its agent/context.
+func (s *Service) FindLarkConversation(ctx context.Context, appID, chatID string) (*domain.Conversation, error) {
+	return s.findLarkConversation(ctx, appID, chatID, "")
+}
+
+// FindLarkThreadConversation is FindLarkConversation restricted to a topic
+// thread.
+func (s *Service) FindLarkThreadConversation(ctx context.Context, appID, chatID, threadID string) (*domain.Conversation, error) {
+	return s.findLarkConversation(ctx, appID, chatID, threadID)
+}
+
+// ConversationParams describes a conversation to create or reuse.
+type ConversationParams struct {
+	UserID       string
+	AgentID      string
+	Source       turn.Source
+	Title        string
+	LarkAppID    string
+	LarkChatID   string
+	LarkThreadID string
+}
+
+// EnsureConversation finds or creates the conversation for an entry point.
+// Lark chats and MCP sessions reuse their existing conversation.
+func (s *Service) EnsureConversation(ctx context.Context, p ConversationParams) (*domain.Conversation, error) {
+	p.UserID = strings.TrimSpace(p.UserID)
+	p.AgentID = strings.TrimSpace(p.AgentID)
+	if p.UserID == "" {
+		return nil, apperr.Unauthorized("请先登录")
+	}
+	if p.Source == "" {
+		p.Source = turn.SourceWeb
+	}
+	if p.AgentID == "" {
+		return nil, apperr.Invalid("必须指定 Agent")
+	}
+	if _, err := s.agents.Get(ctx, p.AgentID); err != nil {
+		return nil, err
+	}
+	switch p.Source {
+	case turn.SourceLark:
+		if strings.TrimSpace(p.LarkAppID) != "" && strings.TrimSpace(p.LarkChatID) != "" {
+			row, err := s.repo.findLarkConversation(ctx, p.UserID, p.LarkAppID, p.LarkChatID, p.LarkThreadID)
+			if err != nil {
+				return nil, apperr.Internal(err)
+			}
+			if row != nil {
+				out := row.Conversation
+				return &out, nil
+			}
+		}
+	case turn.SourceMCP:
+		row, err := s.repo.findLatestBySource(ctx, p.UserID, p.AgentID, string(turn.SourceMCP))
+		if err != nil {
+			return nil, apperr.Internal(err)
+		}
+		if row != nil {
+			out := row.Conversation
+			return &out, nil
+		}
+	}
+	conv, err := s.createConversation(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	return conv, nil
+}
+
+func (s *Service) createConversation(ctx context.Context, p ConversationParams) (*domain.Conversation, error) {
+	now := s.now()
+	title := strings.TrimSpace(p.Title)
+	if title == "" {
+		title = DefaultTitle
+	}
+	conv := domain.Conversation{
+		ID:           domain.NewID("cv"),
+		UserID:       p.UserID,
+		AgentID:      p.AgentID,
+		Title:        title,
+		Source:       string(p.Source),
+		LarkAppID:    strings.TrimSpace(p.LarkAppID),
+		LarkChatID:   strings.TrimSpace(p.LarkChatID),
+		LarkThreadID: strings.TrimSpace(p.LarkThreadID),
+		State:        "active",
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}
+	if err := s.repo.createConversation(ctx, conv); err != nil {
+		return nil, apperr.Internal(err)
+	}
+	return &conv, nil
+}
+
+// begin validates the input, resolves/creates the conversation and records the
+// user message plus the running turn row.
+func (s *Service) begin(ctx context.Context, in turn.Input) (*turnState, error) {
+	in.UserID = strings.TrimSpace(in.UserID)
+	if in.UserID == "" {
+		return nil, apperr.Unauthorized("请先登录")
+	}
+	in.Text = strings.TrimSpace(in.Text)
+	if in.Text == "" {
+		return nil, apperr.Invalid("消息内容不能为空")
+	}
+	if in.Source == "" {
+		in.Source = turn.SourceWeb
+	}
+	if in.Source != turn.SourceWeb && in.Source != turn.SourceLark && in.Source != turn.SourceMCP {
+		return nil, apperr.Invalid("不支持的会话来源：" + string(in.Source))
+	}
+
+	conversation, err := s.resolveConversation(ctx, &in)
+	if err != nil {
+		return nil, err
+	}
+	agent, err := s.agents.Get(ctx, conversation.AgentID)
+	if err != nil {
+		return nil, err
+	}
+	auth, err := s.agents.Auth(ctx, agent)
+	if err != nil {
+		return nil, err
+	}
+
+	now := s.now()
+	turnCtx, cancel := context.WithCancel(ctx)
+	otelCtx, span := s.tracer.Start(turnCtx, SpanChatTurn)
+	traceID := newTraceID(httpx.TraceID(otelCtx))
+	attrs := []attribute.KeyValue{
+		attribute.String(telemetry.AttrUserID, in.UserID),
+		attribute.String(telemetry.AttrAgentID, agent.ID),
+		attribute.String(telemetry.AttrChatSource, string(in.Source)),
+		attribute.String("conversation.id", conversation.ID),
+		attribute.String("trace_id", traceID),
+	}
+	if in.LarkAppID != "" {
+		attrs = append(attrs, attribute.String(telemetry.AttrLarkAppID, in.LarkAppID))
+	}
+	if in.LarkChatID != "" {
+		attrs = append(attrs, attribute.String(telemetry.AttrLarkChatID, in.LarkChatID))
+	}
+	span.SetAttributes(attrs...)
+
+	userMsg := domain.Message{
+		ID:             domain.NewID("msg"),
+		ConversationID: conversation.ID,
+		Role:           "user",
+		Content:        in.Text,
+		PartsJSON:      "[]",
+		TraceID:        traceID,
+		CreatedAt:      now,
+	}
+	if err := s.repo.insertMessage(ctx, userMsg); err != nil {
+		s.abortBegin(cancel, span, err)
+		return nil, apperr.Internal(err)
+	}
+
+	taskID, contextID := s.continuation(ctx, in)
+	rt := &runningTurn{
+		UserID:         in.UserID,
+		AgentID:        agent.ID,
+		ConversationID: conversation.ID,
+		cancel:         cancel,
+		taskID:         taskID,
+		contextID:      contextID,
+	}
+	turnID := domain.NewID("tr")
+	rt.TurnID = turnID
+	record := domain.Turn{
+		ID:             turnID,
+		ConversationID: conversation.ID,
+		UserID:         in.UserID,
+		AgentID:        agent.ID,
+		State:          domain.TurnRunning,
+		TraceID:        traceID,
+		TaskID:         taskID,
+		ContextID:      contextID,
+		StartedAt:      now,
+	}
+	if err := s.repo.insertTurn(ctx, record); err != nil {
+		s.abortBegin(cancel, span, err)
+		return nil, apperr.Internal(err)
+	}
+
+	st := &turnState{
+		input:        in,
+		conversation: conversation,
+		agent:        agent,
+		auth:         auth,
+		turnID:       turnID,
+		userMsgID:    userMsg.ID,
+		traceID:      traceID,
+		startedAt:    now,
+		ctx:          turnCtx,
+		otelCtx:      otelCtx,
+		span:         span,
+		cancel:       cancel,
+		running:      rt,
+	}
+	s.register(rt)
+	return st, nil
+}
+
+// resolveConversation loads or prepares the conversation for a turn.
+func (s *Service) resolveConversation(ctx context.Context, in *turn.Input) (*conversationRow, error) {
+	if strings.TrimSpace(in.ConversationID) != "" {
+		row, err := s.repo.getConversation(ctx, in.ConversationID)
+		if err != nil {
+			return nil, err
+		}
+		if row.UserID != in.UserID {
+			return nil, ErrNotFound
+		}
+		if in.AgentID != "" && in.AgentID != row.AgentID {
+			return nil, apperr.Invalid("Agent 与会话不匹配")
+		}
+		in.AgentID = row.AgentID
+		in.ConversationID = row.ID
+		return row, nil
+	}
+
+	switch in.Source {
+	case turn.SourceLark:
+		if strings.TrimSpace(in.LarkAppID) != "" && strings.TrimSpace(in.LarkChatID) != "" {
+			row, err := s.repo.findLarkConversation(ctx, in.UserID, in.LarkAppID, in.LarkChatID, in.LarkThreadID)
+			if err != nil {
+				return nil, apperr.Internal(err)
+			}
+			if row != nil {
+				if in.AgentID != "" && in.AgentID != row.AgentID {
+					return nil, apperr.Invalid("Agent 与会话不匹配")
+				}
+				in.AgentID = row.AgentID
+				in.ConversationID = row.ID
+				return row, nil
+			}
+		}
+	case turn.SourceMCP:
+		if in.AgentID != "" {
+			row, err := s.repo.findLatestBySource(ctx, in.UserID, in.AgentID, string(turn.SourceMCP))
+			if err != nil {
+				return nil, apperr.Internal(err)
+			}
+			if row != nil {
+				if in.AgentID != "" && in.AgentID != row.AgentID {
+					return nil, apperr.Invalid("Agent 与会话不匹配")
+				}
+				in.AgentID = row.AgentID
+				in.ConversationID = row.ID
+				return row, nil
+			}
+		}
+	}
+
+	if strings.TrimSpace(in.AgentID) == "" {
+		return nil, apperr.Invalid("必须指定 Agent")
+	}
+	if _, err := s.agents.Get(ctx, in.AgentID); err != nil {
+		return nil, err
+	}
+	conv, err := s.createConversation(ctx, ConversationParams{
+		UserID:       in.UserID,
+		AgentID:      in.AgentID,
+		Source:       in.Source,
+		LarkAppID:    in.LarkAppID,
+		LarkChatID:   in.LarkChatID,
+		LarkThreadID: in.LarkThreadID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	in.ConversationID = conv.ID
+	return &conversationRow{Conversation: *conv}, nil
+}
+
+// continuation decides which A2A context/task to continue.
+func (s *Service) continuation(ctx context.Context, in turn.Input) (taskID, contextID string) {
+	contextID = strings.TrimSpace(in.ContextID)
+	taskID = strings.TrimSpace(in.TaskID)
+	if strings.TrimSpace(in.ConversationID) == "" {
+		return taskID, contextID
+	}
+	row, err := s.repo.getConversation(ctx, in.ConversationID)
+	if err != nil {
+		return taskID, contextID
+	}
+	if contextID == "" {
+		contextID = row.ContextID
+	}
+	if taskID == "" && row.TaskID != "" {
+		// Only resume a task that is waiting for input; completed tasks must
+		// start a new one.
+		if latest, err := s.latestTurn(ctx, in.ConversationID); err == nil && latest != nil &&
+			latest.State == domain.TurnInputRequired {
+			taskID = latest.TaskID
+			if contextID == "" {
+				contextID = latest.ContextID
+			}
+		}
+	}
+	return taskID, contextID
+}
+
+func (s *Service) latestTurn(ctx context.Context, conversationID string) (*domain.Turn, error) {
+	turns, err := s.repo.listTurns(ctx, conversationID, 1)
+	if err != nil || len(turns) == 0 {
+		return nil, err
+	}
+	return &turns[0], nil
+}
+
+// Run implements turn.Runner for web, Lark and MCP entry points.
+func (s *Service) Run(ctx context.Context, in turn.Input, sink turn.Sink) (turn.Result, error) {
+	if sink == nil {
+		sink = turn.NoopSink{}
+	}
+	// An empty AgentID with a conversation id is resolved from the conversation.
+	if strings.TrimSpace(in.AgentID) == "" && strings.TrimSpace(in.ConversationID) == "" {
+		return turn.Result{}, apperr.Invalid("必须指定 Agent")
+	}
+	st, err := s.begin(ctx, in)
+	if err != nil {
+		return turn.Result{}, err
+	}
+	return s.execute(st, sink)
+}
+
+// execute performs the A2A call and persists the result.
+func (s *Service) execute(st *turnState, sink turn.Sink) (res turn.Result, err error) {
+	defer s.unregister(st.turnID)
+	defer st.cancel()
+	// The turn span closes after the result is known so the final
+	// task/context/usage attributes are attached.
+	defer func() { s.endTurnSpan(st, res, err) }()
+
+	execCtx, cancelTimeout := context.WithTimeout(st.otelCtx, s.turnTimeout)
+	defer cancelTimeout()
+
+	if s.a2a == nil {
+		return s.fail(st, sink, fmt.Errorf("A2A 客户端未初始化"))
+	}
+	caller, err := s.a2a.Acquire(execCtx, a2a.Target{
+		AgentID:  st.agent.ID,
+		URL:      st.agent.URL,
+		CardJSON: st.agent.CardJSON,
+		Auth:     st.auth,
+	})
+	if err != nil {
+		return s.fail(st, sink, err)
+	}
+	defer caller.Close()
+
+	meta := a2a.CallMeta{
+		UserID:      st.input.UserID,
+		AgentID:     st.agent.ID,
+		TurnID:      st.turnID,
+		TraceID:     st.traceID,
+		Traceparent: a2a.TraceparentFromContext(execCtx),
+		Auth:        st.auth,
+	}
+	msg := a2a.NewUserMessage(st.input.Text, st.running.contextID, st.running.taskID, meta)
+	instrumented := &instrumentedSink{Sink: sink, tracer: s.tracer}
+	tracked := &trackingSink{Sink: instrumented, onTask: st.running.setTask}
+
+	sendCtx, sendSpan := s.tracer.Start(execCtx, SpanA2ASend, trace.WithSpanKind(trace.SpanKindClient))
+	sendSpan.SetAttributes(
+		attribute.String(telemetry.AttrAgentURL, st.agent.URL),
+		attribute.String(telemetry.AttrA2ATransport, caller.Transport()),
+	)
+	res, runErr := caller.SendTurn(sendCtx, msg, meta, tracked)
+	sendSpan.SetAttributes(
+		attribute.String(telemetry.AttrA2ATaskID, res.TaskID),
+		attribute.String(telemetry.AttrA2AContextID, res.ContextID),
+	)
+	if runErr != nil {
+		sendSpan.RecordError(runErr)
+		sendSpan.SetStatus(codes.Error, runErr.Error())
+	} else {
+		sendSpan.SetStatus(codes.Ok, "")
+	}
+	sendSpan.End()
+
+	res.ConversationID = st.conversation.ID
+	if res.TaskID == "" {
+		res.TaskID = st.running.task()
+	}
+	if res.ContextID == "" {
+		res.ContextID = st.running.contextID
+	}
+	if res.TraceID == "" {
+		res.TraceID = st.traceID
+	}
+	if res.State == "" {
+		res.State = turn.StateFailed
+	}
+	if res.StartedAt.IsZero() {
+		res.StartedAt = st.startedAt
+	}
+	if res.FinishedAt.IsZero() {
+		res.FinishedAt = s.now()
+	}
+
+	// When the user cancels a running task, tell the upstream agent too.
+	if res.State == turn.StateCanceled && res.TaskID != "" {
+		cancelCtx, cancel := context.WithTimeout(context.WithoutCancel(st.ctx), 3*time.Second)
+		_ = caller.CancelTask(cancelCtx, res.TaskID)
+		cancel()
+	}
+
+	s.persist(st, &res, runErr)
+	if runErr != nil {
+		return res, asUpstream(runErr)
+	}
+	return res, nil
+}
+
+// abandon closes a turn whose client vanished before execution started.
+func (s *Service) abandon(st *turnState) {
+	s.unregister(st.turnID)
+	st.cancel()
+	now := s.now()
+	res := turn.Result{
+		ConversationID: st.conversation.ID,
+		State:          turn.StateCanceled,
+		TraceID:        st.traceID,
+		StartedAt:      st.startedAt,
+		FinishedAt:     now,
+		Usage:          turn.Usage{Source: domain.UsageSourceUnknown},
+	}
+	s.persist(st, &res, nil)
+	s.endTurnSpan(st, res, nil)
+}
+
+// fail records a turn that could not even reach the agent.
+func (s *Service) fail(st *turnState, sink turn.Sink, err error) (turn.Result, error) {
+	now := s.now()
+	res := turn.Result{
+		ConversationID: st.conversation.ID,
+		TaskID:         st.running.task(),
+		ContextID:      st.running.contextID,
+		State:          turn.StateFailed,
+		TraceID:        st.traceID,
+		StartedAt:      st.startedAt,
+		FinishedAt:     now,
+		Usage:          turn.Usage{Source: domain.UsageSourceUnknown},
+	}
+	_ = sink.Status(context.WithoutCancel(st.ctx), turn.StateFailed, err.Error())
+	s.persist(st, &res, err)
+	return res, asUpstream(err)
+}
+
+// persist stores the assistant message, closes the turn row, updates the
+// conversation and records usage/tool calls.
+func (s *Service) persist(st *turnState, res *turn.Result, runErr error) {
+	ctx := context.WithoutCancel(st.ctx)
+	now := s.now()
+
+	errorCode := ""
+	if runErr != nil || res.State == turn.StateFailed {
+		if ae := apperr.From(runErr); ae != nil {
+			errorCode = fmt.Sprintf("%d", int(ae.Code))
+		} else {
+			errorCode = "1008"
+		}
+	}
+
+	assistant := domain.Message{
+		ID:             domain.NewID("msg"),
+		ConversationID: st.conversation.ID,
+		Role:           "assistant",
+		Content:        res.Text,
+		PartsJSON:      "[]",
+		A2ATaskID:      res.TaskID,
+		TraceID:        traceIDOf(*res, st.traceID),
+		UsageJSON:      marshalUsage(res.Usage),
+		ToolsJSON:      marshalTools(res.Tools),
+		ErrorCode:      errorCode,
+		CreatedAt:      now,
+	}
+	_ = s.repo.insertMessage(ctx, assistant)
+	res.MessageID = assistant.ID
+
+	ended := now
+	turnRecord := domain.Turn{
+		ID:             st.turnID,
+		ConversationID: st.conversation.ID,
+		UserID:         st.input.UserID,
+		AgentID:        st.agent.ID,
+		State:          turnStateToDB(res.State),
+		TraceID:        traceIDOf(*res, st.traceID),
+		TaskID:         res.TaskID,
+		ContextID:      res.ContextID,
+		StartedAt:      st.startedAt,
+		EndedAt:        &ended,
+	}
+	_ = s.repo.finishTurn(ctx, turnRecord)
+
+	conv := st.conversation
+	if strings.TrimSpace(res.ContextID) != "" {
+		conv.ContextID = res.ContextID
+	}
+	if strings.TrimSpace(res.TaskID) != "" {
+		conv.TaskID = res.TaskID
+	}
+	if conv.Title == "" || conv.Title == DefaultTitle {
+		if title := titleFromText(st.input.Text); title != "" {
+			conv.Title = title
+		}
+	}
+	conv.UpdatedAt = now
+	_ = s.repo.updateConversation(ctx, conv.Conversation)
+
+	s.recordUsage(ctx, st, *res)
+}
+
+func (s *Service) recordUsage(ctx context.Context, st *turnState, res turn.Result) {
+	if s.usage == nil {
+		return
+	}
+	usageSource := res.Usage.Source
+	if usageSource == "" {
+		usageSource = domain.UsageSourceUnknown
+	}
+	toolsJSON := marshalTools(res.Tools)
+	_ = s.usage.RecordTurn(ctx, usage.TurnUsage{
+		UserID:         st.input.UserID,
+		AgentID:        st.agent.ID,
+		ConversationID: st.conversation.ID,
+		TurnID:         st.turnID,
+		Source:         string(st.input.Source),
+		InputTokens:    res.Usage.InputTokens,
+		OutputTokens:   res.Usage.OutputTokens,
+		TotalTokens:    res.Usage.TotalTokens,
+		UsageSource:    usageSource,
+		ToolsJSON:      toolsJSON,
+		TraceID:        traceIDOf(res, st.traceID),
+	})
+	now := s.now()
+	for _, tool := range res.Tools {
+		source := tool.Source
+		if source == "" {
+			source = domain.SourceAgent
+		}
+		status := tool.Status
+		if status == "" {
+			status = "ok"
+		}
+		_ = s.usage.RecordTool(ctx, domain.ToolCall{
+			ID:             domain.NewID("tc"),
+			UserID:         st.input.UserID,
+			AgentID:        st.agent.ID,
+			ConversationID: st.conversation.ID,
+			TurnID:         st.turnID,
+			Source:         source,
+			ToolName:       tool.Name,
+			Status:         status,
+			DurationMS:     tool.DurationMS,
+			TraceID:        traceIDOf(res, st.traceID),
+			CreatedAt:      now,
+		})
+	}
+}
+
+func (s *Service) register(rt *runningTurn) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.running[rt.TurnID] = rt
+}
+
+func (s *Service) unregister(turnID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.running, turnID)
+}
+
+func (s *Service) lookup(turnID string) (*runningTurn, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rt, ok := s.running[turnID]
+	return rt, ok
+}
+
+// RunningTurns lists the turn ids currently executing in this process.
+func (s *Service) RunningTurns() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]string, 0, len(s.running))
+	for id := range s.running {
+		out = append(out, id)
+	}
+	return out
+}
+
+// CancelTurn cancels a running turn owned by userID. It is idempotent: a turn
+// that already finished reports canceled=false instead of an error, so a
+// cancel racing the end of the answer does not surface as a failure.
+func (s *Service) CancelTurn(ctx context.Context, userID, turnID string) (bool, error) {
+	if strings.TrimSpace(turnID) == "" {
+		return false, ErrNotFound
+	}
+	if rt, ok := s.lookup(turnID); ok {
+		if rt.UserID != userID {
+			return false, ErrNotFound
+		}
+		rt.cancel()
+		return true, nil
+	}
+	record, err := s.repo.getTurn(ctx, turnID)
+	if err != nil {
+		return false, err
+	}
+	if record.UserID != userID {
+		return false, ErrNotFound
+	}
+	if record.State != domain.TurnRunning {
+		return false, nil
+	}
+	return false, apperr.Conflict("该回合不在当前实例运行，无法取消")
+}
+
+// GetAgentTask fetches an upstream A2A task (used by the MCP gateway).
+func (s *Service) GetAgentTask(ctx context.Context, agentID, taskID string) (*sdka2a.Task, error) {
+	agent, auth, err := s.agentForCall(ctx, agentID)
+	if err != nil {
+		return nil, err
+	}
+	caller, err := s.a2a.Acquire(ctx, a2a.Target{AgentID: agent.ID, URL: agent.URL, CardJSON: agent.CardJSON, Auth: auth})
+	if err != nil {
+		return nil, asUpstream(err)
+	}
+	defer caller.Close()
+	task, err := caller.GetTask(ctx, taskID)
+	if err != nil {
+		return nil, asUpstream(err)
+	}
+	return task, nil
+}
+
+// CancelAgentTask cancels an upstream A2A task and returns its resulting state
+// (used by the MCP gateway).
+func (s *Service) CancelAgentTask(ctx context.Context, agentID, taskID string) (*sdka2a.Task, error) {
+	agent, auth, err := s.agentForCall(ctx, agentID)
+	if err != nil {
+		return nil, err
+	}
+	caller, err := s.a2a.Acquire(ctx, a2a.Target{AgentID: agent.ID, URL: agent.URL, CardJSON: agent.CardJSON, Auth: auth})
+	if err != nil {
+		return nil, asUpstream(err)
+	}
+	defer caller.Close()
+	if err := caller.CancelTask(ctx, taskID); err != nil {
+		return nil, asUpstream(err)
+	}
+	task, err := caller.GetTask(ctx, taskID)
+	if err != nil {
+		return nil, asUpstream(err)
+	}
+	return task, nil
+}
+
+func (s *Service) agentForCall(ctx context.Context, agentID string) (*domain.Agent, a2a.Auth, error) {
+	agent, err := s.agents.Get(ctx, agentID)
+	if err != nil {
+		return nil, a2a.Auth{}, err
+	}
+	auth, err := s.agents.Auth(ctx, agent)
+	if err != nil {
+		return nil, a2a.Auth{}, err
+	}
+	return agent, auth, nil
+}
+
+// trackingSink forwards events and reports task ids as they appear.
+type trackingSink struct {
+	turn.Sink
+	onTask func(taskID, contextID string)
+}
+
+func (t *trackingSink) OnTaskInfo(ctx context.Context, taskID, contextID string) {
+	if t.onTask != nil {
+		t.onTask(taskID, contextID)
+	}
+}
+
+func turnStateToDB(state turn.State) string {
+	switch state {
+	case turn.StateCompleted:
+		return domain.TurnCompleted
+	case turn.StateCanceled:
+		return domain.TurnCanceled
+	case turn.StateInputRequired:
+		return domain.TurnInputRequired
+	default:
+		return domain.TurnFailed
+	}
+}
+
+// newTraceID normalizes the caller trace id, generating one when the entry
+// point runs outside an HTTP request (Lark worker, MCP call, tests).
+func newTraceID(raw string) string {
+	raw = strings.ReplaceAll(strings.TrimSpace(raw), "-", "")
+	if raw != "" {
+		return raw
+	}
+	return domain.NewID("trace")
+}
+
+func traceIDOf(res turn.Result, fallback string) string {
+	if strings.TrimSpace(res.TraceID) != "" {
+		return res.TraceID
+	}
+	return fallback
+}
+
+func asUpstream(err error) error {
+	if err == nil {
+		return nil
+	}
+	var ae *apperr.Error
+	if errors.As(err, &ae) {
+		return ae
+	}
+	return apperr.Upstream(err)
+}
+
+// abortBegin ends a turn span whose turn could not be started.
+func (s *Service) abortBegin(cancel context.CancelFunc, span trace.Span, err error) {
+	cancel()
+	if span == nil {
+		return
+	}
+	span.RecordError(err)
+	span.SetStatus(codes.Error, err.Error())
+	span.End()
+}
+
+// endTurnSpan closes the chat.turn span with the final attributes and records
+// the per-turn metrics. It is called exactly once per turn.
+func (s *Service) endTurnSpan(st *turnState, res turn.Result, err error) {
+	if st == nil {
+		return
+	}
+	ctx := context.WithoutCancel(st.ctx)
+	if st.span != nil {
+		attrs := []attribute.KeyValue{
+			attribute.String(telemetry.AttrA2ATaskID, res.TaskID),
+			attribute.String(telemetry.AttrA2AContextID, res.ContextID),
+			attribute.String("turn.id", st.turnID),
+			attribute.String("turn.state", string(res.State)),
+			attribute.String("trace_id", traceIDOf(res, st.traceID)),
+		}
+		attrs = append(attrs, telemetry.UsageAttrs(res.Usage.InputTokens, res.Usage.OutputTokens, res.Usage.TotalTokens, res.Usage.Source)...)
+		if names := toolNames(res.Tools); names != "" {
+			attrs = append(attrs, attribute.String("tool.names", names))
+		}
+		st.span.SetAttributes(attrs...)
+		switch {
+		case err != nil:
+			st.span.RecordError(err)
+			st.span.SetStatus(codes.Error, err.Error())
+		case res.State == turn.StateFailed || res.State == turn.StateCanceled:
+			st.span.SetStatus(codes.Error, string(res.State))
+		default:
+			st.span.SetStatus(codes.Ok, "")
+		}
+		st.span.End()
+	}
+
+	if s.metrics == nil || st.agent == nil {
+		return
+	}
+	duration := s.now().Sub(st.startedAt)
+	if st.startedAt.IsZero() {
+		duration = 0
+	}
+	source := string(st.input.Source)
+	status := turnStateToDB(res.State)
+	s.metrics.ChatTurn(ctx, st.agent.ID, source, status, st.input.UserID, duration)
+	if res.Usage.Source == domain.UsageSourceReported {
+		s.metrics.Tokens(ctx, st.agent.ID, st.input.UserID,
+			res.Usage.InputTokens, res.Usage.OutputTokens, res.Usage.TotalTokens)
+	}
+}
+
+func toolNames(tools []turn.ToolCall) string {
+	seen := make(map[string]struct{}, len(tools))
+	names := make([]string, 0, len(tools))
+	for _, tool := range tools {
+		if tool.Name == "" {
+			continue
+		}
+		if _, ok := seen[tool.Name]; ok {
+			continue
+		}
+		seen[tool.Name] = struct{}{}
+		names = append(names, tool.Name)
+	}
+	return strings.Join(names, ",")
+}
+
+// instrumentedSink emits a short child span per agent-reported tool call so
+// "which tools were used" is visible per turn in Tempo.
+type instrumentedSink struct {
+	turn.Sink
+	tracer trace.Tracer
+}
+
+func (s *instrumentedSink) Tool(ctx context.Context, tool turn.ToolCall) error {
+	if s.tracer != nil {
+		_, span := s.tracer.Start(ctx, SpanAgentTool)
+		source := tool.Source
+		if source == "" {
+			source = domain.SourceAgent
+		}
+		status := tool.Status
+		if status == "" {
+			status = "ok"
+		}
+		span.SetAttributes(telemetry.ToolAttrs(tool.Name, source, status)...)
+		span.SetAttributes(attribute.Int("tool.duration_ms", tool.DurationMS))
+		if status == "error" {
+			span.SetStatus(codes.Error, "工具调用失败")
+		} else {
+			span.SetStatus(codes.Ok, "")
+		}
+		span.End()
+	}
+	return s.Sink.Tool(ctx, tool)
+}

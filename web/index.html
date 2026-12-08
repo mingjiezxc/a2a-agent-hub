@@ -4,7 +4,27 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="light dark" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta
+      name="description"
+      content="A2A Agent Hub — 自托管的 A2A Agent 控制台：流式对话、Agent 目录、飞书机器人、MCP 令牌与可观测。"
+    />
     <title>A2A Agent Hub</title>
+    <script>
+      ;(function () {
+        try {
+          var stored = window.localStorage.getItem('a2a.theme')
+          var dark =
+            stored === 'dark' ||
+            ((!stored || stored === 'system') &&
+              window.matchMedia('(prefers-color-scheme: dark)').matches)
+          document.documentElement.classList.toggle('dark', dark)
+          document.documentElement.dataset.theme = dark ? 'dark' : 'light'
+        } catch (error) {
+          /* theme is best-effort before the bundle loads */
+        }
+      })()
+    </script>
   </head>
   <body>
     <div id="root"></div>

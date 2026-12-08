@@ -1,0 +1,76 @@
+# Verification log
+
+Date: 2026-12-09 (Asia/Shanghai)
+Host: 192.168.188.101, Docker 29.8.0, Go 1.27.1, Node 24.
+
+## Automated gates
+
+| gate | command | result |
+|---|---|---|
+| Go format | `gofmt -l $(find . -name '*.go' -not -path './.gomodcache/*')` | clean |
+| Go vet | `go vet ./...` | clean |
+| Go tests | `go test -race ./...` | all packages ok |
+| Go build | `go build ./...` / `go build ./cmd/server` | ok |
+| Web lint | `pnpm -C web lint` | clean |
+| Web typecheck | `pnpm -C web typecheck` | clean (fresh `node_modules/.tmp`) |
+| Web tests | `pnpm -C web test` | 6 files / 30 tests passed |
+| Web build | `pnpm -C web build` | ok (585 kB main chunk warning only) |
+| Playwright E2E | `cd e2e && E2E=1 pnpm test` | 21 passed, 1 skipped |
+| Docker image | `docker build -t a2a-agent-hub:local .` | ok |
+| Smoke | `scripts/smoke.sh` | SMOKE PASS (reported by T2/QA) |
+
+E2E covers dev login/admin session, adding the A2A fixture by URL and resolving
+its card, SSE chat with delta/usage/tool/done, PAT creation, MCP `tools/list` and
+`send_message`, audit rows, usage summary, unauthenticated rejection, and the
+MCP smoke binary.
+
+## Deployment
+
+- Container `a2a-agent-hub` runs from `a2a-agent-hub:local`, publishes
+  `192.168.188.101:8788`, healthcheck healthy, `restart: unless-stopped`.
+- DNS `a2a.majorc.eu.org A 192.168.188.11` created via `/data/bin/dns`.
+- `.11` Nginx vhost `deploy/nginx/a2a.majorc.eu.org.conf` installed; `nginx -t`
+  passed and reloaded; wildcard certificate covers the host.
+- Public checks:
+  - `GET https://a2a.majorc.eu.org/healthz` → 200
+  - `GET https://a2a.majorc.eu.org/` → 200 (React console)
+  - `GET https://a2a.majorc.eu.org/assets/...js` → 200
+  - `GET https://a2a.majorc.eu.org/api/me` → 401 without a session
+  - `GET https://a2a.majorc.eu.org/api/auth/lark/start` → 302 to
+    `accounts.feishu.cn` with the correct `client_id` and redirect URI
+- Lark app bootstrap: `cli_a9afd4da65395bd7` seeded from the 0600 env; bot
+  long-connection status `active`; `POST /api/lark/apps/{id}/test-message`
+  returned `om_x100b7ebd66acd4a8c4c809236441959` to the test group.
+- OTLP: with `OTEL_EXPORTER_OTLP_ENDPOINT=http://192.168.188.103:4318`, a real
+  chat turn produced trace `b3d85013bedffc429e3db7ed11d40e9e`; Tempo returned:
+  - `chat.turn`: `user_id`, `agent_id`, `chat.source=web`,
+    `gen_ai.usage.input_tokens=128`, `output_tokens=64`, `total_tokens=192`,
+    `gen_ai.usage.source=reported`, `tool.names=web_search`,
+    `a2a.task_id`, `a2a.context_id`
+  - `a2a.send_streaming_message`: `agent.url`, `a2a.transport=JSONRPC`
+  - `agent.tool`: `tool.name=web_search`, `tool.source=agent`,
+    `tool.status=ok`
+
+## Pending user-side checks
+
+These require the Lark console configuration and a human login/DM:
+
+1. Open `https://a2a.majorc.eu.org`, sign in with Lark; confirm the audit page
+   shows `auth.login.success`.
+2. Set the bot app's default agent, DM the bot (or @mention it in a test group)
+   with `hello`; confirm a CardKit streaming card and the final usage footer.
+3. Confirm the first OAuth user has the `admin` role (or set
+   `ADMIN_OPEN_IDS` and re-login).
+
+Until step 1, the hub intentionally has no production admin and dev login is
+disabled (`AUTH_DEV_LOGIN=0`).
+
+## Security checks
+
+- No plaintext secrets in the repository; local `.deploy/` is git-ignored and
+  Docker-ignored. The app secret is encrypted with AES-256-GCM at rest.
+- Docker image context excludes `.deploy`, `.env`, caches, and e2e node_modules.
+- SSRF guard rejects metadata/link-local addresses; private ranges require
+  `A2A_ALLOW_PRIVATE_HOSTS`/`MCP_ALLOW_PRIVATE_HOSTS`.
+- CSRF is enforced for browser mutations; the Lark webhook path is exempt and
+  signature-authenticated.

@@ -1,0 +1,563 @@
+package lark
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mingjiezxc/a2a-agent-hub/internal/audit"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/config"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/db"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/domain"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/httpx"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/secrets"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/testutil"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/turn"
+)
+
+type serviceFixture struct {
+	t      *testing.T
+	cfg    *config.Config
+	sqlDB  *sql.DB
+	store  *db.LarkAppRepo
+	convs  *db.LarkBindingRepo
+	events *db.LarkEventRepo
+	box    *secrets.Box
+	mgr    *Manager
+	ws     *fakeWSFactory
+	server *fakeLarkServer
+	audit  *fakeAudit
+	users  *fakeUsers
+	agents *fakeAgents
+	runner *fakeRunner
+	svc    *Service
+	mux    *http.ServeMux
+	admin  domain.User
+	member domain.User
+	user   domain.User
+	agent1 domain.Agent
+	agent2 domain.Agent
+}
+
+func newServiceFixture(t *testing.T) *serviceFixture {
+	t.Helper()
+	sqlDB := testutil.NewDB(t)
+	cfg := testutil.NewConfig(t)
+	server := newFakeLarkServer(t)
+	cfg.LarkOpenBaseURL = server.URL
+	box := testBox(t)
+
+	store := db.NewLarkAppRepo(sqlDB)
+	convs := db.NewLarkBindingRepo(sqlDB)
+	events := db.NewLarkEventRepo(sqlDB)
+	wsFactory := &fakeWSFactory{}
+	auditRec := &fakeAudit{}
+
+	agent1 := testutil.SeedAgent(t, sqlDB, "Research Agent")
+	agent2 := testutil.SeedAgent(t, sqlDB, "Writer Bot")
+	user := testutil.SeedUser(t, sqlDB, domain.RoleMember)
+	admin := testutil.SeedUser(t, sqlDB, domain.RoleAdmin)
+	member := testutil.SeedUser(t, sqlDB, domain.RoleMember)
+
+	users := &fakeUsers{users: map[string]domain.User{"ou_user_1": user}}
+	agents := &fakeAgents{agents: []domain.Agent{agent1, agent2}, def: agent1.ID}
+	runner := &fakeRunner{result: turn.Result{
+		Text: "好的，这是回答。", State: turn.StateCompleted, TraceID: "trace-e2e-1",
+		Usage: turn.Usage{InputTokens: 3, OutputTokens: 4, TotalTokens: 7, Source: "reported"},
+	}}
+
+	mgr, err := NewManager(ManagerOptions{
+		Config: cfg, Store: store, Events: events, Box: box, Logger: testLogger(),
+		ClientFactory: SDKClientFactory{OpenBaseURL: server.URL},
+		WSFactory:     wsFactory,
+		TurnTimeout:   5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	svc, err := NewService(ServiceOptions{
+		Config: cfg, Store: store, Conversations: convs, Events: events, Box: box,
+		Audit: auditRec, Users: users, Agents: agents, Runner: runner, Manager: mgr,
+		Logger: testLogger(), TurnTimeout: 5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	if err := svc.Start(context.Background()); err != nil {
+		t.Fatalf("Service.Start: %v", err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = svc.Close(ctx)
+	})
+
+	mux := http.NewServeMux()
+	svc.Register(mux)
+
+	return &serviceFixture{
+		t: t, cfg: cfg, sqlDB: sqlDB, store: store, convs: convs, events: events, box: box,
+		mgr: mgr, ws: wsFactory, server: server, audit: auditRec, users: users, agents: agents,
+		runner: runner, svc: svc, mux: mux, admin: admin, member: member, user: user,
+		agent1: agent1, agent2: agent2,
+	}
+}
+
+func (f *serviceFixture) do(method, path string, body any) *httptest.ResponseRecorder {
+	f.t.Helper()
+	h := testutil.WithPrincipal(f.mux, testutil.Principal(f.admin))
+	return testutil.DoJSON(f.t, h, method, path, body, nil)
+}
+
+func (f *serviceFixture) doAs(u domain.User, method, path string, body any) *httptest.ResponseRecorder {
+	f.t.Helper()
+	h := testutil.WithPrincipal(f.mux, testutil.Principal(u))
+	return testutil.DoJSON(f.t, h, method, path, body, nil)
+}
+
+func decodeData[T any](t *testing.T, rec *httptest.ResponseRecorder) T {
+	t.Helper()
+	var zero T
+	env := testutil.ReadEnvelope(t, rec)
+	raw, err := json.Marshal(env.Data)
+	if err != nil {
+		t.Fatalf("marshal envelope data: %v", err)
+	}
+	if err := json.Unmarshal(raw, &zero); err != nil {
+		t.Fatalf("decode envelope data: %v (raw=%s)", err, raw)
+	}
+	return zero
+}
+
+type appListDTO struct {
+	Items []AppDTO `json:"items"`
+	Total int      `json:"total"`
+}
+
+func (f *serviceFixture) createApp(body map[string]any) AppDTO {
+	f.t.Helper()
+	rec := f.do(http.MethodPost, "/api/lark/apps", body)
+	if rec.Code != http.StatusCreated {
+		f.t.Fatalf("create app: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	return decodeData[AppDTO](f.t, rec)
+}
+
+func TestServiceCreateAppEncryptsSecrets(t *testing.T) {
+	f := newServiceFixture(t)
+	app := f.createApp(map[string]any{
+		"name":             "A2A Bot",
+		"app_id":           "cli_create_1",
+		"app_secret":       "super-secret-value",
+		"mode":             "ws",
+		"use_for_login":    true,
+		"default_agent_id": f.agent1.ID,
+	})
+
+	if app.ID == "" || app.AppID != "cli_create_1" || app.Name != "A2A Bot" {
+		t.Fatalf("created app = %+v", app)
+	}
+	if !app.HasAppSecret {
+		t.Error("has_app_secret must be true")
+	}
+	if !app.UseForLogin || !app.Enabled {
+		t.Errorf("use_for_login/enabled = %v/%v", app.UseForLogin, app.Enabled)
+	}
+	if app.DefaultAgentName != f.agent1.Name {
+		t.Errorf("default_agent_name = %q", app.DefaultAgentName)
+	}
+	if app.RedirectURL != f.cfg.LarkRedirectURL() {
+		t.Errorf("redirect_url = %q", app.RedirectURL)
+	}
+	if len(app.RequiredScopes) != len(RequiredScopes) || len(app.EventKeys) != 1 {
+		t.Errorf("scopes/events = %v %v", app.RequiredScopes, app.EventKeys)
+	}
+	if app.Status != domain.LarkAppStatusConnecting && app.Status != domain.LarkAppStatusActive {
+		t.Errorf("status = %q", app.Status)
+	}
+
+	// The plaintext secret never appears in the response and is encrypted at rest.
+	if strings.Contains(f.do(http.MethodGet, "/api/lark/apps", nil).Body.String(), "super-secret-value") {
+		t.Fatal("list response leaked the app secret")
+	}
+	stored, err := f.store.Get(context.Background(), app.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.AppSecretEnc == "" || strings.Contains(stored.AppSecretEnc, "super-secret-value") {
+		t.Fatal("app secret must be stored encrypted")
+	}
+	plain, err := f.box.Decrypt(stored.AppSecretEnc)
+	if err != nil || plain != "super-secret-value" {
+		t.Fatalf("decrypt stored secret = %q err=%v", plain, err)
+	}
+
+	// Create is audited.
+	if len(f.audit.actions(audit.ActionLarkAppCreate)) != 1 {
+		t.Errorf("create audits = %d", len(f.audit.actions(audit.ActionLarkAppCreate)))
+	}
+}
+
+func TestServiceCreateValidates(t *testing.T) {
+	f := newServiceFixture(t)
+	cases := []struct {
+		name   string
+		body   map[string]any
+		status int
+	}{
+		{"missing name", map[string]any{"app_id": "cli_1", "app_secret": "s"}, http.StatusBadRequest},
+		{"missing app id", map[string]any{"name": "n", "app_secret": "s"}, http.StatusBadRequest},
+		{"missing secret", map[string]any{"name": "n", "app_id": "cli_1"}, http.StatusBadRequest},
+		{"bad mode", map[string]any{"name": "n", "app_id": "cli_1", "app_secret": "s", "mode": "polling"}, http.StatusBadRequest},
+		{"bad brand", map[string]any{"name": "n", "app_id": "cli_1", "app_secret": "s", "brand": "wechat"}, http.StatusBadRequest},
+		{"webhook without token", map[string]any{"name": "n", "app_id": "cli_1", "app_secret": "s", "mode": "webhook"}, http.StatusBadRequest},
+		{"unknown default agent", map[string]any{"name": "n", "app_id": "cli_1", "app_secret": "s", "default_agent_id": "ag_missing"}, http.StatusBadRequest},
+		{"unknown field", map[string]any{"name": "n", "app_id": "cli_1", "app_secret": "s", "bogus": 1}, http.StatusBadRequest},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := f.do(http.MethodPost, "/api/lark/apps", tc.body)
+			if rec.Code != tc.status {
+				t.Fatalf("status = %d, want %d body=%s", rec.Code, tc.status, rec.Body.String())
+			}
+			if code := testutil.ErrorCode(t, rec); code != 1001 {
+				t.Errorf("envelope code = %d, want 1001", code)
+			}
+		})
+	}
+
+	// Duplicate app_id is a conflict.
+	f.createApp(map[string]any{"name": "A", "app_id": "cli_dup", "app_secret": "s"})
+	rec := f.do(http.MethodPost, "/api/lark/apps", map[string]any{"name": "B", "app_id": "cli_dup", "app_secret": "s"})
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("duplicate status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if code := testutil.ErrorCode(t, rec); code != 1005 {
+		t.Errorf("envelope code = %d, want 1005", code)
+	}
+}
+
+func TestServiceSingleUseForLogin(t *testing.T) {
+	f := newServiceFixture(t)
+	first := f.createApp(map[string]any{"name": "first", "app_id": "cli_login_1", "app_secret": "s1", "use_for_login": true})
+	second := f.createApp(map[string]any{"name": "second", "app_id": "cli_login_2", "app_secret": "s2", "use_for_login": true})
+
+	storedFirst, err := f.store.Get(context.Background(), first.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if storedFirst.UseForLogin {
+		t.Error("only one app may be used for login")
+	}
+	storedSecond, err := f.store.Get(context.Background(), second.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !storedSecond.UseForLogin {
+		t.Error("the newest app must own use_for_login")
+	}
+
+	login, err := f.svc.LoginCredentials(context.Background())
+	if err != nil {
+		t.Fatalf("LoginCredentials: %v", err)
+	}
+	if login.AppID != "cli_login_2" || login.AppSecret != "s2" || !login.UseForLogin {
+		t.Errorf("login credentials = %+v", login)
+	}
+	if login.Brand != "feishu" {
+		t.Errorf("brand = %q", login.Brand)
+	}
+}
+
+func TestServiceUpdateKeepsSecretsAndAudits(t *testing.T) {
+	f := newServiceFixture(t)
+	app := f.createApp(map[string]any{"name": "before", "app_id": "cli_upd", "app_secret": "old-secret"})
+
+	rec := f.do(http.MethodPatch, "/api/lark/apps/"+app.ID, map[string]any{"name": "after", "default_agent_id": f.agent2.ID})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("patch status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	updated := decodeData[AppDTO](t, rec)
+	if updated.Name != "after" || updated.DefaultAgent != f.agent2.ID {
+		t.Errorf("updated = %+v", updated)
+	}
+	stored, err := f.store.Get(context.Background(), app.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plain, err := f.box.Decrypt(stored.AppSecretEnc); err != nil || plain != "old-secret" {
+		t.Fatalf("secret changed on unrelated patch: %q err=%v", plain, err)
+	}
+
+	// A new secret replaces the old ciphertext.
+	rec = f.do(http.MethodPatch, "/api/lark/apps/"+app.ID, map[string]any{"app_secret": "new-secret"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("patch secret status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	stored, err = f.store.Get(context.Background(), app.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plain, err := f.box.Decrypt(stored.AppSecretEnc); err != nil || plain != "new-secret" {
+		t.Fatalf("new secret not stored: %q err=%v", plain, err)
+	}
+
+	// Clearing the default agent is possible with an explicit empty string.
+	rec = f.do(http.MethodPatch, "/api/lark/apps/"+app.ID, map[string]any{"default_agent_id": ""})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("patch clear agent status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	stored, err = f.store.Get(context.Background(), app.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.DefaultAgentID != "" {
+		t.Errorf("default agent = %q, want empty", stored.DefaultAgentID)
+	}
+
+	if len(f.audit.actions(audit.ActionLarkAppUpdate)) != 3 {
+		t.Errorf("update audits = %d", len(f.audit.actions(audit.ActionLarkAppUpdate)))
+	}
+}
+
+func TestServiceDeleteApp(t *testing.T) {
+	f := newServiceFixture(t)
+	app := f.createApp(map[string]any{"name": "gone", "app_id": "cli_del", "app_secret": "s"})
+	rec := f.do(http.MethodDelete, "/api/lark/apps/"+app.ID, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("delete status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if _, err := f.store.Get(context.Background(), app.ID); !errors.Is(err, db.ErrLarkAppNotFound) {
+		t.Fatalf("app still present: %v", err)
+	}
+	if len(f.audit.actions(audit.ActionLarkAppDelete)) != 1 {
+		t.Errorf("delete audits = %d", len(f.audit.actions(audit.ActionLarkAppDelete)))
+	}
+	// Deleting an unknown app is a 404.
+	rec = f.do(http.MethodDelete, "/api/lark/apps/la_missing", nil)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("missing app status = %d", rec.Code)
+	}
+	if code := testutil.ErrorCode(t, rec); code != 1004 {
+		t.Errorf("envelope code = %d, want 1004", code)
+	}
+}
+
+func TestServiceListMasksSecrets(t *testing.T) {
+	f := newServiceFixture(t)
+	f.createApp(map[string]any{"name": "A", "app_id": "cli_list_1", "app_secret": "secret-one"})
+	f.createApp(map[string]any{"name": "B", "app_id": "cli_list_2", "app_secret": "secret-two"})
+
+	rec := f.do(http.MethodGet, "/api/lark/apps", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list status = %d", rec.Code)
+	}
+	body := rec.Body.String()
+	for _, secret := range []string{"secret-one", "secret-two", "app_secret_enc", "verification_token_enc", "encrypt_key_enc"} {
+		if strings.Contains(body, secret) {
+			t.Fatalf("list response leaked %q: %s", secret, body)
+		}
+	}
+	list := decodeData[appListDTO](t, rec)
+	if list.Total != 2 || len(list.Items) != 2 {
+		t.Fatalf("list = %+v", list)
+	}
+	for _, item := range list.Items {
+		if !item.HasAppSecret {
+			t.Errorf("app %s missing has_app_secret", item.AppID)
+		}
+	}
+}
+
+func TestServiceTestEndpoint(t *testing.T) {
+	f := newServiceFixture(t)
+	app := f.createApp(map[string]any{"name": "testable", "app_id": "cli_test_ep", "app_secret": "s"})
+
+	rec := f.do(http.MethodPost, "/api/lark/apps/"+app.ID+"/test", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("test status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	result := decodeData[map[string]any](t, rec)
+	if result["bot_name"] != "A2A Test Bot" || result["bot_open_id"] != "ou_bot_test" {
+		t.Errorf("test result = %+v", result)
+	}
+	if strings.Contains(rec.Body.String(), "t-fake") {
+		t.Error("test response must not include the tenant access token")
+	}
+	stored, err := f.store.Get(context.Background(), app.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.BotOpenID != "ou_bot_test" || stored.BotName != "A2A Test Bot" {
+		t.Errorf("bot info not persisted: %+v", stored)
+	}
+	if len(f.audit.actions(audit.ActionLarkAppTest)) != 1 {
+		t.Errorf("test audits = %d", len(f.audit.actions(audit.ActionLarkAppTest)))
+	}
+
+	// A failing upstream call maps to 1006 and records a failure audit.
+	f.server.mu.Lock()
+	f.server.failBotInfo = true
+	f.server.mu.Unlock()
+	rec = f.do(http.MethodPost, "/api/lark/apps/"+app.ID+"/test", nil)
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("failing test status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if code := testutil.ErrorCode(t, rec); code != 1006 {
+		t.Errorf("envelope code = %d, want 1006", code)
+	}
+	audits := f.audit.actions(audit.ActionLarkAppTest)
+	if len(audits) != 2 || audits[1].Outcome != domain.AuditOutcomeFailure {
+		t.Errorf("audits = %+v", audits)
+	}
+}
+
+func TestServiceTestMessage(t *testing.T) {
+	f := newServiceFixture(t)
+	app := f.createApp(map[string]any{"name": "msg", "app_id": "cli_msg", "app_secret": "s"})
+
+	rec := f.do(http.MethodPost, "/api/lark/apps/"+app.ID+"/test-message", map[string]any{"chat_id": "oc_test_chat"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("test-message status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	sent := f.server.sent()
+	if len(sent) != 1 {
+		t.Fatalf("sent messages = %d", len(sent))
+	}
+	if sent[0].ReceiveID != "oc_test_chat" || sent[0].ReceiveIDType != "chat_id" || sent[0].MsgType != "text" {
+		t.Errorf("sent = %+v", sent[0])
+	}
+	if !strings.Contains(sent[0].Content, "测试消息") {
+		t.Errorf("content = %q", sent[0].Content)
+	}
+
+	rec = f.do(http.MethodPost, "/api/lark/apps/"+app.ID+"/test-message", map[string]any{})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("missing chat_id status = %d", rec.Code)
+	}
+}
+
+func TestServiceEnableDisableRestart(t *testing.T) {
+	f := newServiceFixture(t)
+	disabled := false
+	app := f.createApp(map[string]any{
+		"name": "control", "app_id": "cli_ctl", "app_secret": "s", "enabled": disabled,
+	})
+	if f.mgr.Running(app.ID) {
+		t.Fatal("disabled app must not run")
+	}
+	if app.Status != domain.LarkAppStatusInactive {
+		t.Errorf("status = %q, want inactive", app.Status)
+	}
+
+	rec := f.do(http.MethodPost, "/api/lark/apps/"+app.ID+"/enable", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("enable status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if !f.mgr.Running(app.ID) {
+		t.Fatal("bot must run after enable")
+	}
+	if got := f.ws.count(); got != 1 {
+		t.Errorf("connections = %d, want 1", got)
+	}
+
+	rec = f.do(http.MethodPost, "/api/lark/apps/"+app.ID+"/restart", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("restart status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if got := f.ws.count(); got != 2 {
+		t.Errorf("connections after restart = %d, want 2", got)
+	}
+
+	rec = f.do(http.MethodPost, "/api/lark/apps/"+app.ID+"/disable", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("disable status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if f.mgr.Running(app.ID) {
+		t.Fatal("bot must stop after disable")
+	}
+	if len(f.audit.actions(audit.ActionLarkAppEnable)) != 1 || len(f.audit.actions(audit.ActionLarkAppDisable)) != 1 {
+		t.Errorf("control audits = %d/%d",
+			len(f.audit.actions(audit.ActionLarkAppEnable)), len(f.audit.actions(audit.ActionLarkAppDisable)))
+	}
+}
+
+func TestServiceRequiresAdmin(t *testing.T) {
+	f := newServiceFixture(t)
+	rec := f.doAs(f.member, http.MethodGet, "/api/lark/apps", nil)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("member list status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if code := testutil.ErrorCode(t, rec); code != 1003 {
+		t.Errorf("envelope code = %d, want 1003", code)
+	}
+	rec = f.doAs(f.member, http.MethodPost, "/api/lark/apps", map[string]any{"name": "x", "app_id": "cli_x", "app_secret": "s"})
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("member create status = %d", rec.Code)
+	}
+}
+
+func TestServiceWebhookKeyErrors(t *testing.T) {
+	f := newServiceFixture(t)
+	rec := testutil.DoJSON(t, f.mux, http.MethodPost, "/api/lark/events/unknown-app", map[string]any{}, nil)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown app status = %d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestServiceWithoutManager(t *testing.T) {
+	sqlDB := testutil.NewDB(t)
+	cfg := testutil.NewConfig(t)
+	box := testBox(t)
+	svc, err := NewService(ServiceOptions{
+		Config: cfg, Store: db.NewLarkAppRepo(sqlDB), Box: box,
+		Users: &fakeUsers{}, Agents: &fakeAgents{}, Runner: &fakeRunner{},
+		Logger: testLogger(),
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	if err := svc.Start(context.Background()); err != nil {
+		t.Fatalf("Start without a manager must be a no-op: %v", err)
+	}
+	if err := svc.Close(context.Background()); err != nil {
+		t.Fatalf("Close without a manager must be a no-op: %v", err)
+	}
+	mux := http.NewServeMux()
+	svc.Register(mux)
+	rec := testutil.DoJSON(t, mux, http.MethodPost, "/api/lark/events/x", map[string]any{}, nil)
+	if rec.Code == 0 {
+		t.Fatal("webhook must respond without a manager")
+	}
+}
+
+func TestNewServiceRequiresConfigAndBox(t *testing.T) {
+	if _, err := NewService(ServiceOptions{}); err == nil {
+		t.Fatal("missing config must fail")
+	}
+	if _, err := NewService(ServiceOptions{Config: testutil.NewConfig(t)}); err == nil {
+		t.Fatal("missing store/box must fail")
+	}
+	sqlDB := testutil.NewDB(t)
+	if _, err := NewService(ServiceOptions{Config: testutil.NewConfig(t), Store: db.NewLarkAppRepo(sqlDB)}); err == nil {
+		t.Fatal("missing box must fail")
+	}
+}
+
+func TestHTTPEnvelopeShape(t *testing.T) {
+	f := newServiceFixture(t)
+	rec := f.do(http.MethodGet, "/api/lark/apps", nil)
+	var env httpx.Envelope
+	if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+		t.Fatal(err)
+	}
+	if env.Code != 0 {
+		t.Errorf("code = %d", env.Code)
+	}
+}

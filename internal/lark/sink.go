@@ -1,0 +1,459 @@
+package lark
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/mingjiezxc/a2a-agent-hub/internal/turn"
+)
+
+// SinkOptions configures one assistant reply for one Lark message.
+type SinkOptions struct {
+	// API renders the card and plain-text fallback.
+	API CardAPI
+	// Throttle rate limits card updates; nil uses a no-op throttle.
+	Throttle *Throttle
+	// Title is the card header title (usually the agent name).
+	Title string
+	// Subtitle is the optional header subtitle.
+	Subtitle string
+	// ChatID receives the answer for direct messages.
+	ChatID string
+	// ReplyTo replies to this message when set (group chats).
+	ReplyTo string
+	// ThreadID replies inside the topic when set.
+	ThreadID string
+	// WebURL links back to the conversation in the web console.
+	WebURL string
+	// TraceID is shown in the footer.
+	TraceID string
+	// Logger receives degraded-mode diagnostics.
+	Logger *slog.Logger
+	// Now is injectable for tests.
+	Now func() time.Time
+	// OnError is called once when the card path degrades.
+	OnError func(op string, err error)
+}
+
+// Sink streams one turn into a CardKit card and falls back to a plain text
+// message when the card cannot be created or updated (for example when
+// cardkit:card:write is missing).
+type Sink struct {
+	opts SinkOptions
+
+	mu       sync.Mutex
+	cardID   string
+	msgID    string
+	opened   bool
+	closed   bool
+	degraded bool
+	seq      int
+
+	text       strings.Builder
+	pushedText string
+	artifacts  []string
+	state      turn.State
+	detail     string
+	usage      turn.Usage
+	tools      []turn.ToolCall
+	traceID    string
+	elapsed    time.Duration
+	degradeOp  string
+}
+
+// NewSink builds a sink for one reply.
+func NewSink(opts SinkOptions) *Sink {
+	if opts.Throttle == nil {
+		opts.Throttle = NoopThrottle()
+	}
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
+	return &Sink{opts: opts, traceID: opts.TraceID}
+}
+
+// Open creates the card entity and sends it into the chat. Operational failures
+// degrade the sink to plain text instead of failing the turn.
+func (s *Sink) Open(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.opened || s.closed {
+		return nil
+	}
+	s.opened = true
+	if s.opts.API == nil {
+		s.degradeLocked("open", fmt.Errorf("no card api"))
+		return nil
+	}
+	cardJSON, err := BuildCard(CardSpec{
+		Title:     s.opts.Title,
+		Subtitle:  s.opts.Subtitle,
+		Status:    "正在思考…",
+		Streaming: true,
+	})
+	if err != nil {
+		s.degradeLocked("build", err)
+		return err
+	}
+	cardID, err := s.opts.API.CreateCard(ctx, cardJSON)
+	if err != nil {
+		s.degradeLocked("create", err)
+		return err
+	}
+	s.cardID = cardID
+	msgID, err := s.opts.API.SendCard(ctx, s.opts.ChatID, s.opts.ReplyTo, s.opts.ThreadID, cardID)
+	if err != nil {
+		s.degradeLocked("send", err)
+		return err
+	}
+	s.msgID = msgID
+	return nil
+}
+
+// Status records a turn state transition. Intermediate states are not pushed on
+// their own so the card update budget stays available for answer text.
+func (s *Sink) Status(_ context.Context, state turn.State, detail string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if state != "" {
+		s.state = state
+	}
+	if strings.TrimSpace(detail) != "" {
+		s.detail = detail
+	}
+	return nil
+}
+
+// Delta appends streamed text and pushes a card update when the throttle
+// allows; skipped frames are included in the next update or the final one.
+func (s *Sink) Delta(ctx context.Context, text string) error {
+	if text == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil
+	}
+	s.appendTextLocked(text)
+	if s.degraded || s.cardID == "" {
+		return nil
+	}
+	if !s.opts.Throttle.Allow() {
+		return nil
+	}
+	s.pushAnswerLocked(ctx)
+	return nil
+}
+
+// Artifact records a URL-bearing artifact. Text artifacts are skipped because
+// agents normally stream the same content through Delta.
+func (s *Sink) Artifact(_ context.Context, a turn.Artifact) error {
+	if a.URL == "" {
+		return nil
+	}
+	name := strings.TrimSpace(a.Name)
+	if name == "" {
+		name = "附件"
+	}
+	line := fmt.Sprintf("[%s](%s)", name, a.URL)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil
+	}
+	if len(s.artifacts) < 20 {
+		s.artifacts = append(s.artifacts, line)
+	}
+	s.appendTextLocked("\n\n" + line)
+	return nil
+}
+
+// Tool records one tool call for the footer.
+func (s *Sink) Tool(_ context.Context, t turn.ToolCall) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.tools) >= 50 {
+		return nil
+	}
+	s.tools = append(s.tools, t)
+	return nil
+}
+
+// Usage records token usage for the footer.
+func (s *Sink) Usage(_ context.Context, u turn.Usage) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if u.Source == "" && u.InputTokens == 0 && u.OutputTokens == 0 && u.TotalTokens == 0 {
+		return nil
+	}
+	s.usage = u
+	return nil
+}
+
+// SetTraceID updates the trace id shown in the footer.
+func (s *Sink) SetTraceID(id string) {
+	if id == "" {
+		return
+	}
+	s.mu.Lock()
+	s.traceID = id
+	s.mu.Unlock()
+}
+
+// Degraded reports whether the sink fell back to plain text.
+func (s *Sink) Degraded() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.degraded
+}
+
+// Seq reports the last card sequence used (diagnostics/tests).
+func (s *Sink) Seq() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.seq
+}
+
+// Text returns the accumulated answer text (diagnostics/tests).
+func (s *Sink) Text() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.text.String()
+}
+
+// Finish finalizes the card: full answer, status/usage/trace footer, then
+// streaming_mode=false. It falls back to a plain text message on failure.
+func (s *Sink) Finish(ctx context.Context, res turn.Result) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil
+	}
+	s.closed = true
+	s.absorbResultLocked(res)
+	if s.state == "" {
+		s.state = turn.StateCompleted
+	}
+	if s.degraded || s.cardID == "" {
+		return s.sendPlainLocked(ctx)
+	}
+	return s.finalizeCardLocked(ctx)
+}
+
+// Fail finalizes the card as failed and falls back to plain text on error.
+func (s *Sink) Fail(ctx context.Context, runErr error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil
+	}
+	s.closed = true
+	s.state = turn.StateFailed
+	if runErr != nil {
+		s.detail = runErr.Error()
+	}
+	if s.degraded || s.cardID == "" {
+		return s.sendPlainLocked(ctx)
+	}
+	return s.finalizeCardLocked(ctx)
+}
+
+func (s *Sink) absorbResultLocked(res turn.Result) {
+	if res.State != "" {
+		s.state = res.State
+	}
+	if res.Text != "" {
+		s.text.Reset()
+		s.appendTextLocked(res.Text)
+		for _, line := range s.artifacts {
+			s.appendTextLocked("\n\n" + line)
+		}
+	}
+	if res.Usage.Source != "" || res.Usage.TotalTokens > 0 || res.Usage.InputTokens > 0 || res.Usage.OutputTokens > 0 {
+		s.usage = res.Usage
+	}
+	if len(res.Tools) > 0 && len(s.tools) == 0 {
+		s.tools = append(s.tools, res.Tools...)
+	}
+	if res.TraceID != "" {
+		s.traceID = res.TraceID
+	}
+	if !res.StartedAt.IsZero() && !res.FinishedAt.IsZero() && res.FinishedAt.After(res.StartedAt) {
+		s.elapsed = res.FinishedAt.Sub(res.StartedAt)
+	}
+}
+
+func (s *Sink) appendTextLocked(text string) {
+	if text == "" {
+		return
+	}
+	if s.text.Len()+len(text) > MaxAnswerBytes+len(truncationNotice) {
+		remaining := MaxAnswerBytes + len(truncationNotice) - s.text.Len()
+		if remaining > 0 {
+			s.text.WriteString(trimToRuneBoundary(text, remaining))
+		}
+		return
+	}
+	s.text.WriteString(text)
+}
+
+func (s *Sink) pushAnswerLocked(ctx context.Context) {
+	if s.cardID == "" || s.degraded {
+		return
+	}
+	content := TruncateText(s.text.String(), MaxAnswerBytes)
+	if content == "" {
+		content = " "
+	}
+	if content == s.pushedText {
+		return
+	}
+	s.seq++
+	if err := s.opts.API.UpdateElement(ctx, s.cardID, CardElementAnswer, content, s.seq); err != nil {
+		s.degradeLocked("content", err)
+		return
+	}
+	s.pushedText = content
+}
+
+func (s *Sink) finalizeCardLocked(ctx context.Context) error {
+	if err := s.opts.Throttle.Wait(ctx); err != nil {
+		// Rate-limit wait failed (usually ctx deadline); still try the final
+		// answer without the throttle so the user sees the result.
+		if ctxErr := s.pushFinalLocked(ctx); ctxErr != nil {
+			return ctxErr
+		}
+	} else if err := s.pushFinalLocked(ctx); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (s *Sink) pushFinalLocked(ctx context.Context) error {
+	content := TruncateText(s.text.String(), MaxAnswerBytes)
+	if content == "" {
+		content = " "
+	}
+	if content != s.pushedText {
+		s.seq++
+		if err := s.opts.API.UpdateElement(ctx, s.cardID, CardElementAnswer, content, s.seq); err != nil {
+			s.degradeLocked("content.final", err)
+			return s.sendPlainLocked(ctx)
+		}
+		s.pushedText = content
+	}
+
+	status := StatusMarkdown(s.state, s.detail, s.usage, s.tools, s.traceID, s.opts.WebURL, s.elapsed)
+	status = TruncateText(status, 4000)
+	s.seq++
+	if err := s.opts.API.UpdateElement(ctx, s.cardID, CardElementStatus, status, s.seq); err != nil {
+		s.degradeLocked("status", err)
+		return s.sendPlainLocked(ctx)
+	}
+
+	settings, err := CardSettings(false, s.summary())
+	if err != nil {
+		s.degradeLocked("settings", err)
+		return s.sendPlainLocked(ctx)
+	}
+	s.seq++
+	if err := s.opts.API.UpdateSettings(ctx, s.cardID, settings, s.seq); err != nil {
+		s.degradeLocked("settings", err)
+		return s.sendPlainLocked(ctx)
+	}
+	return nil
+}
+
+func (s *Sink) summary() string {
+	first := strings.TrimSpace(s.text.String())
+	if i := strings.IndexByte(first, '\n'); i > 0 {
+		first = first[:i]
+	}
+	first = strings.TrimSpace(first)
+	if first == "" {
+		return s.opts.Title
+	}
+	if r := []rune(first); len(r) > 60 {
+		return string(r[:60]) + "…"
+	}
+	return first
+}
+
+func (s *Sink) sendPlainLocked(ctx context.Context) error {
+	if s.opts.API == nil {
+		return nil
+	}
+	body := strings.TrimSpace(s.text.String())
+	if body == "" {
+		body = "（没有返回内容）"
+	}
+	footer := plainStatusText(s.state, s.detail, s.usage, s.tools, s.traceID, s.opts.WebURL, s.elapsed)
+	text := TruncateText(body+"\n\n"+footer, 60*1024)
+	_, err := s.opts.API.SendText(ctx, s.opts.ChatID, s.opts.ReplyTo, s.opts.ThreadID, text)
+	if err != nil && s.opts.Logger != nil {
+		s.opts.Logger.Warn("lark plain text reply failed", "err", err)
+	}
+	return err
+}
+
+func (s *Sink) degradeLocked(op string, err error) {
+	if s.degraded {
+		return
+	}
+	s.degraded = true
+	s.degradeOp = op
+	if s.opts.Logger != nil {
+		s.opts.Logger.Warn("lark card degraded to plain text", "op", op, "err", err)
+	}
+	if s.opts.OnError != nil {
+		s.opts.OnError(op, err)
+	}
+}
+
+// plainStatusText renders a footer for plain text messages, which do not render
+// markdown links.
+func plainStatusText(state turn.State, detail string, usage turn.Usage, tools []turn.ToolCall, traceID, webURL string, elapsed time.Duration) string {
+	label := "处理中"
+	switch state {
+	case turn.StateCompleted:
+		label = "已完成"
+	case turn.StateFailed:
+		label = "失败"
+	case turn.StateCanceled:
+		label = "已取消"
+	case turn.StateInputRequired:
+		label = "等待补充输入"
+	case "":
+		label = "已完成"
+	}
+	line := "状态：" + label
+	if elapsed > 0 {
+		line = fmt.Sprintf("%s · %.1fs", line, elapsed.Seconds())
+	}
+	var parts []string
+	if usage.TotalTokens > 0 || usage.InputTokens > 0 || usage.OutputTokens > 0 {
+		parts = append(parts, fmt.Sprintf("Tokens：%d / %d / %d", usage.InputTokens, usage.OutputTokens, usage.TotalTokens))
+	}
+	if n := countTools(tools); n > 0 {
+		parts = append(parts, fmt.Sprintf("工具：%d 次", n))
+	}
+	if detail != "" {
+		parts = append(parts, "说明："+oneLine(detail))
+	}
+	if traceID != "" {
+		parts = append(parts, "Trace："+traceID)
+	}
+	if webURL != "" {
+		parts = append(parts, "网页："+webURL)
+	}
+	out := line
+	if len(parts) > 0 {
+		out += "\n" + strings.Join(parts, "\n")
+	}
+	return out
+}

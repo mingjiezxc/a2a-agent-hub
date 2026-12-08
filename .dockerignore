@@ -15,3 +15,11 @@ internal/webui/dist
 e2e/test-results
 e2e/playwright-report
 *.log
+.deploy
+.docker-config
+.pnpm-store
+.pnpm-cache
+e2e/node_modules
+e2e/.tmp
+e2e/.pnpm-store
+e2e/.pnpm-cache

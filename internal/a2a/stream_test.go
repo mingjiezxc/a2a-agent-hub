@@ -1,0 +1,367 @@
+package a2a
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/a2aproject/a2a-go/v2/a2a"
+
+	"github.com/mingjiezxc/a2a-agent-hub/internal/turn"
+)
+
+// recordingSink captures every sink callback for assertions.
+type recordingSink struct {
+	mu        sync.Mutex
+	statuses  []turn.State
+	details   []string
+	deltas    []string
+	artifacts []turn.Artifact
+	tools     []turn.ToolCall
+	usages    []turn.Usage
+	failAfter int
+}
+
+func (s *recordingSink) Status(_ context.Context, state turn.State, detail string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.statuses = append(s.statuses, state)
+	s.details = append(s.details, detail)
+	return nil
+}
+
+func (s *recordingSink) Delta(_ context.Context, text string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.deltas = append(s.deltas, text)
+	return nil
+}
+
+func (s *recordingSink) Artifact(_ context.Context, a turn.Artifact) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.artifacts = append(s.artifacts, a)
+	return nil
+}
+
+func (s *recordingSink) Tool(_ context.Context, t turn.ToolCall) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.tools = append(s.tools, t)
+	return nil
+}
+
+func (s *recordingSink) Usage(_ context.Context, u turn.Usage) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.usages = append(s.usages, u)
+	return nil
+}
+
+func (s *recordingSink) text() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return strings.Join(s.deltas, "")
+}
+
+func (s *recordingSink) hasDelta() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.deltas) > 0
+}
+
+func TestSendTurnStreamingEcho(t *testing.T) {
+	agentServer := newFakeAgent(t, echoExecutor(t), true)
+	factory := newFactory(t, true)
+	caller := mustCaller(t, factory, targetFor(agentServer, Auth{}))
+
+	sink := &recordingSink{}
+	msg := NewUserMessage("你好", "", "", CallMeta{UserID: "u_1", AgentID: "ag_test", TurnID: "tr_1", TraceID: "trace-1"})
+	result, err := caller.SendTurn(context.Background(), msg, CallMeta{UserID: "u_1", AgentID: "ag_test", TurnID: "tr_1", TraceID: "trace-1"}, sink)
+	if err != nil {
+		t.Fatalf("send turn: %v", err)
+	}
+	if result.State != turn.StateCompleted {
+		t.Fatalf("state = %q", result.State)
+	}
+	if result.Text != "Hello, 你好" {
+		t.Fatalf("text = %q", result.Text)
+	}
+	if result.TaskID == "" || result.ContextID == "" {
+		t.Fatalf("task/context ids missing: %+v", result)
+	}
+	if result.Usage.InputTokens != 128 || result.Usage.OutputTokens != 64 || result.Usage.TotalTokens != 192 || result.Usage.Source != "reported" {
+		t.Fatalf("usage = %+v", result.Usage)
+	}
+	if len(result.Tools) != 1 || result.Tools[0].Name != "web_search" || result.Tools[0].DurationMS != 120 || result.Tools[0].Source != "agent" {
+		t.Fatalf("tools = %+v", result.Tools)
+	}
+	if len(sink.deltas) < 2 {
+		t.Fatalf("expected incremental deltas, got %v", sink.deltas)
+	}
+	if len(sink.statuses) == 0 || sink.statuses[len(sink.statuses)-1] != turn.StateCompleted {
+		t.Fatalf("statuses = %v", sink.statuses)
+	}
+	if got := agentServer.lastHeader(HeaderUserID); got != "u_1" {
+		t.Fatalf("x-a2a-hub-user-id = %q", got)
+	}
+	if got := agentServer.lastHeader(HeaderAgentID); got != "ag_test" {
+		t.Fatalf("x-a2a-hub-agent-id = %q", got)
+	}
+	if got := agentServer.lastHeader(HeaderTurnID); got != "tr_1" {
+		t.Fatalf("x-a2a-hub-turn-id = %q", got)
+	}
+}
+
+func TestSendTurnPropagatesAuthHeader(t *testing.T) {
+	agentServer := newFakeAgent(t, echoExecutor(t), true)
+	factory := newFactory(t, true)
+	caller := mustCaller(t, factory, targetFor(agentServer, Auth{}))
+
+	meta := CallMeta{UserID: "u_1", AgentID: "ag_test", Auth: Auth{Type: AuthBearer, Token: "abc123"}}
+	msg := NewUserMessage("hi", "", "", meta)
+	if _, err := caller.SendTurn(context.Background(), msg, meta, turn.NoopSink{}); err != nil {
+		t.Fatalf("send turn: %v", err)
+	}
+	if got := agentServer.lastHeader("Authorization"); got != "Bearer abc123" {
+		t.Fatalf("authorization = %q", got)
+	}
+
+	custom := CallMeta{UserID: "u_1", AgentID: "ag_test", Auth: Auth{Type: AuthHeader, HeaderName: "X-Api-Key", Token: "k-1"}}
+	if _, err := caller.SendTurn(context.Background(), NewUserMessage("hi", "", "", custom), custom, turn.NoopSink{}); err != nil {
+		t.Fatalf("send turn with header auth: %v", err)
+	}
+	if got := agentServer.lastHeader("X-Api-Key"); got != "k-1" {
+		t.Fatalf("x-api-key = %q", got)
+	}
+}
+
+func TestSendTurnInputRequired(t *testing.T) {
+	agentServer := newFakeAgent(t, echoExecutor(t), true)
+	factory := newFactory(t, true)
+	caller := mustCaller(t, factory, targetFor(agentServer, Auth{}))
+
+	sink := &recordingSink{}
+	result, err := caller.SendTurn(context.Background(), NewUserMessage("input_required", "", "", CallMeta{}), CallMeta{}, sink)
+	if err != nil {
+		t.Fatalf("send turn: %v", err)
+	}
+	if result.State != turn.StateInputRequired {
+		t.Fatalf("state = %q", result.State)
+	}
+	if result.TaskID == "" {
+		t.Fatal("expected a task id for the paused task")
+	}
+	if !strings.Contains(result.Text, "请补充城市信息") {
+		t.Fatalf("text = %q", result.Text)
+	}
+	// Unknown usage must be recorded as unknown, never estimated.
+	if result.Usage.Source != "unknown" || result.Usage.TotalTokens != 0 {
+		t.Fatalf("usage = %+v", result.Usage)
+	}
+}
+
+func TestSendTurnFailedState(t *testing.T) {
+	agentServer := newFakeAgent(t, echoExecutor(t), true)
+	factory := newFactory(t, true)
+	caller := mustCaller(t, factory, targetFor(agentServer, Auth{}))
+
+	result, err := caller.SendTurn(context.Background(), NewUserMessage("fail", "", "", CallMeta{}), CallMeta{}, turn.NoopSink{})
+	if err == nil {
+		t.Fatal("expected an error for a failed task")
+	}
+	if !errors.Is(err, ErrTaskFailed) {
+		t.Fatalf("error = %v", err)
+	}
+	if result.State != turn.StateFailed {
+		t.Fatalf("state = %q", result.State)
+	}
+}
+
+func TestSendTurnCanceledByContext(t *testing.T) {
+	agentServer := newFakeAgent(t, cancelableExecutor(t), true)
+	factory := newFactory(t, true)
+	caller := mustCaller(t, factory, targetFor(agentServer, Auth{}))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	sink := &recordingSink{}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for !sink.hasDelta() {
+			time.Sleep(5 * time.Millisecond)
+		}
+		cancel()
+	}()
+	result, err := caller.SendTurn(ctx, NewUserMessage("slow", "", "", CallMeta{}), CallMeta{}, sink)
+	<-done
+	if err != nil {
+		t.Fatalf("cancel should not surface an error: %v", err)
+	}
+	if result.State != turn.StateCanceled {
+		t.Fatalf("state = %q", result.State)
+	}
+	if result.Text != "partial " {
+		t.Fatalf("text = %q", result.Text)
+	}
+}
+
+func TestSendTurnNonStreaming(t *testing.T) {
+	agentServer := newFakeAgent(t, echoExecutor(t), false)
+	factory := newFactory(t, true)
+	caller := mustCaller(t, factory, targetFor(agentServer, Auth{}))
+	if caller.Streaming() {
+		t.Fatal("expected a non-streaming caller")
+	}
+	sink := &recordingSink{}
+	result, err := caller.SendTurn(context.Background(), NewUserMessage("你好", "", "", CallMeta{}), CallMeta{}, sink)
+	if err != nil {
+		t.Fatalf("send turn: %v", err)
+	}
+	if result.State != turn.StateCompleted {
+		t.Fatalf("state = %q", result.State)
+	}
+	if result.Text != "Hello, 你好" {
+		t.Fatalf("text = %q", result.Text)
+	}
+	if result.Usage.TotalTokens != 192 {
+		t.Fatalf("usage = %+v", result.Usage)
+	}
+}
+
+func TestSendTurnLegacyV03(t *testing.T) {
+	legacyServer := newLegacyFakeAgent(t, echoExecutor(t))
+	factory := newFactory(t, true)
+	caller := mustCaller(t, factory, targetFor(legacyServer, Auth{}))
+	if !caller.Legacy() {
+		t.Fatal("expected a legacy (v0.3) caller")
+	}
+	sink := &recordingSink{}
+	result, err := caller.SendTurn(context.Background(), NewUserMessage("你好", "", "", CallMeta{}), CallMeta{}, sink)
+	if err != nil {
+		t.Fatalf("send legacy turn: %v", err)
+	}
+	if result.State != turn.StateCompleted {
+		t.Fatalf("state = %q", result.State)
+	}
+	if !strings.Contains(result.Text, "Hello, ") || !strings.Contains(result.Text, "你好") {
+		t.Fatalf("text = %q", result.Text)
+	}
+}
+
+// taskIDSink records the first task id the caller reports.
+type taskIDSink struct {
+	sink   *recordingSink
+	taskID chan string
+	once   sync.Once
+}
+
+func (s *taskIDSink) Status(ctx context.Context, state turn.State, detail string) error {
+	return s.sink.Status(ctx, state, detail)
+}
+
+func (s *taskIDSink) Delta(ctx context.Context, text string) error {
+	return s.sink.Delta(ctx, text)
+}
+
+func (s *taskIDSink) Artifact(ctx context.Context, a turn.Artifact) error {
+	return s.sink.Artifact(ctx, a)
+}
+
+func (s *taskIDSink) Tool(ctx context.Context, t turn.ToolCall) error {
+	return s.sink.Tool(ctx, t)
+}
+
+func (s *taskIDSink) Usage(ctx context.Context, u turn.Usage) error {
+	return s.sink.Usage(ctx, u)
+}
+
+func (s *taskIDSink) OnTaskInfo(ctx context.Context, taskID, contextID string) {
+	if taskID == "" {
+		return
+	}
+	s.once.Do(func() { s.taskID <- taskID })
+}
+
+var _ turn.Sink = (*taskIDSink)(nil)
+var _ TaskTracker = (*taskIDSink)(nil)
+
+func TestGetTaskAndCancelTask(t *testing.T) {
+	agentServer := newFakeAgent(t, cancelableExecutor(t), true)
+	factory := newFactory(t, true)
+	caller := mustCaller(t, factory, targetFor(agentServer, Auth{}))
+
+	ctx := context.Background()
+	sink := &taskIDSink{sink: &recordingSink{}, taskID: make(chan string, 1)}
+	streamCtx, cancelStream := context.WithCancel(ctx)
+	defer cancelStream()
+
+	runErr := make(chan error, 1)
+	go func() {
+		_, err := caller.SendTurn(streamCtx, NewUserMessage("slow", "", "", CallMeta{}), CallMeta{}, sink)
+		runErr <- err
+	}()
+
+	var taskID string
+	select {
+	case taskID = <-sink.taskID:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for the task id")
+	}
+
+	task, err := caller.GetTask(ctx, taskID)
+	if err != nil {
+		t.Fatalf("get task: %v", err)
+	}
+	if string(task.ID) != taskID {
+		t.Fatalf("task id = %q", task.ID)
+	}
+	if err := caller.CancelTask(ctx, taskID); err != nil {
+		t.Fatalf("cancel task: %v", err)
+	}
+	select {
+	case <-runErr:
+	case <-time.After(5 * time.Second):
+		t.Fatal("stream did not finish after cancel")
+	}
+	cancelStream()
+}
+
+func TestAccumulatorReadsStatusMessageMetadata(t *testing.T) {
+	sink := &recordingSink{}
+	acc := newAccumulator(sink)
+	msg := a2a.NewMessage(a2a.MessageRoleAgent, a2a.NewTextPart("全部完成"))
+	msg.ID = "msg-1"
+	msg.Metadata = map[string]any{
+		"usage": map[string]any{"input_tokens": 5, "output_tokens": 7},
+		"tools": []any{map[string]any{"name": "lookup", "status": "ok"}},
+	}
+	event := &a2a.TaskStatusUpdateEvent{
+		TaskID:    "task-1",
+		ContextID: "ctx-1",
+		Status:    a2a.TaskStatus{State: a2a.TaskStateCompleted, Message: msg},
+	}
+	if err := acc.consume(context.Background(), event); err != nil {
+		t.Fatalf("consume: %v", err)
+	}
+	res, err := acc.finish(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("finish: %v", err)
+	}
+	if res.Usage.InputTokens != 5 || res.Usage.OutputTokens != 7 || res.Usage.TotalTokens != 12 || res.Usage.Source != "reported" {
+		t.Fatalf("usage = %+v", res.Usage)
+	}
+	if len(res.Tools) != 1 || res.Tools[0].Name != "lookup" {
+		t.Fatalf("tools = %+v", res.Tools)
+	}
+	if res.TaskID != "task-1" || res.ContextID != "ctx-1" {
+		t.Fatalf("ids = %q/%q", res.TaskID, res.ContextID)
+	}
+	// The completion note becomes the answer only when nothing else streamed.
+	if res.Text != "全部完成" {
+		t.Fatalf("text = %q", res.Text)
+	}
+}

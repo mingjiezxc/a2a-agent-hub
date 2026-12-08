@@ -1,0 +1,307 @@
+package lark
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mingjiezxc/a2a-agent-hub/internal/turn"
+)
+
+func newTestSink(api CardAPI, opts ...func(*SinkOptions)) *Sink {
+	o := SinkOptions{
+		API:      api,
+		Throttle: NoopThrottle(),
+		Title:    "Research Agent",
+		ChatID:   "oc_chat_1",
+		ReplyTo:  "om_question_1",
+		WebURL:   "https://hub.example.com/?conversation=cv_1",
+		TraceID:  "trace-initial",
+		Logger:   testLogger(),
+	}
+	for _, fn := range opts {
+		fn(&o)
+	}
+	return NewSink(o)
+}
+
+func TestSinkStreamsCardAndFinalizes(t *testing.T) {
+	card := &fakeCard{cardID: "card_42"}
+	sink := newTestSink(card)
+	ctx := context.Background()
+
+	if err := sink.Open(ctx); err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	creates := card.callsOf("create")
+	if len(creates) != 1 {
+		t.Fatalf("create calls = %d", len(creates))
+	}
+	if !strings.Contains(creates[0].Content, `"streaming_mode":true`) {
+		t.Errorf("initial card must enable streaming: %s", creates[0].Content)
+	}
+	sends := card.callsOf("send_card")
+	if len(sends) != 1 || sends[0].ChatID != "oc_chat_1" || sends[0].ReplyTo != "om_question_1" || sends[0].CardID != "card_42" {
+		t.Fatalf("send_card calls = %+v", sends)
+	}
+
+	for _, part := range []string{"你好", "，这是", "流式回答。"} {
+		if err := sink.Delta(ctx, part); err != nil {
+			t.Fatalf("Delta(%q): %v", part, err)
+		}
+	}
+	if err := sink.Usage(ctx, turn.Usage{InputTokens: 10, OutputTokens: 20, TotalTokens: 30, Source: "reported"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := sink.Tool(ctx, turn.ToolCall{Name: "web_search", Status: "ok"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := sink.Status(ctx, turn.StateCompleted, ""); err != nil {
+		t.Fatal(err)
+	}
+	res := turn.Result{
+		Text:       "你好，这是流式回答。",
+		State:      turn.StateCompleted,
+		TraceID:    "trace-final",
+		StartedAt:  time.Now().Add(-2500 * time.Millisecond),
+		FinishedAt: time.Now(),
+	}
+	if err := sink.Finish(ctx, res); err != nil {
+		t.Fatalf("Finish: %v", err)
+	}
+
+	if sink.Degraded() {
+		t.Fatal("sink must not degrade when every call succeeds")
+	}
+	updates := card.callsOf("update_element")
+	if len(updates) < 4 {
+		t.Fatalf("update_element calls = %d, want >= 4", len(updates))
+	}
+	last := updates[len(updates)-1]
+	if last.ElementID != CardElementStatus {
+		t.Fatalf("last update element = %q, want %q", last.ElementID, CardElementStatus)
+	}
+	if !strings.Contains(last.Content, "**已完成**") ||
+		!strings.Contains(last.Content, "Tokens 10 / 20 / 30") ||
+		!strings.Contains(last.Content, "工具 1 次") ||
+		!strings.Contains(last.Content, "trace-final") ||
+		!strings.Contains(last.Content, "https://hub.example.com/?conversation=cv_1") {
+		t.Errorf("status footer = %q", last.Content)
+	}
+
+	finalAnswer := ""
+	for _, u := range updates {
+		if u.ElementID == CardElementAnswer {
+			finalAnswer = u.Content
+		}
+	}
+	if finalAnswer != "你好，这是流式回答。" {
+		t.Errorf("final answer = %q", finalAnswer)
+	}
+
+	settings := card.callsOf("update_settings")
+	if len(settings) != 1 {
+		t.Fatalf("settings calls = %d", len(settings))
+	}
+	if !strings.Contains(settings[0].Settings, `"streaming_mode":false`) {
+		t.Errorf("settings = %q, want streaming_mode=false", settings[0].Settings)
+	}
+
+	// Sequences must strictly increase across every card operation.
+	prev := 0
+	for _, c := range card.snapshot() {
+		if c.Op != "update_element" && c.Op != "update_settings" {
+			continue
+		}
+		if c.Seq <= prev {
+			t.Fatalf("sequence %d after %d is not monotonic", c.Seq, prev)
+		}
+		prev = c.Seq
+	}
+}
+
+func TestSinkThrottlesIntermediateFrames(t *testing.T) {
+	card := &fakeCard{}
+	th, clock := newTestThrottle(300*time.Millisecond, 10)
+	sink := newTestSink(card, func(o *SinkOptions) { o.Throttle = th })
+	ctx := context.Background()
+	if err := sink.Open(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	for i := 0; i < 5; i++ {
+		if err := sink.Delta(ctx, "字"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := len(card.callsOf("update_element")); got != 1 {
+		t.Fatalf("updates within 300ms = %d, want 1", got)
+	}
+
+	clock.now = clock.now.Add(300 * time.Millisecond)
+	if err := sink.Delta(ctx, "节流后"); err != nil {
+		t.Fatal(err)
+	}
+	updates := card.callsOf("update_element")
+	if len(updates) != 2 {
+		t.Fatalf("updates after interval = %d, want 2", len(updates))
+	}
+	if updates[1].Content != "字字字字字节流后" {
+		t.Errorf("cumulative content = %q", updates[1].Content)
+	}
+
+	// Finish always flushes the complete text even inside the throttle window.
+	if err := sink.Finish(ctx, turn.Result{Text: "字字字字字节流后（完整）"}); err != nil {
+		t.Fatalf("Finish: %v", err)
+	}
+	updates = card.callsOf("update_element")
+	answer := ""
+	for _, u := range updates {
+		if u.ElementID == CardElementAnswer {
+			answer = u.Content
+		}
+	}
+	if answer != "字字字字字节流后（完整）" {
+		t.Errorf("final answer = %q", answer)
+	}
+}
+
+func TestSinkFallsBackWhenCardCreateFails(t *testing.T) {
+	card := &fakeCard{createErr: errors.New("lark cardkit.create: code=230099 permission denied")}
+	sink := newTestSink(card)
+	ctx := context.Background()
+
+	err := sink.Open(ctx)
+	if err == nil {
+		t.Fatal("Open must surface the create failure for logging")
+	}
+	if !sink.Degraded() {
+		t.Fatal("sink must degrade after a card create failure")
+	}
+	_ = sink.Delta(ctx, "纯文本回答")
+	if err := sink.Finish(ctx, turn.Result{Text: "纯文本回答", State: turn.StateCompleted}); err != nil {
+		t.Fatalf("Finish: %v", err)
+	}
+	if len(card.callsOf("update_element")) != 0 || len(card.callsOf("update_settings")) != 0 {
+		t.Error("degraded sink must not touch the card API")
+	}
+	texts := card.callsOf("send_text")
+	if len(texts) != 1 {
+		t.Fatalf("send_text calls = %d", len(texts))
+	}
+	if !strings.Contains(texts[0].Text, "纯文本回答") || !strings.Contains(texts[0].Text, "状态：已完成") {
+		t.Errorf("fallback text = %q", texts[0].Text)
+	}
+	if texts[0].ReplyTo != "om_question_1" {
+		t.Errorf("fallback must reply to the question, got %q", texts[0].ReplyTo)
+	}
+}
+
+func TestSinkFallsBackWhenUpdateDenied(t *testing.T) {
+	card := &fakeCard{failUpdateOn: 2}
+	sink := newTestSink(card)
+	ctx := context.Background()
+	if err := sink.Open(ctx); err != nil {
+		t.Fatal(err)
+	}
+	_ = sink.Delta(ctx, "第一段")
+	_ = sink.Delta(ctx, "第二段")
+	if !sink.Degraded() {
+		t.Fatal("sink must degrade when a content update is denied")
+	}
+	if err := sink.Finish(ctx, turn.Result{Text: "第一段第二段"}); err != nil {
+		t.Fatalf("Finish: %v", err)
+	}
+	texts := card.callsOf("send_text")
+	if len(texts) != 1 || !strings.Contains(texts[0].Text, "第一段第二段") {
+		t.Fatalf("expected a plain text fallback, got %+v", texts)
+	}
+}
+
+func TestSinkFailRendersFailedState(t *testing.T) {
+	card := &fakeCard{}
+	sink := newTestSink(card)
+	ctx := context.Background()
+	if err := sink.Open(ctx); err != nil {
+		t.Fatal(err)
+	}
+	_ = sink.Delta(ctx, "部分回答")
+	if err := sink.Fail(ctx, errors.New("上游服务超时")); err != nil {
+		t.Fatalf("Fail: %v", err)
+	}
+	updates := card.callsOf("update_element")
+	status := updates[len(updates)-1]
+	if status.ElementID != CardElementStatus {
+		t.Fatalf("last element = %q", status.ElementID)
+	}
+	if !strings.Contains(status.Content, "**失败**") || !strings.Contains(status.Content, "上游服务超时") {
+		t.Errorf("failed footer = %q", status.Content)
+	}
+	settings := card.callsOf("update_settings")
+	if len(settings) != 1 || !strings.Contains(settings[0].Settings, `"streaming_mode":false`) {
+		t.Errorf("settings = %+v", settings)
+	}
+
+	// A second Finish/Fail must be a no-op.
+	before := len(card.snapshot())
+	_ = sink.Finish(ctx, turn.Result{Text: "x"})
+	_ = sink.Fail(ctx, errors.New("y"))
+	if after := len(card.snapshot()); after != before {
+		t.Errorf("finalize twice changed calls: %d -> %d", before, after)
+	}
+}
+
+func TestSinkTruncatesLongAnswer(t *testing.T) {
+	card := &fakeCard{}
+	sink := newTestSink(card)
+	ctx := context.Background()
+	if err := sink.Open(ctx); err != nil {
+		t.Fatal(err)
+	}
+	huge := strings.Repeat("内容", MaxAnswerBytes)
+	_ = sink.Delta(ctx, huge)
+	_ = sink.Finish(ctx, turn.Result{Text: huge})
+	for _, u := range card.callsOf("update_element") {
+		if len(u.Content) > MaxAnswerBytes {
+			t.Fatalf("element content is %d bytes, want <= %d", len(u.Content), MaxAnswerBytes)
+		}
+	}
+	if got := len(sink.Text()); got > MaxAnswerBytes+len(truncationNotice) {
+		t.Errorf("buffered text is %d bytes, want <= %d", got, MaxAnswerBytes+len(truncationNotice))
+	}
+}
+
+func TestSinkSkipsTextArtifactsAndRendersURLs(t *testing.T) {
+	card := &fakeCard{}
+	sink := newTestSink(card)
+	ctx := context.Background()
+	if err := sink.Open(ctx); err != nil {
+		t.Fatal(err)
+	}
+	_ = sink.Artifact(ctx, turn.Artifact{Name: "报告", Text: "内联文本"})
+	_ = sink.Artifact(ctx, turn.Artifact{Name: "报告", URL: "https://example.com/report.pdf"})
+	_ = sink.Finish(ctx, turn.Result{Text: "答案"})
+	if got := sink.Text(); strings.Contains(got, "内联文本") {
+		t.Errorf("text artifacts must be skipped, got %q", got)
+	}
+	if got := sink.Text(); !strings.Contains(got, "[报告](https://example.com/report.pdf)") {
+		t.Errorf("URL artifact missing, got %q", got)
+	}
+}
+
+func TestSinkWithoutAPIStillCompletes(t *testing.T) {
+	sink := newTestSink(nil)
+	ctx := context.Background()
+	if err := sink.Open(ctx); err != nil {
+		t.Fatalf("Open with no API must not fail the turn: %v", err)
+	}
+	_ = sink.Delta(ctx, "答案")
+	if err := sink.Finish(ctx, turn.Result{Text: "答案"}); err != nil {
+		t.Fatalf("Finish: %v", err)
+	}
+	if !sink.Degraded() {
+		t.Fatal("sink without an API must degrade")
+	}
+}

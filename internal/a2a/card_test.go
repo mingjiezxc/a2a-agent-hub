@@ -1,0 +1,156 @@
+package a2a
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/a2aproject/a2a-go/v2/a2a"
+)
+
+const v1CardJSON = `{
+  "name": "Research Agent",
+  "description": "Searches the web",
+  "version": "1.2.3",
+  "supportedInterfaces": [
+    {"url": "https://agent.example.com/a2a", "protocolBinding": "JSONRPC", "protocolVersion": "1.0"}
+  ],
+  "capabilities": {"streaming": true, "pushNotifications": false},
+  "defaultInputModes": ["text/plain"],
+  "defaultOutputModes": ["text/plain"],
+  "skills": [{"id": "web", "name": "Web search", "description": "search", "tags": ["web"]}]
+}`
+
+const v03CardJSON = `{
+  "protocolVersion": "0.3",
+  "name": "Legacy Agent",
+  "description": "Old protocol",
+  "url": "https://legacy.example.com/a2a",
+  "preferredTransport": "JSONRPC",
+  "version": "0.3.0",
+  "capabilities": {"streaming": true},
+  "defaultInputModes": ["text/plain"],
+  "defaultOutputModes": ["text/plain"],
+  "skills": [{"id": "echo", "name": "Echo", "description": "echo", "tags": ["echo"]}]
+}`
+
+func TestParseCardV1(t *testing.T) {
+	card, err := ParseCard([]byte(v1CardJSON))
+	if err != nil {
+		t.Fatalf("parse v1 card: %v", err)
+	}
+	if len(card.SupportedInterfaces) != 1 {
+		t.Fatalf("interfaces = %d, want 1", len(card.SupportedInterfaces))
+	}
+	if got := card.SupportedInterfaces[0].ProtocolBinding; got != a2a.TransportProtocolJSONRPC {
+		t.Fatalf("transport = %q", got)
+	}
+	protocol, transport, legacy := describeCard(card)
+	if protocol != ProtocolV1 || transport != "JSONRPC" || legacy {
+		t.Fatalf("describe = (%q,%q,%v)", protocol, transport, legacy)
+	}
+	if card.Name != "Research Agent" || len(card.Skills) != 1 {
+		t.Fatalf("card fields not parsed: %+v", card)
+	}
+}
+
+func TestParseCardV03Fallback(t *testing.T) {
+	card, err := ParseCard([]byte(v03CardJSON))
+	if err != nil {
+		t.Fatalf("parse v0.3 card: %v", err)
+	}
+	if len(card.SupportedInterfaces) != 1 {
+		t.Fatalf("interfaces = %d, want 1", len(card.SupportedInterfaces))
+	}
+	iface := card.SupportedInterfaces[0]
+	if iface.URL != "https://legacy.example.com/a2a" {
+		t.Fatalf("url = %q", iface.URL)
+	}
+	if iface.ProtocolBinding != a2a.TransportProtocolJSONRPC {
+		t.Fatalf("transport = %q", iface.ProtocolBinding)
+	}
+	protocol, transport, legacy := describeCard(card)
+	if protocol != ProtocolV0 || transport != "JSONRPC" || !legacy {
+		t.Fatalf("describe = (%q,%q,%v)", protocol, transport, legacy)
+	}
+}
+
+func TestParseCardRejectsGarbage(t *testing.T) {
+	if _, err := ParseCard([]byte("{")); err == nil {
+		t.Fatal("expected a parse error")
+	}
+}
+
+func TestCardURLFor(t *testing.T) {
+	cases := map[string]string{
+		"https://agent.example.com":           "https://agent.example.com/.well-known/agent-card.json",
+		"https://agent.example.com/":          "https://agent.example.com/.well-known/agent-card.json",
+		"https://agent.example.com/a2a":       "https://agent.example.com/a2a",
+		"https://agent.example.com/card.json": "https://agent.example.com/card.json",
+		"":                                    "",
+	}
+	for in, want := range cases {
+		if got := CardURLFor(in); got != want {
+			t.Fatalf("CardURLFor(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestResolveCardFromFixture(t *testing.T) {
+	agentServer := newFakeAgent(t, echoExecutor(t), true)
+	factory := newFactory(t, true)
+	resolved, err := factory.ResolveCard(context.Background(), agentServer.baseURL, Auth{})
+	if err != nil {
+		t.Fatalf("resolve card: %v", err)
+	}
+	if resolved.ProtocolVersion != ProtocolV1 {
+		t.Fatalf("protocol = %q", resolved.ProtocolVersion)
+	}
+	if resolved.Transport != "JSONRPC" {
+		t.Fatalf("transport = %q", resolved.Transport)
+	}
+	if resolved.CardURL != agentServer.baseURL+WellKnownCardPath {
+		t.Fatalf("card url = %q", resolved.CardURL)
+	}
+	if len(resolved.JSON) == 0 || !strings.Contains(string(resolved.JSON), "Fake Agent") {
+		t.Fatalf("raw card json missing: %s", resolved.JSON)
+	}
+}
+
+func TestResolveCardSendsAuthAndTraceHeaders(t *testing.T) {
+	agentServer := newFakeAgent(t, echoExecutor(t), true)
+	factory := newFactory(t, true)
+	auth := Auth{Type: AuthBearer, Token: "secret-token"}
+	headers := map[string]string{HeaderTraceparent: "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"}
+	if _, err := factory.ResolveCardWithTrace(context.Background(), agentServer.baseURL, auth, headers); err != nil {
+		t.Fatalf("resolve card: %v", err)
+	}
+	if got := agentServer.lastHeader("Authorization"); got != "Bearer secret-token" {
+		t.Fatalf("authorization header = %q", got)
+	}
+	if got := agentServer.lastHeader(HeaderTraceparent); !strings.HasPrefix(got, "00-4bf92f") {
+		t.Fatalf("traceparent = %q", got)
+	}
+}
+
+func TestResolveCardLegacyFixture(t *testing.T) {
+	legacyServer := newLegacyFakeAgent(t, echoExecutor(t))
+	factory := newFactory(t, true)
+	resolved, err := factory.ResolveCard(context.Background(), legacyServer.baseURL, Auth{})
+	if err != nil {
+		t.Fatalf("resolve legacy card: %v", err)
+	}
+	if resolved.ProtocolVersion != ProtocolV0 || !resolved.Legacy {
+		t.Fatalf("protocol = %q legacy=%v", resolved.ProtocolVersion, resolved.Legacy)
+	}
+}
+
+func TestFactoryValidateURLBlocksMetadata(t *testing.T) {
+	factory := newFactory(t, true)
+	if err := factory.ValidateURL(context.Background(), "http://169.254.169.254/latest/meta-data/"); err == nil {
+		t.Fatal("expected metadata URL to be rejected")
+	}
+	if err := factory.ValidateURL(context.Background(), "http://127.0.0.1:9999/a2a"); err != nil {
+		t.Fatalf("expected loopback to be allowed with A2A_ALLOW_PRIVATE_HOSTS: %v", err)
+	}
+}

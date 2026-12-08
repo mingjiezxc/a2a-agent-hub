@@ -91,7 +91,7 @@ Agent object (never includes secrets):
 | POST | `/api/agents` | `{ "name"?, "description"?, "url", "auth": { "type": "none\|bearer\|header", "header_name"?, "token"? } }` | admin; fetches card synchronously (15s), saves even on failure with `status=error` |
 | GET | `/api/agents/{id}` | — | includes `card` raw object |
 | PATCH | `/api/agents/{id}` | same as create, all optional; `auth.token` omitted = keep | admin |
-| DELETE | `/api/agents/{id}` | — | admin; soft-fails if conversations exist? Delete cascades conversations only on explicit confirm |
+| DELETE | `/api/agents/{id}` | `?cascade=true` | admin; 409 unless `cascade=true` is explicit |
 | POST | `/api/agents/{id}/refresh` | — | admin; re-resolve card |
 | GET | `/api/agents/{id}/mcp-servers` | — | admin |
 | POST | `/api/agents/{id}/mcp-servers` | `{ "name", "url", "headers": { "Authorization": "Bearer ..." } }` | admin |
@@ -129,7 +129,7 @@ Message:
 |---|---|---|---|
 | GET | `/api/conversations?agent_id=` | — | own conversations, newest first |
 | POST | `/api/conversations` | `{ "agent_id", "title"? }` | own |
-| GET | `/api/conversations/{id}` | — | own; includes messages |
+| GET | `/api/conversations/{id}` | — | own; returns `{ "conversation": {...}, "messages": [...] }` |
 | PATCH | `/api/conversations/{id}` | `{ "title" }` | own |
 | DELETE | `/api/conversations/{id}` | — | own |
 | POST | `/api/conversations/{id}/turns` | `{ "text", "context_id"?, "task_id"? }` | SSE response, `Content-Type: text/event-stream` |
@@ -156,14 +156,14 @@ every 15s.
 
 | Method | Path | Body | Notes |
 |---|---|---|---|
-| GET | `/api/lark/apps` | — | admin; secrets masked |
+| GET | `/api/lark/apps` | — | admin; returns `{ "items": [...], "total": n }`, secrets masked |
 | POST | `/api/lark/apps` | `{ "name", "app_id", "app_secret", "mode": "ws\|webhook", "verification_token"?, "encrypt_key"?, "use_for_login", "default_agent_id"? }` | admin; encrypted at rest |
 | PATCH | `/api/lark/apps/{id}` | same, secret fields omitted = keep | admin |
 | DELETE | `/api/lark/apps/{id}` | — | admin |
 | POST | `/api/lark/apps/{id}/test` | — | fetch tenant token + bot info |
 | POST | `/api/lark/apps/{id}/enable` / `disable` / `restart` | — | manage WS client |
 | POST | `/api/lark/events/{appID}` | Lark webhook envelope | optional webhook mode; challenge/verify/decrypt |
-| POST | `/api/lark/apps/{id}/test-message` | `{ "chat_id" }` | admin; send a simple card/text to verify scopes |
+| POST | `/api/lark/apps/{id}/test-message` | `{ "chat_id" }` | admin; sends a CardKit test card to verify scopes |
 
 ## Credentials (personal access tokens)
 

@@ -1,0 +1,262 @@
+package usage
+
+import (
+	"context"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/mingjiezxc/a2a-agent-hub/internal/domain"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/testutil"
+)
+
+func TestRecordAndSummary(t *testing.T) {
+	sqlDB := testutil.NewDB(t)
+	user := testutil.SeedUser(t, sqlDB, domain.RoleAdmin)
+	agent := testutil.SeedAgent(t, sqlDB, "Research Agent")
+	svc := New(sqlDB)
+	ctx := context.Background()
+
+	if err := svc.RecordTurn(ctx, TurnUsage{
+		UserID: user.ID, AgentID: agent.ID, ConversationID: "cv_1", TurnID: "tn_1",
+		Source: domain.SourceWeb, InputTokens: 100, OutputTokens: 50, TotalTokens: 150,
+		UsageSource: domain.UsageSourceReported, ToolsJSON: `[{"name":"web_search"}]`, TraceID: "trace-1",
+	}); err != nil {
+		t.Fatalf("record reported: %v", err)
+	}
+	if err := svc.RecordTurn(ctx, TurnUsage{
+		UserID: user.ID, AgentID: agent.ID, Source: domain.SourceLark, UsageSource: "bogus",
+	}); err != nil {
+		t.Fatalf("record unknown: %v", err)
+	}
+	if err := svc.RecordTool(ctx, domain.ToolCall{
+		UserID: user.ID, AgentID: agent.ID, Source: domain.SourceMCP, ToolName: "web_search", Status: "ok", DurationMS: 12,
+	}); err != nil {
+		t.Fatalf("record tool: %v", err)
+	}
+	if err := svc.RecordTool(ctx, domain.ToolCall{
+		UserID: user.ID, AgentID: agent.ID, Source: domain.SourceAgent, ToolName: "code_exec", Status: "error", DurationMS: 40,
+	}); err != nil {
+		t.Fatalf("record tool: %v", err)
+	}
+
+	now := domain.Now()
+	summary, err := svc.Summary(ctx, Filters{FromMS: domain.MS(now.Add(-time.Hour)), ToMS: domain.MS(now.Add(time.Hour))})
+	if err != nil {
+		t.Fatalf("summary: %v", err)
+	}
+	if summary.Turns != 2 || summary.InputTokens != 100 || summary.OutputTokens != 50 || summary.TotalTokens != 150 {
+		t.Fatalf("totals = %+v", summary)
+	}
+	if summary.ReportedTurns != 1 {
+		t.Fatalf("reported_turns = %d", summary.ReportedTurns)
+	}
+	if summary.ToolCalls != 2 {
+		t.Fatalf("tool_calls = %d", summary.ToolCalls)
+	}
+	if len(summary.ByAgent) != 1 {
+		t.Fatalf("by_agent = %+v", summary.ByAgent)
+	}
+	if summary.ByAgent[0].AgentName != "Research Agent" || summary.ByAgent[0].Turns != 2 ||
+		summary.ByAgent[0].TotalTokens != 150 || summary.ByAgent[0].ToolCalls != 2 {
+		t.Fatalf("by_agent row = %+v", summary.ByAgent[0])
+	}
+	tools := map[string]int64{}
+	for _, row := range summary.ByTool {
+		tools[row.Tool] = row.Calls
+	}
+	if len(tools) != 2 || tools["web_search"] != 1 || tools["code_exec"] != 1 {
+		t.Fatalf("by_tool = %+v", summary.ByTool)
+	}
+	if len(summary.ByUser) != 1 || summary.ByUser[0].UserName != user.Name || summary.ByUser[0].Turns != 2 {
+		t.Fatalf("by_user = %+v", summary.ByUser)
+	}
+
+	// A gateway-level tool call without an agent is counted in totals but must
+	// not create a blank by-agent row.
+	if err := svc.RecordTool(ctx, domain.ToolCall{UserID: user.ID, Source: domain.SourceMCP, ToolName: "send_message", Status: "ok"}); err != nil {
+		t.Fatal(err)
+	}
+	withGateway := mustSummary(t, svc, user.ID)
+	if withGateway.ToolCalls != 3 {
+		t.Fatalf("tool_calls after unattributed tool = %d", withGateway.ToolCalls)
+	}
+	if len(withGateway.ByAgent) != 1 || withGateway.ByAgent[0].AgentID != agent.ID {
+		t.Fatalf("by_agent after unattributed tool = %+v", withGateway.ByAgent)
+	}
+
+	// Agent filter narrows every aggregate.
+	other := testutil.SeedAgent(t, sqlDB, "Other Agent")
+	filtered, err := svc.Summary(ctx, Filters{
+		FromMS:  domain.MS(now.Add(-time.Hour)),
+		ToMS:    domain.MS(now.Add(time.Hour)),
+		AgentID: other.ID,
+	})
+	if err != nil {
+		t.Fatalf("filtered summary: %v", err)
+	}
+	if filtered.Turns != 0 || filtered.ToolCalls != 0 || len(filtered.ByAgent) != 0 {
+		t.Fatalf("filtered summary = %+v", filtered)
+	}
+}
+
+func TestSummaryMemberPrivacyAndHTTP(t *testing.T) {
+	sqlDB := testutil.NewDB(t)
+	admin := testutil.SeedUser(t, sqlDB, domain.RoleAdmin)
+	member := testutil.SeedUser(t, sqlDB, domain.RoleMember)
+	agent := testutil.SeedAgent(t, sqlDB, "Agent")
+	svc := New(sqlDB)
+	ctx := context.Background()
+	for _, u := range []domain.User{admin, member} {
+		if err := svc.RecordTurn(ctx, TurnUsage{
+			UserID: u.ID, AgentID: agent.ID, Source: domain.SourceWeb,
+			InputTokens: 10, OutputTokens: 5, TotalTokens: 15, UsageSource: domain.UsageSourceReported,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	mux := http.NewServeMux()
+	svc.Register(mux)
+
+	// Member asking for another user still sees only themselves.
+	memberH := testutil.WithPrincipal(mux, testutil.Principal(member))
+	rec := testutil.DoJSON(t, memberH, http.MethodGet, "/api/usage/summary?user_id="+admin.ID, nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("member summary status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	env := testutil.ReadEnvelope(t, rec)
+	data := env.Data.(map[string]any)
+	if data["turns"].(float64) != 1 {
+		t.Fatalf("member turns = %v, want 1 (own only)", data["turns"])
+	}
+	byUser := data["by_user"].([]any)
+	if len(byUser) != 1 || byUser[0].(map[string]any)["user_id"] != member.ID {
+		t.Fatalf("member by_user = %#v", byUser)
+	}
+
+	// Admin sees everyone and can filter explicitly.
+	adminH := testutil.WithPrincipal(mux, testutil.Principal(admin))
+	rec = testutil.DoJSON(t, adminH, http.MethodGet, "/api/usage/summary", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("admin summary status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	data = testutil.ReadEnvelope(t, rec).Data.(map[string]any)
+	if data["turns"].(float64) != 2 {
+		t.Fatalf("admin turns = %v, want 2", data["turns"])
+	}
+	rec = testutil.DoJSON(t, adminH, http.MethodGet, "/api/usage/summary?user_id="+admin.ID, nil, nil)
+	data = testutil.ReadEnvelope(t, rec).Data.(map[string]any)
+	if data["turns"].(float64) != 1 {
+		t.Fatalf("admin filtered turns = %v, want 1", data["turns"])
+	}
+
+	// Anonymous callers are rejected.
+	rec = testutil.DoJSON(t, mux, http.MethodGet, "/api/usage/summary", nil, nil)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("anonymous status = %d", rec.Code)
+	}
+}
+
+func TestEventsPaginationAndKinds(t *testing.T) {
+	sqlDB := testutil.NewDB(t)
+	user := testutil.SeedUser(t, sqlDB, domain.RoleAdmin)
+	agent := testutil.SeedAgent(t, sqlDB, "Agent")
+	svc := New(sqlDB)
+	ctx := context.Background()
+
+	for i := 0; i < 2; i++ {
+		if err := svc.RecordTurn(ctx, TurnUsage{UserID: user.ID, AgentID: agent.ID, Source: domain.SourceWeb, TotalTokens: 10, UsageSource: domain.UsageSourceUnknown}); err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.RecordTool(ctx, domain.ToolCall{UserID: user.ID, AgentID: agent.ID, Source: domain.SourceMCP, ToolName: "t", Status: "ok"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mux := http.NewServeMux()
+	svc.Register(mux)
+	h := testutil.WithPrincipal(mux, testutil.Principal(user))
+
+	rec := testutil.DoJSON(t, h, http.MethodGet, "/api/usage/events?limit=2", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("events status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	first := testutil.ReadEnvelope(t, rec).Data.(map[string]any)
+	items := first["items"].([]any)
+	if len(items) != 2 {
+		t.Fatalf("first page items = %d", len(items))
+	}
+	cursor, _ := first["next_cursor"].(string)
+	if cursor == "" {
+		t.Fatal("expected next_cursor for a full first page")
+	}
+	for _, raw := range items {
+		kind := raw.(map[string]any)["kind"].(string)
+		if kind != "usage_event" && kind != "tool_call" {
+			t.Fatalf("unexpected kind %q", kind)
+		}
+	}
+
+	rec = testutil.DoJSON(t, h, http.MethodGet, "/api/usage/events?limit=2&cursor="+cursor, nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("second page status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	second := testutil.ReadEnvelope(t, rec).Data.(map[string]any)
+	if len(second["items"].([]any)) != 2 {
+		t.Fatalf("second page items = %d", len(second["items"].([]any)))
+	}
+	if second["next_cursor"].(string) != "" {
+		t.Fatalf("second page next_cursor = %q, want empty", second["next_cursor"])
+	}
+
+	rec = testutil.DoJSON(t, h, http.MethodGet, "/api/usage/events?cursor=garbage", nil, nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid cursor status = %d, want 400", rec.Code)
+	}
+	rec = testutil.DoJSON(t, h, http.MethodGet, "/api/usage/events?limit=abc", nil, nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid limit status = %d, want 400", rec.Code)
+	}
+}
+
+func TestParseTimeParam(t *testing.T) {
+	fallback := time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)
+	if ms, err := parseTimeParam("", false, fallback); err != nil || ms != domain.MS(fallback) {
+		t.Fatalf("fallback = %d, %v", ms, err)
+	}
+	if ms, err := parseTimeParam("", false, time.Time{}); err != nil || ms != 0 {
+		t.Fatalf("zero fallback = %d, %v", ms, err)
+	}
+	if ms, err := parseTimeParam("2026-12-09", false, time.Time{}); err != nil || ms != domain.MS(time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)) {
+		t.Fatalf("date = %d, %v", ms, err)
+	}
+	if ms, err := parseTimeParam("2026-12-09", true, time.Time{}); err != nil || ms != domain.MS(time.Date(2026, 12, 9, 23, 59, 59, 999e6, time.UTC)) {
+		t.Fatalf("date endOfDay = %d, %v", ms, err)
+	}
+	if ms, err := parseTimeParam("1765238400", false, time.Time{}); err != nil || ms != 1765238400000 {
+		t.Fatalf("unix seconds = %d, %v", ms, err)
+	}
+	if ms, err := parseTimeParam("1765238400123", false, time.Time{}); err != nil || ms != 1765238400123 {
+		t.Fatalf("unix ms = %d, %v", ms, err)
+	}
+	if ms, err := parseTimeParam("2026-12-09T08:00:00Z", false, time.Time{}); err != nil || ms == 0 {
+		t.Fatalf("rfc3339 = %d, %v", ms, err)
+	}
+	if _, err := parseTimeParam("not-a-time", false, time.Time{}); err == nil {
+		t.Fatal("invalid time must fail")
+	}
+}
+
+func mustSummary(t *testing.T, svc *Service, userID string) Summary {
+	t.Helper()
+	now := domain.Now()
+	s, err := svc.Summary(context.Background(), Filters{
+		FromMS: domain.MS(now.Add(-time.Hour)),
+		ToMS:   domain.MS(now.Add(time.Hour)),
+		UserID: userID,
+	})
+	if err != nil {
+		t.Fatalf("summary: %v", err)
+	}
+	return s
+}

@@ -1,0 +1,563 @@
+package lark
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/mingjiezxc/a2a-agent-hub/internal/audit"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/db"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/domain"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/turn"
+)
+
+// DefaultTurnTimeout bounds one bot turn (the A2A turn budget plus slack).
+const DefaultTurnTimeout = 10 * time.Minute
+
+// finalizeTimeout bounds card finalization after a canceled or timed-out turn.
+const finalizeTimeout = 20 * time.Second
+
+// HandlerOptions wires the message flow dependencies.
+type HandlerOptions struct {
+	// Users provisions hub users from Lark senders.
+	Users UserProvider
+	// Agents resolves agent routing.
+	Agents AgentProvider
+	// Conversations owns chat bindings and conversations.
+	Conversations ConversationStore
+	// Events de-duplicates redelivered events.
+	Events EventStore
+	// Runner executes the turn.
+	Runner turn.Runner
+	// Audit records lark.bot.message / lark.card.error.
+	Audit audit.Recorder
+	// Logger is used for diagnostics (default: slog.Default()).
+	Logger *slog.Logger
+	// BaseURL is the web console root used in "在网页中查看" links.
+	BaseURL string
+	// TurnTimeout bounds one turn (default: DefaultTurnTimeout).
+	TurnTimeout time.Duration
+	// EventTTL bounds de-duplication keys (default: db.DefaultLarkEventTTL).
+	EventTTL time.Duration
+	// Throttle builds the per-reply card throttle (default: 300ms, 10 QPS).
+	Throttle func() *Throttle
+	// OnCardError observes degraded card rendering.
+	OnCardError func(app domain.LarkApp, op string, err error)
+}
+
+// runningTurn identifies one in-flight turn so /cancel and supersede can target
+// it without removing a newer turn's slot.
+type runningTurn struct {
+	cancel context.CancelFunc
+	token  uint64
+}
+
+// Handler implements MessageHandler: filters, de-duplicates, resolves the user,
+// agent and conversation, runs the turn and streams it into a card.
+type Handler struct {
+	opts HandlerOptions
+
+	mu      sync.Mutex
+	running map[string]runningTurn
+	nextTok uint64
+}
+
+// NewHandler validates dependencies and builds a handler.
+func NewHandler(opts HandlerOptions) (*Handler, error) {
+	if opts.Users == nil {
+		return nil, fmt.Errorf("%w: user provider", ErrNotConfigured)
+	}
+	if opts.Agents == nil {
+		return nil, fmt.Errorf("%w: agent provider", ErrNotConfigured)
+	}
+	if opts.Runner == nil {
+		return nil, fmt.Errorf("%w: turn runner", ErrNotConfigured)
+	}
+	if opts.Logger == nil {
+		opts.Logger = slog.Default()
+	}
+	if opts.Audit == nil {
+		opts.Audit = audit.Noop{}
+	}
+	if opts.TurnTimeout <= 0 {
+		opts.TurnTimeout = DefaultTurnTimeout
+	}
+	if opts.EventTTL <= 0 {
+		opts.EventTTL = db.DefaultLarkEventTTL
+	}
+	if opts.Throttle == nil {
+		opts.Throttle = func() *Throttle {
+			return NewThrottle(DefaultThrottleInterval, DefaultThrottlePerSecond)
+		}
+	}
+	return &Handler{opts: opts, running: make(map[string]runningTurn)}, nil
+}
+
+// Options exposes the resolved options (diagnostics/tests).
+func (h *Handler) Options() HandlerOptions { return h.opts }
+
+// Running reports how many turns are in flight (diagnostics/tests).
+func (h *Handler) Running() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.running)
+}
+
+// HandleMessage processes one inbound message. Filtered messages return nil.
+func (h *Handler) HandleMessage(ctx context.Context, rt *AppRuntime, msg InboundMessage) error {
+	if rt == nil {
+		return fmt.Errorf("lark: nil app runtime")
+	}
+	log := h.opts.Logger
+	if !ShouldHandle(msg, rt.App.BotOpenID) {
+		log.Debug("lark message ignored",
+			"chat_type", msg.ChatType, "message_type", msg.MessageType,
+			"sender_type", msg.SenderType, "app", rt.App.AppID)
+		return nil
+	}
+	if h.duplicate(ctx, rt.App.ID, msg) {
+		log.Debug("lark duplicate message ignored", "message_id", msg.MessageID)
+		return nil
+	}
+
+	text := StripMentions(msg.Text, msg.Mentions)
+	user, err := h.opts.Users.UpsertBotUser(ctx, msg.SenderOpenID, "")
+	if err != nil {
+		_ = h.reply(ctx, rt, msg, "抱歉，暂时无法识别你的账号，请稍后重试。")
+		return fmt.Errorf("lark: upsert bot user: %w", err)
+	}
+
+	switch cmd := ParseCommand(text); cmd.Kind {
+	case CommandHelp:
+		return h.reply(ctx, rt, msg, helpText)
+	case CommandWhoAmI:
+		return h.reply(ctx, rt, msg, whoamiText(user))
+	case CommandAgents:
+		return h.handleAgents(ctx, rt, msg)
+	case CommandAgent:
+		return h.handleAgent(ctx, rt, msg, user, cmd.Arg)
+	case CommandNew:
+		return h.handleNew(ctx, rt, msg)
+	case CommandCancel:
+		return h.handleCancel(ctx, rt, msg)
+	case CommandUnknown:
+		return h.reply(ctx, rt, msg, fmt.Sprintf("未知命令：/%s\n\n%s", cmd.Arg, helpText))
+	}
+
+	return h.runTurn(ctx, rt, msg, user, text)
+}
+
+func (h *Handler) duplicate(ctx context.Context, appRecordID string, msg InboundMessage) bool {
+	if h.opts.Events == nil {
+		return false
+	}
+	if msg.MessageID != "" {
+		fresh, err := h.opts.Events.Mark(ctx, "mid:"+msg.MessageID, appRecordID, msg.EventType, h.opts.EventTTL)
+		if err != nil {
+			h.opts.Logger.Warn("lark dedupe mark failed", "err", err)
+		} else if !fresh {
+			return true
+		}
+	}
+	if msg.EventID != "" {
+		fresh, err := h.opts.Events.Mark(ctx, msg.EventID, appRecordID, msg.EventType, h.opts.EventTTL)
+		if err != nil {
+			h.opts.Logger.Warn("lark dedupe mark failed", "err", err)
+		} else if !fresh {
+			return true
+		}
+	}
+	return false
+}
+
+// replyTarget returns the message id to reply to. Group chats reply in place so
+// the answer stays next to the question; direct chats send a new message.
+func replyTarget(msg InboundMessage) string {
+	if IsGroup(msg) {
+		return msg.MessageID
+	}
+	return ""
+}
+
+func (h *Handler) reply(ctx context.Context, rt *AppRuntime, msg InboundMessage, text string) error {
+	if rt.Cards == nil {
+		return nil
+	}
+	if _, err := rt.Cards.SendText(ctx, msg.ChatID, replyTarget(msg), msg.ThreadID, text); err != nil {
+		h.opts.Logger.Warn("lark reply failed", "chat_id", msg.ChatID, "err", err)
+		return err
+	}
+	return nil
+}
+
+func whoamiText(user domain.User) string {
+	role := "成员"
+	if user.IsAdmin() {
+		role = "管理员"
+	}
+	name := strings.TrimSpace(user.Name)
+	if name == "" {
+		name = "（未命名）"
+	}
+	return fmt.Sprintf("**当前账号**\n姓名：%s\n角色：%s\nOpen ID：%s\n用户 ID：%s",
+		name, role, user.LarkOpenID, user.ID)
+}
+
+func (h *Handler) handleAgents(ctx context.Context, rt *AppRuntime, msg InboundMessage) error {
+	agents, err := h.opts.Agents.List(ctx)
+	if err != nil {
+		_ = h.reply(ctx, rt, msg, "获取 Agent 列表失败，请稍后重试。")
+		return fmt.Errorf("lark: list agents: %w", err)
+	}
+	if len(agents) == 0 {
+		return h.reply(ctx, rt, msg, "尚未配置任何 Agent，请联系管理员在后台添加。")
+	}
+	current := h.currentAgentID(ctx, rt.App, msg.ChatID)
+	var b strings.Builder
+	b.WriteString("**可用 Agent**\n")
+	for _, a := range agents {
+		marker := ""
+		if a.ID == current {
+			marker = " ← 当前"
+		}
+		fmt.Fprintf(&b, "• %s（%s）%s\n", displayAgentName(a), a.ID, marker)
+	}
+	b.WriteString("\n使用 `/agent <名称或ID>` 切换。")
+	return h.reply(ctx, rt, msg, b.String())
+}
+
+// currentAgentID reports the agent selected for this chat, falling back to the
+// app default and then the hub default.
+func (h *Handler) currentAgentID(ctx context.Context, app domain.LarkApp, chatID string) string {
+	if h.opts.Conversations != nil {
+		if b, err := h.opts.Conversations.GetBinding(ctx, app.ID, chatID); err == nil && b.AgentID != "" {
+			return b.AgentID
+		}
+	}
+	if app.DefaultAgentID != "" {
+		return app.DefaultAgentID
+	}
+	if agent, err := h.opts.Agents.DefaultAgent(ctx); err == nil {
+		return agent.ID
+	}
+	return ""
+}
+
+func (h *Handler) handleAgent(ctx context.Context, rt *AppRuntime, msg InboundMessage, user domain.User, arg string) error {
+	arg = strings.TrimSpace(arg)
+	if arg == "" {
+		return h.reply(ctx, rt, msg, "用法：`/agent <名称或ID>`。可先用 `/agents` 查看可选项。")
+	}
+	agent, ok := h.findAgent(ctx, arg)
+	if !ok {
+		_ = h.reply(ctx, rt, msg, fmt.Sprintf("未找到 Agent「%s」。\n可先用 `/agents` 查看可选项。", arg))
+		return nil
+	}
+	if h.opts.Conversations != nil {
+		if err := h.opts.Conversations.SetBindingAgent(ctx, rt.App.ID, msg.ChatID, user.ID, agent.ID); err != nil {
+			return fmt.Errorf("lark: save chat binding: %w", err)
+		}
+	}
+	return h.reply(ctx, rt, msg, fmt.Sprintf("已切换到 Agent：%s\n下一条消息将使用该 Agent（会开启新的对话上下文）。", displayAgentName(agent)))
+}
+
+// findAgent resolves an agent by id, exact name (case-insensitive) or unique
+// name prefix.
+func (h *Handler) findAgent(ctx context.Context, arg string) (domain.Agent, bool) {
+	if agent, err := h.opts.Agents.Get(ctx, arg); err == nil && agent.ID != "" {
+		return agent, true
+	}
+	agents, err := h.opts.Agents.List(ctx)
+	if err != nil {
+		h.opts.Logger.Warn("lark: list agents for match failed", "err", err)
+		return domain.Agent{}, false
+	}
+	want := strings.ToLower(strings.TrimSpace(arg))
+	for _, a := range agents {
+		if strings.ToLower(strings.TrimSpace(a.Name)) == want {
+			return a, true
+		}
+	}
+	var matches []domain.Agent
+	for _, a := range agents {
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(a.Name)), want) {
+			matches = append(matches, a)
+		}
+	}
+	if len(matches) == 1 {
+		return matches[0], true
+	}
+	return domain.Agent{}, false
+}
+
+func (h *Handler) handleNew(ctx context.Context, rt *AppRuntime, msg InboundMessage) error {
+	if h.opts.Conversations == nil {
+		return h.reply(ctx, rt, msg, "已开始新对话，请直接发送消息。")
+	}
+	conv, err := h.opts.Conversations.ActiveConversation(ctx, rt.App.ID, msg.ChatID, "")
+	if err != nil || conv.ID == "" {
+		return h.reply(ctx, rt, msg, "已经是新对话了，直接发送消息即可。")
+	}
+	if err := h.opts.Conversations.ArchiveConversation(ctx, conv.ID); err != nil {
+		return fmt.Errorf("lark: archive conversation: %w", err)
+	}
+	return h.reply(ctx, rt, msg, "已开始新对话，之前的上下文已清空。")
+}
+
+func (h *Handler) handleCancel(ctx context.Context, rt *AppRuntime, msg InboundMessage) error {
+	key := rt.App.ID + ":" + msg.ChatID
+	h.mu.Lock()
+	turn, ok := h.running[key]
+	h.mu.Unlock()
+	if !ok || turn.cancel == nil {
+		return h.reply(ctx, rt, msg, "当前没有正在进行的回复。")
+	}
+	turn.cancel()
+	return h.reply(ctx, rt, msg, "已取消正在进行的回复。")
+}
+
+// register stores a cancel func for the chat and supersedes (cancels) the
+// previous turn in the same chat. It returns this turn's token.
+func (h *Handler) register(key string, cancel context.CancelFunc) uint64 {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if prev, ok := h.running[key]; ok && prev.cancel != nil {
+		prev.cancel()
+	}
+	h.nextTok++
+	token := h.nextTok
+	h.running[key] = runningTurn{cancel: cancel, token: token}
+	return token
+}
+
+// unregister removes the slot only when this turn still owns it.
+func (h *Handler) unregister(key string, token uint64) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if cur, ok := h.running[key]; ok && cur.token == token {
+		delete(h.running, key)
+	}
+}
+
+func (h *Handler) runTurn(ctx context.Context, rt *AppRuntime, msg InboundMessage, user domain.User, text string) error {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return nil
+	}
+	agent, err := h.resolveAgent(ctx, rt.App, msg.ChatID)
+	if err != nil {
+		_ = h.reply(ctx, rt, msg, "尚未配置可用的 Agent，请联系管理员在后台添加。")
+		return err
+	}
+	conv, _, err := h.conversation(ctx, rt, user, agent, msg, text)
+	if err != nil {
+		_ = h.reply(ctx, rt, msg, "创建会话失败，请稍后重试。")
+		return fmt.Errorf("lark: resolve conversation: %w", err)
+	}
+
+	webURL := ""
+	if h.opts.BaseURL != "" && conv.ID != "" {
+		webURL = strings.TrimRight(h.opts.BaseURL, "/") + "/?conversation=" + url.QueryEscape(conv.ID)
+	}
+	sink := NewSink(SinkOptions{
+		API:      rt.Cards,
+		Throttle: h.opts.Throttle(),
+		Title:    displayAgentName(agent),
+		Subtitle: strings.TrimSpace(agent.Description),
+		ChatID:   msg.ChatID,
+		ReplyTo:  replyTarget(msg),
+		ThreadID: msg.ThreadID,
+		WebURL:   webURL,
+		Logger:   h.opts.Logger,
+		OnError: func(op string, cardErr error) {
+			h.opts.Audit.Record(context.WithoutCancel(ctx), audit.Event{ //nolint:errcheck // best effort
+				ActorType:  "system",
+				Action:     audit.ActionLarkCardError,
+				TargetType: "lark_app",
+				TargetID:   rt.App.ID,
+				Outcome:    domain.AuditOutcomeFailure,
+				Reason:     truncateReason(cardErr.Error()),
+				DetailJSON: mustJSON(map[string]string{"op": op, "chat_id": msg.ChatID, "message_id": msg.MessageID}),
+			})
+			if h.opts.OnCardError != nil {
+				h.opts.OnCardError(rt.App, op, cardErr)
+			}
+		},
+	})
+
+	runCtx, cancel := context.WithTimeout(ctx, h.opts.TurnTimeout)
+	key := rt.App.ID + ":" + msg.ChatID
+	token := h.register(key, cancel)
+	defer func() {
+		h.unregister(key, token)
+		cancel()
+	}()
+
+	if err := sink.Open(runCtx); err != nil {
+		h.opts.Logger.Debug("lark card open failed, will use plain text", "err", err)
+	}
+
+	in := turn.Input{
+		UserID:         user.ID,
+		AgentID:        agent.ID,
+		ConversationID: conv.ID,
+		Text:           text,
+		Source:         turn.SourceLark,
+		ContextID:      conv.ContextID,
+		TaskID:         conv.TaskID,
+		LarkAppID:      rt.App.ID,
+		LarkChatID:     msg.ChatID,
+		LarkThreadID:   msg.ThreadID,
+		LarkMessageID:  msg.MessageID,
+	}
+	started := time.Now()
+	res, runErr := h.opts.Runner.Run(runCtx, in, sink)
+	if res.StartedAt.IsZero() {
+		res.StartedAt = started
+	}
+	if res.FinishedAt.IsZero() {
+		res.FinishedAt = time.Now()
+	}
+	sink.SetTraceID(res.TraceID)
+
+	finalCtx, finalCancel := context.WithTimeout(context.WithoutCancel(ctx), finalizeTimeout)
+	defer finalCancel()
+	if runErr != nil {
+		_ = sink.Fail(finalCtx, runErr)
+	} else {
+		_ = sink.Finish(finalCtx, res)
+	}
+
+	convID := conv.ID
+	if res.ConversationID != "" {
+		convID = res.ConversationID
+	}
+	if h.opts.Conversations != nil && convID != "" {
+		stateCtx, stateCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		_ = h.opts.Conversations.UpdateA2AState(stateCtx, convID, res.ContextID, res.TaskID)
+		stateCancel()
+	}
+	h.recordTurn(ctx, rt, msg, user, agent, convID, res, runErr)
+	return nil
+}
+
+func (h *Handler) resolveAgent(ctx context.Context, app domain.LarkApp, chatID string) (domain.Agent, error) {
+	if h.opts.Conversations != nil {
+		if b, err := h.opts.Conversations.GetBinding(ctx, app.ID, chatID); err == nil && b.AgentID != "" {
+			if agent, err := h.opts.Agents.Get(ctx, b.AgentID); err == nil && agent.ID != "" {
+				return agent, nil
+			}
+			h.opts.Logger.Warn("lark: bound agent unavailable", "agent_id", b.AgentID)
+		}
+	}
+	if app.DefaultAgentID != "" {
+		if agent, err := h.opts.Agents.Get(ctx, app.DefaultAgentID); err == nil && agent.ID != "" {
+			return agent, nil
+		}
+		h.opts.Logger.Warn("lark: app default agent unavailable", "agent_id", app.DefaultAgentID)
+	}
+	if agent, err := h.opts.Agents.DefaultAgent(ctx); err == nil && agent.ID != "" {
+		return agent, nil
+	}
+	return domain.Agent{}, ErrNoAgent
+}
+
+func (h *Handler) conversation(ctx context.Context, rt *AppRuntime, user domain.User, agent domain.Agent, msg InboundMessage, text string) (domain.Conversation, bool, error) {
+	if h.opts.Conversations == nil {
+		return domain.Conversation{}, false, nil
+	}
+	conv, err := h.opts.Conversations.ActiveConversation(ctx, rt.App.ID, msg.ChatID, agent.ID)
+	if err == nil && conv.ID != "" {
+		return conv, false, nil
+	}
+	now := domain.Now()
+	conv = domain.Conversation{
+		ID:           domain.NewID("cv"),
+		UserID:       user.ID,
+		AgentID:      agent.ID,
+		Title:        conversationTitle(text),
+		Source:       domain.SourceLark,
+		LarkAppID:    rt.App.ID,
+		LarkChatID:   msg.ChatID,
+		LarkThreadID: msg.ThreadID,
+		State:        "active",
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}
+	if err := h.opts.Conversations.CreateConversation(ctx, conv); err != nil {
+		return domain.Conversation{}, false, err
+	}
+	return conv, true, nil
+}
+
+func (h *Handler) recordTurn(ctx context.Context, rt *AppRuntime, msg InboundMessage, user domain.User, agent domain.Agent, convID string, res turn.Result, runErr error) {
+	outcome := domain.AuditOutcomeSuccess
+	reason := ""
+	if runErr != nil {
+		outcome = domain.AuditOutcomeFailure
+		reason = truncateReason(runErr.Error())
+	}
+	detail := map[string]any{
+		"chat_id":         msg.ChatID,
+		"chat_type":       msg.ChatType,
+		"lark_message_id": msg.MessageID,
+		"lark_event_id":   msg.EventID,
+		"agent_id":        agent.ID,
+		"conversation_id": convID,
+		"state":           string(res.State),
+		"duration_ms":     res.FinishedAt.Sub(res.StartedAt).Milliseconds(),
+		"text_bytes":      len(res.Text),
+	}
+	auditCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	_ = h.opts.Audit.Record(auditCtx, audit.Event{
+		ActorUserID: user.ID,
+		ActorType:   "user",
+		Action:      audit.ActionLarkBotMessage,
+		TargetType:  "lark_app",
+		TargetID:    rt.App.ID,
+		Outcome:     outcome,
+		Reason:      reason,
+		TraceID:     res.TraceID,
+		DetailJSON:  mustJSON(detail),
+	})
+}
+
+func displayAgentName(a domain.Agent) string {
+	if name := strings.TrimSpace(a.Name); name != "" {
+		return name
+	}
+	return a.ID
+}
+
+func conversationTitle(text string) string {
+	line := strings.TrimSpace(strings.SplitN(text, "\n", 2)[0])
+	if line == "" {
+		return "Lark 对话"
+	}
+	if r := []rune(line); len(r) > 30 {
+		return string(r[:30]) + "…"
+	}
+	return line
+}
+
+func truncateReason(s string) string {
+	s = strings.TrimSpace(s)
+	if r := []rune(s); len(r) > 300 {
+		return string(r[:300]) + "…"
+	}
+	return s
+}
+
+func mustJSON(v any) string {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return "{}"
+	}
+	return string(raw)
+}

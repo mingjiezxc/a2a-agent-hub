@@ -1,0 +1,230 @@
+package lark
+
+import (
+	"encoding/json"
+	"testing"
+
+	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
+)
+
+const groupMessageJSON = `{
+  "schema": "2.0",
+  "header": {
+    "event_id": "ev_1",
+    "event_type": "im.message.receive_v1",
+    "app_id": "cli_test",
+    "tenant_key": "tk_1",
+    "create_time": "1765238400000"
+  },
+  "event": {
+    "sender": {
+      "sender_id": {"open_id": "ou_user_1", "user_id": "uid_1"},
+      "sender_type": "user",
+      "tenant_key": "tk_1"
+    },
+    "message": {
+      "message_id": "om_1",
+      "chat_id": "oc_group_1",
+      "chat_type": "group",
+      "message_type": "text",
+      "thread_id": "omt_1",
+      "content": "{\"text\":\"<at user_id=\\\"ou_bot\\\">A2A</at> 帮我查一下天气\"}",
+      "mentions": [
+        {"key": "@_user_1", "id": {"open_id": "ou_bot"}, "mentioned_type": "bot", "name": "A2A", "tenant_key": "tk_1"}
+      ]
+    }
+  }
+}`
+
+const p2pMessageJSON = `{
+  "schema": "2.0",
+  "header": {"event_id": "ev_2", "event_type": "im.message.receive_v1", "app_id": "cli_test"},
+  "event": {
+    "sender": {"sender_id": {"open_id": "ou_user_2"}, "sender_type": "user"},
+    "message": {
+      "message_id": "om_2",
+      "chat_id": "oc_p2p_2",
+      "chat_type": "p2p",
+      "message_type": "text",
+      "content": "{\"text\":\"你好\"}"
+    }
+  }
+}`
+
+func parseTestEvent(t *testing.T, raw string) InboundMessage {
+	t.Helper()
+	var ev larkim.P2MessageReceiveV1
+	if err := json.Unmarshal([]byte(raw), &ev); err != nil {
+		t.Fatalf("unmarshal event: %v", err)
+	}
+	msg, err := ParseEvent(&ev)
+	if err != nil {
+		t.Fatalf("ParseEvent: %v", err)
+	}
+	return msg
+}
+
+func TestParseEventGroup(t *testing.T) {
+	msg := parseTestEvent(t, groupMessageJSON)
+	if msg.AppID != "cli_test" || msg.EventID != "ev_1" || msg.EventType != MessageEventType {
+		t.Errorf("header fields = %+v", msg)
+	}
+	if msg.MessageID != "om_1" || msg.ChatID != "oc_group_1" || msg.ChatType != ChatTypeGroup {
+		t.Errorf("message fields = %+v", msg)
+	}
+	if msg.ThreadID != "omt_1" {
+		t.Errorf("thread id = %q", msg.ThreadID)
+	}
+	if msg.SenderOpenID != "ou_user_1" || msg.SenderType != SenderTypeUser {
+		t.Errorf("sender = %+v", msg)
+	}
+	if msg.MessageType != MessageTypeText {
+		t.Errorf("message type = %q", msg.MessageType)
+	}
+	if msg.CreateTime != 1765238400000 {
+		t.Errorf("create time = %d", msg.CreateTime)
+	}
+	if len(msg.Mentions) != 1 || msg.Mentions[0].OpenID != "ou_bot" || msg.Mentions[0].MentionedType != "bot" {
+		t.Fatalf("mentions = %+v", msg.Mentions)
+	}
+	if !BotMentioned(msg, "ou_bot") {
+		t.Error("bot mention must be detected by open id")
+	}
+	if BotMentioned(msg, "ou_other_bot") {
+		t.Error("foreign mention must not count as a bot mention")
+	}
+	if got := StripMentions(msg.Text, msg.Mentions); got != "帮我查一下天气" {
+		t.Errorf("StripMentions = %q", got)
+	}
+	if !ShouldHandle(msg, "ou_bot") {
+		t.Error("group message with a bot mention must be handled")
+	}
+	if ShouldHandle(msg, "ou_other_bot") {
+		t.Error("group message without a bot mention must be ignored")
+	}
+}
+
+func TestParseEventP2P(t *testing.T) {
+	msg := parseTestEvent(t, p2pMessageJSON)
+	if msg.ChatType != ChatTypeP2P {
+		t.Fatalf("chat type = %q", msg.ChatType)
+	}
+	if !ShouldHandle(msg, "ou_bot") {
+		t.Error("p2p text message must be handled without a mention")
+	}
+	if got := StripMentions(msg.Text, nil); got != "你好" {
+		t.Errorf("StripMentions = %q", got)
+	}
+}
+
+func TestParseEventRejectsIncomplete(t *testing.T) {
+	if _, err := ParseEvent(nil); err == nil {
+		t.Error("nil event must fail")
+	}
+	var empty larkim.P2MessageReceiveV1
+	if _, err := ParseEvent(&empty); err == nil {
+		t.Error("event without payload must fail")
+	}
+	ev := &larkim.P2MessageReceiveV1{}
+	ev.Event = &larkim.P2MessageReceiveV1Data{}
+	if _, err := ParseEvent(ev); err == nil {
+		t.Error("event without message must fail")
+	}
+}
+
+func TestShouldHandleFilters(t *testing.T) {
+	base := InboundMessage{
+		MessageID: "om_1", ChatID: "oc_1", ChatType: ChatTypeP2P,
+		SenderOpenID: "ou_user", SenderType: SenderTypeUser, MessageType: MessageTypeText,
+	}
+	if !ShouldHandle(base, "ou_bot") {
+		t.Fatal("baseline message must be handled")
+	}
+
+	bot := base
+	bot.SenderType = SenderTypeBot
+	if ShouldHandle(bot, "ou_bot") {
+		t.Error("bot senders must be ignored to avoid loops")
+	}
+
+	image := base
+	image.MessageType = "image"
+	if ShouldHandle(image, "ou_bot") {
+		t.Error("non-text messages must be ignored")
+	}
+
+	noChat := base
+	noChat.ChatID = ""
+	if ShouldHandle(noChat, "ou_bot") {
+		t.Error("messages without a chat id must be ignored")
+	}
+
+	groupNoMention := base
+	groupNoMention.ChatType = ChatTypeGroup
+	groupNoMention.Text = "大家好"
+	if ShouldHandle(groupNoMention, "ou_bot") {
+		t.Error("group messages without a mention must be ignored")
+	}
+
+	// Unknown bot identity: any bot mention is accepted.
+	unknown := groupNoMention
+	unknown.Mentions = []Mention{{MentionedType: "bot", OpenID: "ou_x"}}
+	if !ShouldHandle(unknown, "") {
+		t.Error("bot mention must be accepted when the bot identity is unknown")
+	}
+}
+
+func TestStripMentionsVariants(t *testing.T) {
+	cases := []struct {
+		name     string
+		text     string
+		mentions []Mention
+		want     string
+	}{
+		{
+			name: "at tag",
+			text: `<at user_id="ou_bot">A2A</at>   /help `,
+			want: "/help",
+		},
+		{
+			name:     "mention key",
+			text:     "@_user_1 帮我总结",
+			mentions: []Mention{{Key: "@_user_1"}},
+			want:     "帮我总结",
+		},
+		{
+			name: "multiple at tags keep order",
+			text: `<at user_id="ou_1">甲</at> 和 <at user_id="ou_2">乙</at> 都看下`,
+			want: "和 都看下",
+		},
+		{
+			name: "newlines preserved",
+			text: "<at user_id=\"ou_bot\">A</at>\n第一行\n第二行",
+			want: "第一行\n第二行",
+		},
+		{
+			name: "empty",
+			text: "",
+			want: "",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := StripMentions(tc.text, tc.mentions); got != tc.want {
+				t.Errorf("StripMentions = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestExtractMessageText(t *testing.T) {
+	if got := extractMessageText(MessageTypeText, `{"text":"hi"}`); got != "hi" {
+		t.Errorf("text = %q", got)
+	}
+	if got := extractMessageText("image", `{"image_key":"img_1"}`); got != "" {
+		t.Errorf("non-text must be empty, got %q", got)
+	}
+	if got := extractMessageText(MessageTypeText, "not-json"); got != "" {
+		t.Errorf("invalid content must be empty, got %q", got)
+	}
+}

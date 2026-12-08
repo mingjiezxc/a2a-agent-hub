@@ -1,0 +1,204 @@
+package agents
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/mingjiezxc/a2a-agent-hub/internal/apperr"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/domain"
+)
+
+// ErrNotFound is returned when an agent id does not exist.
+var ErrNotFound = apperr.NotFound("Agent 不存在")
+
+const agentColumns = `id, name, description, url, card_url, card_json, protocol_version,
+	transport, status, status_detail, auth_type, auth_header_name, auth_secret_enc,
+	created_by, created_at, updated_at, last_checked_at`
+
+type repo struct {
+	db *sql.DB
+}
+
+func (r *repo) list(ctx context.Context) ([]domain.Agent, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT `+agentColumns+` FROM agents ORDER BY created_at DESC`)
+	if err != nil {
+		return nil, fmt.Errorf("list agents: %w", err)
+	}
+	defer rows.Close()
+	var out []domain.Agent
+	for rows.Next() {
+		a, err := scanAgent(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+func (r *repo) get(ctx context.Context, id string) (*domain.Agent, error) {
+	row := r.db.QueryRowContext(ctx, `SELECT `+agentColumns+` FROM agents WHERE id = ?`, id)
+	a, err := scanAgent(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &a, nil
+}
+
+func (r *repo) getByURL(ctx context.Context, url string) (*domain.Agent, error) {
+	row := r.db.QueryRowContext(ctx, `SELECT `+agentColumns+` FROM agents WHERE url = ?`, url)
+	a, err := scanAgent(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &a, nil
+}
+
+func (r *repo) getByName(ctx context.Context, name string) (*domain.Agent, error) {
+	row := r.db.QueryRowContext(ctx, `SELECT `+agentColumns+` FROM agents WHERE name = ? COLLATE NOCASE ORDER BY created_at ASC LIMIT 1`, name)
+	a, err := scanAgent(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &a, nil
+}
+
+func (r *repo) insert(ctx context.Context, a domain.Agent) error {
+	_, err := r.db.ExecContext(ctx, `INSERT INTO agents (
+		id, name, description, url, card_url, card_json, protocol_version, transport,
+		status, status_detail, auth_type, auth_header_name, auth_secret_enc,
+		created_by, created_at, updated_at, last_checked_at
+	) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		a.ID, a.Name, a.Description, a.URL, a.CardURL, a.CardJSON, a.ProtocolVersion, a.Transport,
+		a.Status, a.StatusDetail, a.AuthType, a.AuthHeaderName, a.AuthSecretEnc,
+		nullableString(a.CreatedBy), domain.MS(a.CreatedAt), domain.MS(a.UpdatedAt),
+		nullableTime(a.LastCheckedAt),
+	)
+	if err != nil {
+		return fmt.Errorf("insert agent: %w", err)
+	}
+	return nil
+}
+
+func (r *repo) update(ctx context.Context, a domain.Agent) error {
+	res, err := r.db.ExecContext(ctx, `UPDATE agents SET
+		name = ?, description = ?, url = ?, card_url = ?, card_json = ?,
+		protocol_version = ?, transport = ?, status = ?, status_detail = ?,
+		auth_type = ?, auth_header_name = ?, auth_secret_enc = ?,
+		updated_at = ?, last_checked_at = ?
+		WHERE id = ?`,
+		a.Name, a.Description, a.URL, a.CardURL, a.CardJSON,
+		a.ProtocolVersion, a.Transport, a.Status, a.StatusDetail,
+		a.AuthType, a.AuthHeaderName, a.AuthSecretEnc,
+		domain.MS(a.UpdatedAt), nullableTime(a.LastCheckedAt), a.ID,
+	)
+	if err != nil {
+		return fmt.Errorf("update agent: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (r *repo) delete(ctx context.Context, id string) error {
+	res, err := r.db.ExecContext(ctx, `DELETE FROM agents WHERE id = ?`, id)
+	if err != nil {
+		return fmt.Errorf("delete agent: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (r *repo) countConversations(ctx context.Context, agentID string) (int, error) {
+	var n int
+	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM conversations WHERE agent_id = ?`, agentID).Scan(&n); err != nil {
+		return 0, fmt.Errorf("count conversations: %w", err)
+	}
+	return n, nil
+}
+
+func (r *repo) countMCPServers(ctx context.Context, agentID string) (int, error) {
+	var n int
+	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM mcp_servers WHERE agent_id = ?`, agentID).Scan(&n); err != nil {
+		if strings.Contains(err.Error(), "no such table") {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("count mcp servers: %w", err)
+	}
+	return n, nil
+}
+
+func (r *repo) defaultAgent(ctx context.Context) (*domain.Agent, error) {
+	row := r.db.QueryRowContext(ctx, `SELECT `+agentColumns+` FROM agents
+		ORDER BY CASE status WHEN 'online' THEN 0 WHEN 'unknown' THEN 1 ELSE 2 END, created_at ASC
+		LIMIT 1`)
+	a, err := scanAgent(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &a, nil
+}
+
+// scanner is satisfied by both *sql.Row and *sql.Rows.
+type scanner interface {
+	Scan(dest ...any) error
+}
+
+func scanAgent(row scanner) (domain.Agent, error) {
+	var (
+		a             domain.Agent
+		createdAt     int64
+		updatedAt     int64
+		lastCheckedAt sql.NullInt64
+		createdBy     sql.NullString
+	)
+	err := row.Scan(
+		&a.ID, &a.Name, &a.Description, &a.URL, &a.CardURL, &a.CardJSON, &a.ProtocolVersion,
+		&a.Transport, &a.Status, &a.StatusDetail, &a.AuthType, &a.AuthHeaderName, &a.AuthSecretEnc,
+		&createdBy, &createdAt, &updatedAt, &lastCheckedAt,
+	)
+	if err != nil {
+		return domain.Agent{}, err
+	}
+	a.CreatedBy = createdBy.String
+	a.CreatedAt = domain.Time(createdAt)
+	a.UpdatedAt = domain.Time(updatedAt)
+	if lastCheckedAt.Valid {
+		t := domain.Time(lastCheckedAt.Int64)
+		a.LastCheckedAt = &t
+	}
+	return a, nil
+}
+
+func nullableString(s string) any {
+	if strings.TrimSpace(s) == "" {
+		return nil
+	}
+	return s
+}
+
+func nullableTime(t *time.Time) any {
+	if t == nil || t.IsZero() {
+		return nil
+	}
+	return domain.MS(*t)
+}

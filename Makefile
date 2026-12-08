@@ -27,7 +27,7 @@ test:
 	@bash -c 'source scripts/goenv.sh && go test -race ./...'
 
 lint:
-	@bash -c 'source scripts/goenv.sh && gofmt -l . && go vet ./...'
+	@bash -c 'source scripts/goenv.sh && out=$$(gofmt -l $$(find . -name "*.go" -not -path "./.gomodcache/*" -not -path "./.gocache/*" -not -path "./.gopath/*")); if [ -n "$$out" ]; then echo "$$out"; exit 1; fi; go vet ./...'
 
 fmt:
 	@bash -c 'source scripts/goenv.sh && gofmt -w $$(find . -name "*.go" -not -path "./.gomodcache/*" -not -path "./.gocache/*")'

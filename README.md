@@ -1,60 +1,181 @@
 # A2A Agent Hub
 
-Self-hosted control plane for **A2A (Agent2Agent)** agents: a Go server + React
-console that adds Lark OAuth login and audit, streaming web chat, Lark bot
-streaming cards, personal API tokens and an MCP gateway, with OTLP telemetry
-keyed by `user_id` / `agent_id` / tool / token usage.
+Self-hosted control plane for **A2A (Agent2Agent)** agents. One Go binary serves
+a React console, streaming chat, Lark bot cards, a personal-token MCP gateway,
+and OTLP telemetry keyed by `user_id` / `agent_id` / tool / token usage.
 
-> Status: under active construction. See `docs/api-contract.md` and
-> `docs/otlp-conventions.md` for the frozen interfaces.
+```
+Web console ──┐
+Lark bot ─────┼── Go API + SSE + MCP ── A2A agents
+MCP clients ──┘        │                  └─ upstream MCP tools
+                       ├─ SQLite (WAL)
+                       └─ OTLP → Tempo / Grafana
+```
 
 ## Features
 
-- **A2A agents** — add an agent by URL, resolve its Agent Card, inspect skills
-  and interfaces, and chat over streaming A2A (v1.0, best-effort v0.3).
-- **Lark OAuth** — sign in with a Lark/Feishu app; sessions, CSRF, roles and a
-  full auth audit trail.
-- **Lark bots** — register app credentials, bind an app bot to an agent, receive
-  messages over long connection (or webhook), and stream replies into a CardKit
-  card with a typewriter effect.
-- **Personal tokens + MCP** — users create scoped personal access tokens and
-  connect any MCP client to `/mcp` to talk to agents and call upstream MCP tools
-  linked to an agent.
-- **OTLP** — traces and metrics for chat turns, A2A calls, card updates, MCP
-  tool calls and logins, with `user_id`, `agent_id`, `tool.name` and
-  `gen_ai.usage.*` attributes.
+- **Agent directory** — add an A2A agent by URL, resolve its Agent Card (v1.0,
+  best-effort v0.3), inspect skills/interfaces, and keep card/status fresh.
+- **Streaming chat** — web SSE chat with status, deltas, artifacts, tool calls,
+  token usage, cancellation, history, and `INPUT_REQUIRED` continuation.
+- **Lark OAuth** — sign in with a Lark/Feishu app; server-side sessions, CSRF,
+  admin/member roles, and an append-only auth/management audit trail.
+- **Lark bots** — register an app bot, bind it to an agent, receive events over
+  long connection (or webhook), and stream the answer into a CardKit card with
+  a typewriter effect. Commands: `/new`, `/agents`, `/agent`, `/cancel`,
+  `/whoami`, `/help`.
+- **Personal tokens + MCP** — users issue scoped PATs and connect any MCP client
+  to `/mcp`: core tools (`list_agents`, `get_agent_card`, `send_message`,
+  `get_task`, `cancel_task`) plus agent-linked upstream MCP tools.
+- **OTLP observability** — `chat.turn`, `a2a.send_streaming_message`,
+  `agent.tool`, `mcp.tool.call`, and Lark/auth spans with the required
+  `user_id`, `agent_id`, `tool.name` and `gen_ai.usage.*` attributes; metrics
+  for turns, tokens and MCP calls.
 
-## Quick start (development)
+## Quick start (local)
 
 ```bash
 cp .env.example .env
-# fill APP_ENCRYPTION_KEY: openssl rand -base64 32
-make web          # build the React console
-make dev          # run Go server with the built UI on :8788
+# set APP_ENCRYPTION_KEY: openssl rand -base64 32
+# set AUTH_DEV_LOGIN=1 for a local-only dev login
+
+make web       # build the React console into internal/webui/dist
+make dev       # Go server on http://127.0.0.1:8788
 ```
 
-`AUTH_DEV_LOGIN=1` exposes a local-only dev login button so the console can be
-used without a Lark app. Never enable it in production.
+Open the console, use **开发登录（本地）**, add the dev agent fixture, and chat:
 
-## Documentation
+```bash
+go run ./cmd/dev-agent        # A2A fixture on :9999 (streaming, usage, tools)
+go run ./cmd/dev-mcp          # upstream MCP fixture on :9998
+```
 
-- [API contract](docs/api-contract.md)
-- [OTLP conventions](docs/otlp-conventions.md)
-- [Lark setup](docs/lark-setup.md)
-- [Deployment](docs/deployment.md)
-- [Verification](docs/verification.md)
+## Docker
+
+```bash
+docker build -t a2a-agent-hub:local .
+docker run --rm -p 192.168.188.101:8788:8788 \
+  --env-file .deploy/env \
+  -v /root/github/.a2a-agent-hub-data:/data \
+  a2a-agent-hub:local
+```
+
+See [deployment](docs/deployment.md) for the production env file, Nginx vhost,
+DNS record, and health checks.
+
+## Lark setup
+
+Use one custom app for both web login and the bot. You need:
+
+- redirect URL `https://<host>/api/auth/lark/callback`;
+- user scope `contact:user.base:readonly`;
+- app scopes `im:message`, `im:message:send_as_bot`, `cardkit:card:write`;
+- event subscription `im.message.receive_v1` over **long connection**;
+- a published app version approved by a tenant admin.
+
+The full checklist is in [docs/lark-setup.md](docs/lark-setup.md). App secrets
+are encrypted with AES-256-GCM at rest and never returned by the API.
+
+## MCP client example
+
+Create a personal token in **Credentials**, then:
+
+```json
+{
+  "mcpServers": {
+    "a2a-agent-hub": {
+      "type": "http",
+      "url": "https://a2a.majorc.eu.org/mcp",
+      "headers": { "Authorization": "Bearer ahub_<prefix>_<secret>" }
+    }
+  }
+}
+```
+
+A token can be restricted to a subset of agents and scopes. Upstream MCP tools
+linked to an agent are exposed as `mcp__<agent>__<server>__<tool>`.
+
+## Observability
+
+Set `OTEL_EXPORTER_OTLP_ENDPOINT` (for example
+`http://192.168.188.103:4318`). The hub exports traces and metrics over
+OTLP/HTTP. Required labels:
+
+| label | meaning |
+|---|---|
+| `user_id` | hub user id |
+| `agent_id` | hub agent id |
+| `tool.name` / `tool.source` / `tool.status` | tool attribution |
+| `gen_ai.usage.input_tokens/output_tokens/total_tokens` | only when the agent reports them |
+| `gen_ai.usage.source` | `reported` or `unknown` |
+
+Token counts are never estimated. Agent-internal tools are visible only when the
+agent reports them (metadata convention) or when they are invoked through the
+hub's MCP gateway. See [docs/otlp-conventions.md](docs/otlp-conventions.md).
+
+## Configuration
+
+| variable | default | notes |
+|---|---|---|
+| `APP_ENV` | `development` | `production` disables dev login |
+| `APP_ADDR` | `:8788` | listen address |
+| `PUBLIC_BASE_URL` | `http://127.0.0.1:8788` | OAuth redirect + cookie security |
+| `DB_PATH` | `./.data/a2a.db` | SQLite file |
+| `APP_ENCRYPTION_KEY` | required | 32-byte base64; encrypts app secrets and headers |
+| `AUTH_DEV_LOGIN` | `false` | local-only dev admin login |
+| `ADMIN_OPEN_IDS` / `ADMIN_EMAILS` | empty | admin allowlist; first OAuth login bootstraps admin if none |
+| `LARK_BRAND` | `feishu` | `feishu` or `lark` |
+| `LARK_OAUTH_SCOPES` | `contact:user.base:readonly` | space/comma separated |
+| `BOOTSTRAP_LARK_APP_ID/SECRET` | empty | optional first-run app seeding |
+| `A2A_ALLOW_PRIVATE_HOSTS` | `true` | allow LAN A2A URLs |
+| `A2A_CARD_TIMEOUT` / `A2A_TURN_TIMEOUT` | `15s` / `180s` | |
+| `MCP_ALLOW_PRIVATE_HOSTS` | `true` | allow LAN upstream MCP URLs |
+| `MCP_TOOL_TIMEOUT` | `60s` | |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | empty | empty disables export |
+| `OTEL_METRIC_USER_LABELS` | `true` | disable for high-cardinality metrics |
+| `TRUST_PROXY` | `false` | trust `X-Forwarded-For` from Nginx |
+
+## Security
+
+- AES-256-GCM at rest for app secrets, agent auth, and upstream MCP headers.
+- Session cookies are HttpOnly/Secure/SameSite=Lax; unsafe APIs require a
+  double-submit CSRF token.
+- PATs are stored as SHA-256 only and are shown once.
+- Agent/MCP URLs are SSRF-checked; private ranges are opt-in and metadata/
+  link-local addresses are always blocked.
+- Audit covers login success/failure, token lifecycle, agent/bot changes, MCP
+  authentication and tool calls.
+- See [SECURITY.md](SECURITY.md) for reporting.
 
 ## Repository layout
 
 ```
-cmd/server          Go HTTP server (API + SSE + MCP + embedded web)
-internal/           auth, a2a, chat, lark, mcp, telemetry, db, ...
-web/                React 19 + Vite console
-migrations/         SQLite schema
-deploy/             Docker, compose, nginx
-docs/               contracts and runbooks
+cmd/server              API + SSE + MCP + embedded console
+cmd/dev-agent           deterministic A2A fixture
+cmd/dev-mcp             upstream MCP fixture
+cmd/mcp-smoke           MCP client smoke test
+internal/a2a            card resolution, SSRF guard, streaming client
+internal/agents         agent CRUD/card refresh
+internal/chat           turn orchestration, SSE, conversations
+internal/lark           app CRUD, WS/webhook, CardKit streaming
+internal/credentials    personal access tokens
+internal/mcp            MCP gateway + upstream proxy
+internal/telemetry      OTLP setup, attributes, metrics
+internal/auth           Lark OAuth, sessions, CSRF, users
+internal/audit          audit recorder + API
+web                     React 19 + Vite + Tailwind console
+e2e                     Playwright end-to-end suite
+deploy                  Docker/Nginx/local runbook
 ```
+
+## Limitations
+
+- Single tenant; no per-agent ACL beyond token allowlists.
+- Card buttons/callbacks are not implemented; use `/cancel` in chat.
+- Token usage and agent-internal tools require the agent to report them.
+- A2A v0.3 is best-effort via the SDK compatibility layer.
+- Webhook mode is optional; long connection is the primary path.
 
 ## License
 
-Apache-2.0.
+Apache-2.0. See [LICENSE](LICENSE).

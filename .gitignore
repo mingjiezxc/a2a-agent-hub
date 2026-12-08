@@ -39,3 +39,16 @@ e2e/playwright-report/
 
 # local deployment secrets/data
 .deploy/
+
+# e2e local installs
+e2e/node_modules/
+e2e/.pnpm-store/
+e2e/.pnpm-cache/
+
+# e2e build artifacts
+e2e/.tmp/
+
+.docker-config/
+
+# playwright-cli artifacts
+web/.playwright-cli/

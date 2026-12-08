@@ -1,0 +1,190 @@
+/** Chinese labels and badge variants for contract enums. */
+
+export type BadgeVariant = 'neutral' | 'accent' | 'success' | 'warning' | 'danger' | 'outline'
+
+export function agentStatus(status: string): { label: string; variant: BadgeVariant } {
+  switch (status) {
+    case 'online':
+      return { label: '在线', variant: 'success' }
+    case 'offline':
+      return { label: '离线', variant: 'neutral' }
+    case 'error':
+      return { label: '异常', variant: 'danger' }
+    default:
+      return { label: '未知', variant: 'warning' }
+  }
+}
+
+export function larkStatus(status: string): { label: string; variant: BadgeVariant } {
+  switch (status) {
+    case 'active':
+      return { label: '运行中', variant: 'success' }
+    case 'connecting':
+      return { label: '连接中', variant: 'warning' }
+    case 'error':
+      return { label: '异常', variant: 'danger' }
+    case 'inactive':
+      return { label: '未启用', variant: 'neutral' }
+    default:
+      return { label: status || '未知', variant: 'neutral' }
+  }
+}
+
+export function turnState(state: string): { label: string; variant: BadgeVariant } {
+  switch (state) {
+    case 'submitted':
+      return { label: '已提交', variant: 'neutral' }
+    case 'working':
+    case 'streaming':
+    case 'running':
+      return { label: '生成中', variant: 'accent' }
+    case 'input_required':
+      return { label: '等待输入', variant: 'warning' }
+    case 'completed':
+      return { label: '已完成', variant: 'success' }
+    case 'failed':
+      return { label: '失败', variant: 'danger' }
+    case 'canceled':
+      return { label: '已取消', variant: 'neutral' }
+    default:
+      return { label: state || '未知', variant: 'neutral' }
+  }
+}
+
+export function toolStatus(status: string): { label: string; variant: BadgeVariant } {
+  switch (status) {
+    case 'ok':
+    case 'success':
+      return { label: '成功', variant: 'success' }
+    case 'error':
+    case 'failed':
+      return { label: '失败', variant: 'danger' }
+    case 'running':
+      return { label: '运行中', variant: 'accent' }
+    default:
+      return { label: status || '未知', variant: 'neutral' }
+  }
+}
+
+export function toolSource(source: string): string {
+  switch (source) {
+    case 'mcp':
+      return 'MCP'
+    case 'agent':
+      return 'Agent'
+    case 'lark':
+      return '飞书'
+    default:
+      return source || '未知来源'
+  }
+}
+
+export function authTypeLabel(type: string, headerName = ''): string {
+  switch (type) {
+    case 'none':
+      return '无认证'
+    case 'bearer':
+      return 'Bearer Token'
+    case 'header':
+      return headerName ? `Header · ${headerName}` : '自定义 Header'
+    default:
+      return type || '未知'
+  }
+}
+
+export function roleLabel(role: string): string {
+  return role === 'admin' ? '管理员' : '成员'
+}
+
+export function actorTypeLabel(type: string): string {
+  switch (type) {
+    case 'user':
+      return '用户'
+    case 'token':
+      return '访问令牌'
+    case 'system':
+      return '系统'
+    case 'anonymous':
+      return '匿名'
+    default:
+      return type || '未知'
+  }
+}
+
+export function usageSourceLabel(source: string): string {
+  return source === 'reported' ? 'Agent 上报' : '未上报'
+}
+
+export function modeLabel(mode: string): string {
+  return mode === 'webhook' ? 'Webhook' : '长连接'
+}
+
+export function sourceLabel(source: string): string {
+  switch (source) {
+    case 'web':
+      return '网页'
+    case 'lark':
+      return '飞书'
+    case 'mcp':
+      return 'MCP'
+    case 'dev':
+      return '开发'
+    default:
+      return source || '—'
+  }
+}
+
+export const CREDENTIAL_SCOPE_OPTIONS = [
+  { value: 'agents:read', label: 'agents:read', description: '读取 Agent 列表与卡片' },
+  { value: 'chat:write', label: 'chat:write', description: '发起对话、发送消息' },
+  { value: 'tasks:read', label: 'tasks:read', description: '查询与取消任务' },
+  { value: 'mcp:tools', label: 'mcp:tools', description: '调用上游 MCP 工具（使用 MCP 工具时必需）' },
+] as const
+
+export const AUDIT_ACTION_OPTIONS = [
+  { value: 'auth.login.start', label: '登录发起' },
+  { value: 'auth.login.success', label: '登录成功' },
+  { value: 'auth.login.failure', label: '登录失败' },
+  { value: 'auth.logout', label: '退出登录' },
+  { value: 'auth.admin.bootstrap', label: '管理员初始化' },
+  { value: 'credential.create', label: '创建访问令牌' },
+  { value: 'credential.revoke', label: '撤销访问令牌' },
+  { value: 'agent.create', label: '新增 Agent' },
+  { value: 'agent.update', label: '更新 Agent' },
+  { value: 'agent.delete', label: '删除 Agent' },
+  { value: 'agent.refresh', label: '刷新 Agent 卡片' },
+  { value: 'lark_app.create', label: '新建飞书应用' },
+  { value: 'lark_app.update', label: '更新飞书应用' },
+  { value: 'lark_app.delete', label: '删除飞书应用' },
+  { value: 'lark_app.enable', label: '启用飞书应用' },
+  { value: 'lark_app.disable', label: '停用飞书应用' },
+  { value: 'lark_app.test', label: '测试飞书应用' },
+  { value: 'mcp.authenticate.success', label: 'MCP 认证成功' },
+  { value: 'mcp.authenticate.failure', label: 'MCP 认证失败' },
+  { value: 'mcp.tool.call', label: 'MCP 工具调用' },
+  { value: 'lark.bot.message', label: '飞书机器人消息' },
+  { value: 'lark.card.error', label: '飞书卡片错误' },
+] as const
+
+const AUDIT_ACTION_LABELS = new Map<string, string>(
+  AUDIT_ACTION_OPTIONS.map((option) => [option.value, option.label]),
+)
+
+export function auditActionLabel(action: string): string {
+  return AUDIT_ACTION_LABELS.get(action) ?? action
+}
+
+export function auditOutcome(outcome: string): { label: string; variant: BadgeVariant } {
+  return outcome === 'failure'
+    ? { label: '失败', variant: 'danger' }
+    : { label: '成功', variant: 'success' }
+}
+
+export const LARK_DEFAULT_SCOPES = [
+  'contact:user.base:readonly',
+  'im:message',
+  'im:message:send_as_bot',
+  'cardkit:card:write',
+]
+
+export const LARK_DEFAULT_EVENTS = ['im.message.receive_v1']

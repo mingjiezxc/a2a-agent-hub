@@ -1,0 +1,216 @@
+// Package lark integrates Lark/Feishu bots with the hub: admin app management,
+// long-connection or webhook event intake, just-in-time user provisioning, and
+// streaming CardKit replies.
+//
+// The root wires every collaborator (users, agents, conversations, the turn
+// runner, the audit log) through a narrow interface so tests can use fakes.
+package lark
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	lark "github.com/larksuite/oapi-sdk-go/v3"
+	larkcore "github.com/larksuite/oapi-sdk-go/v3/core"
+	larkevent "github.com/larksuite/oapi-sdk-go/v3/event"
+	"github.com/larksuite/oapi-sdk-go/v3/event/dispatcher"
+
+	"github.com/mingjiezxc/a2a-agent-hub/internal/domain"
+)
+
+// sdkClient is the Lark OpenAPI client. It is an alias so the exported API can
+// name it without hiding the SDK type.
+type sdkClient = lark.Client
+
+// Errors returned by this package.
+var (
+	// ErrAppNotFound reports an unknown Lark app record id or app_id.
+	ErrAppNotFound = errors.New("lark: app not found")
+	// ErrAppDisabled reports an app whose bot is not running.
+	ErrAppDisabled = errors.New("lark: app disabled")
+	// ErrManagerUnavailable reports that no bot manager is wired.
+	ErrManagerUnavailable = errors.New("lark: bot manager unavailable")
+	// ErrNoAgent reports that no agent could be resolved for a message.
+	ErrNoAgent = errors.New("lark: no agent available")
+	// ErrNotConfigured reports a missing dependency during construction.
+	ErrNotConfigured = errors.New("lark: service not configured")
+)
+
+// RequiredScopes are the app-console permissions a fully featured bot needs.
+var RequiredScopes = []string{
+	"contact:user.base:readonly",
+	"im:message",
+	"im:message:send_as_bot",
+	"cardkit:card:write",
+}
+
+// EventKeys are the event subscriptions the bot needs for v0.1.
+var EventKeys = []string{"im.message.receive_v1"}
+
+// UserProvider resolves a Lark sender to a hub user, creating one on first
+// contact (just-in-time provisioning).
+type UserProvider interface {
+	UpsertBotUser(ctx context.Context, openID, name string) (domain.User, error)
+}
+
+// AgentProvider resolves the A2A agents a Lark message may be routed to.
+type AgentProvider interface {
+	Get(ctx context.Context, id string) (domain.Agent, error)
+	List(ctx context.Context) ([]domain.Agent, error)
+	DefaultAgent(ctx context.Context) (domain.Agent, error)
+}
+
+// ConversationStore owns Lark chat bindings and conversations. The default
+// implementation is the SQLite repository from internal/db; tests use fakes.
+type ConversationStore interface {
+	// ActiveConversation returns the newest active conversation for one chat
+	// and agent.
+	ActiveConversation(ctx context.Context, appRecordID, chatID, agentID string) (domain.Conversation, error)
+	// CreateConversation inserts a Lark-sourced conversation.
+	CreateConversation(ctx context.Context, conv domain.Conversation) error
+	// ArchiveConversation ends the current conversation (/new).
+	ArchiveConversation(ctx context.Context, conversationID string) error
+	// UpdateA2AState persists the A2A context/task ids reported by a turn.
+	UpdateA2AState(ctx context.Context, conversationID, contextID, taskID string) error
+	// GetBinding returns the per-chat agent override.
+	GetBinding(ctx context.Context, appRecordID, chatID string) (domain.LarkChatBinding, error)
+	// SetBindingAgent stores the per-chat agent override ("" clears it).
+	SetBindingAgent(ctx context.Context, appRecordID, chatID, userID, agentID string) error
+	// DeleteBinding removes the per-chat agent override.
+	DeleteBinding(ctx context.Context, appRecordID, chatID string) error
+}
+
+// EventStore de-duplicates inbound Lark events.
+type EventStore interface {
+	// Mark records key once and reports whether this call inserted it.
+	Mark(ctx context.Context, key, appID, eventType string, ttl time.Duration) (bool, error)
+	// Prune deletes expired keys.
+	Prune(ctx context.Context) (int64, error)
+}
+
+// AppStore persists Lark app records.
+type AppStore interface {
+	List(ctx context.Context) ([]domain.LarkApp, error)
+	Get(ctx context.Context, id string) (domain.LarkApp, error)
+	GetByAppID(ctx context.Context, appID string) (domain.LarkApp, error)
+	// LoginApp returns the single app marked use_for_login.
+	LoginApp(ctx context.Context) (domain.LarkApp, error)
+	Create(ctx context.Context, app domain.LarkApp) (domain.LarkApp, error)
+	Update(ctx context.Context, app domain.LarkApp) (domain.LarkApp, error)
+	Delete(ctx context.Context, id string) error
+	SetEnabled(ctx context.Context, id string, enabled bool) error
+	SetStatus(ctx context.Context, id, status, detail string) error
+	SetBotInfo(ctx context.Context, id, botName, botOpenID string) error
+}
+
+// MessageHandler processes one normalized inbound Lark message.
+type MessageHandler interface {
+	HandleMessage(ctx context.Context, rt *AppRuntime, msg InboundMessage) error
+}
+
+// BotController runs the long-connection clients. *Manager implements it.
+type BotController interface {
+	Start(ctx context.Context) error
+	Close(ctx context.Context) error
+	Enable(ctx context.Context, appRecordID string) error
+	Disable(ctx context.Context, appRecordID string) error
+	Restart(ctx context.Context, appRecordID string) error
+	Status(appRecordID string) (status, detail string)
+	DispatchWebhook(ctx context.Context, appRef string, req *larkevent.EventReq) (*larkevent.EventResp, error)
+}
+
+// AppRuntime is one app's live bot context handed to a message handler.
+type AppRuntime struct {
+	// App is the stored app record (record id plus cli_* app id).
+	App domain.LarkApp
+	// Cards sends and updates chat messages for this app.
+	Cards CardAPI
+	// Client is the raw SDK client, nil in tests.
+	Client *sdkClient
+}
+
+// CardAPI is the subset of the Lark API used to render answers.
+type CardAPI interface {
+	// CreateCard creates a CardKit entity from card JSON 2.0 and returns its id.
+	CreateCard(ctx context.Context, cardJSON string) (string, error)
+	// SendCard sends the card entity; a non-empty replyTo replies in place.
+	SendCard(ctx context.Context, chatID, replyTo, threadID, cardID string) (string, error)
+	// UpdateElement replaces one element's content with a new sequence.
+	UpdateElement(ctx context.Context, cardID, elementID, content string, seq int) error
+	// UpdateSettings patches card settings (streaming_mode, summary) with a new
+	// sequence.
+	UpdateSettings(ctx context.Context, cardID, settings string, seq int) error
+	// SendText sends or replies with a plain text message.
+	SendText(ctx context.Context, chatID, replyTo, threadID, text string) (string, error)
+}
+
+// ClientFactory builds an SDK client for one app. Tests point OpenBaseURL at an
+// httptest server.
+type ClientFactory interface {
+	New(appID, appSecret string) (*sdkClient, error)
+}
+
+// SDKClientFactory builds real Lark SDK clients.
+type SDKClientFactory struct {
+	// OpenBaseURL overrides the OpenAPI base URL (https://open.feishu.cn).
+	OpenBaseURL string
+	// LogLevel controls SDK logging (default: errors only).
+	LogLevel larkcore.LogLevel
+}
+
+// New builds a client for one app.
+func (f SDKClientFactory) New(appID, appSecret string) (*sdkClient, error) {
+	return newSDKClient(appID, appSecret, f.OpenBaseURL, f.LogLevel)
+}
+
+// wsConn is the subset of the SDK long-connect client the manager drives.
+type wsConn interface {
+	Start(ctx context.Context) error
+	Close()
+	SetOnReady(func())
+	SetOnError(func(error))
+	SetOnDisconnected(func())
+	SetOnReconnecting(func())
+	SetOnReconnected(func())
+}
+
+// wsFactory builds a long-connect client. Tests inject a fake.
+type wsFactory interface {
+	New(appID, appSecret string, d *dispatcher.EventDispatcher) wsConn
+}
+
+// Mention is one user or bot @-mentioned in a message.
+type Mention struct {
+	Key           string
+	OpenID        string
+	Name          string
+	MentionedType string
+}
+
+// InboundMessage is a normalized im.message.receive_v1 event.
+type InboundMessage struct {
+	AppID        string // Lark app id (cli_*) from the event header
+	EventID      string
+	EventType    string
+	MessageID    string
+	ChatID       string
+	ChatType     string // p2p | group
+	ThreadID     string
+	SenderOpenID string
+	SenderType   string // user | bot
+	MessageType  string // text | post | image | ...
+	Text         string // extracted plain text (mentions still embedded)
+	Mentions     []Mention
+	CreateTime   int64 // milliseconds
+}
+
+// LoginApp is the credential view consumed by the OAuth login flow.
+type LoginApp struct {
+	ID          string
+	Name        string
+	AppID       string
+	AppSecret   string
+	Brand       string
+	UseForLogin bool
+}

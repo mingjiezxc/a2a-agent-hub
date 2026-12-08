@@ -11,10 +11,22 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/mingjiezxc/a2a-agent-hub/internal/a2a"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/agents"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/audit"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/auth"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/chat"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/config"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/credentials"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/db"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/httpx"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/lark"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/mcp"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/secrets"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/telemetry"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/usage"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/webui"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/wiring"
 )
 
 var version = "dev"
@@ -32,7 +44,11 @@ func run() error {
 		return err
 	}
 	cfg.Version = version
-	slog.SetDefault(newLogger(cfg.LogLevel))
+	log := newLogger(cfg.LogLevel)
+	slog.SetDefault(log)
+
+	rootCtx, rootCancel := context.WithCancel(context.Background())
+	defer rootCancel()
 
 	sqlDB, err := db.Open(cfg.DBPath)
 	if err != nil {
@@ -40,32 +56,141 @@ func run() error {
 	}
 	defer sqlDB.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	if err := db.Migrate(ctx, sqlDB); err != nil {
+	migrateCtx, migrateCancel := context.WithTimeout(rootCtx, 30*time.Second)
+	defer migrateCancel()
+	if err := db.Migrate(migrateCtx, sqlDB); err != nil {
 		return fmt.Errorf("migrate: %w", err)
 	}
+
+	box, err := secrets.New(cfg.EncryptionKey)
+	if err != nil {
+		return fmt.Errorf("encryption key: %w", err)
+	}
+
+	auditSvc := audit.NewService(sqlDB, audit.WithLogger(log))
+	larkRepo := db.NewLarkAppRepo(sqlDB)
+	if err := wiring.EnsureBootstrapLarkApp(rootCtx, cfg, larkRepo, box, auditSvc, log); err != nil {
+		return fmt.Errorf("bootstrap Lark app: %w", err)
+	}
+
+	authSvc, err := auth.NewService(cfg, sqlDB, auditSvc,
+		auth.LarkAppProviderFunc(func(ctx context.Context) (*auth.LarkApp, error) {
+			app, err := larkRepo.LoginApp(ctx)
+			if err != nil {
+				return nil, err
+			}
+			secret, err := box.Decrypt(app.AppSecretEnc)
+			if err != nil {
+				return nil, err
+			}
+			return &auth.LarkApp{
+				ID: app.ID, AppID: app.AppID, AppSecret: secret,
+				Brand: app.Brand, UseForLogin: app.UseForLogin,
+			}, nil
+		}),
+		auth.WithLogger(log),
+	)
+	if err != nil {
+		return fmt.Errorf("auth service: %w", err)
+	}
+
+	tel, err := telemetry.Setup(rootCtx, cfg)
+	if err != nil {
+		return fmt.Errorf("telemetry: %w", err)
+	}
+	defer func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = tel.Shutdown(shutdownCtx)
+	}()
+
+	a2aFactory := a2a.NewFactory(a2a.Config{
+		AllowPrivate: cfg.A2AAllowPrivate,
+		CardTimeout:  cfg.A2ACardTimeout,
+		TurnTimeout:  cfg.A2ATurnTimeout,
+		CacheTTL:     5 * time.Minute,
+	})
+
+	usageSvc := usage.New(sqlDB)
+	agentSvc := agents.NewService(agents.Deps{
+		DB: sqlDB, Box: box, A2A: a2aFactory, Audit: auditSvc, Config: cfg,
+	})
+	chatSvc := chat.NewService(chat.Deps{
+		DB: sqlDB, Agents: agentSvc, A2A: a2aFactory, Usage: usageSvc, Audit: auditSvc, Config: cfg,
+		TracerProvider: tel.TracerProvider(), Metrics: tel.Metrics(),
+	})
+	credSvc := credentials.New(sqlDB, authSvc, auditSvc)
+	agentCatalog := wiring.AgentCatalog{Agents: agentSvc}
+
+	upstreamSvc := mcp.NewUpstreamService(mcp.UpstreamOptions{
+		DB: sqlDB, Box: box, Cfg: cfg, Agents: agentSvc, Logger: log, Version: version,
+	})
+	mcpGateway := mcp.NewGateway(mcp.Options{
+		DB: sqlDB, Credentials: credSvc, Agents: agentSvc, Runner: chatSvc,
+		Tasks:    chat.TaskBridge{Chat: chatSvc},
+		Recorder: usageSvc, Audit: auditSvc, Box: box, Cfg: cfg,
+		TracerProvider: tel.TracerProvider(), Metrics: tel.Metrics(),
+		Logger: log, Version: version, Upstream: upstreamSvc,
+	})
+
+	larkEvents := db.NewLarkEventRepo(sqlDB)
+	larkConvs := db.NewLarkBindingRepo(sqlDB)
+	larkManager, err := lark.NewManager(lark.ManagerOptions{
+		Config: cfg, DB: sqlDB, Store: larkRepo, Events: larkEvents,
+		Box: box, Logger: log, TurnTimeout: cfg.A2ATurnTimeout,
+	})
+	if err != nil {
+		return fmt.Errorf("lark manager: %w", err)
+	}
+	larkSvc, err := lark.NewService(lark.ServiceOptions{
+		Config: cfg, DB: sqlDB, Store: larkRepo, Conversations: larkConvs, Events: larkEvents,
+		Box: box, Audit: auditSvc, Users: authSvc, Agents: agentCatalog, Runner: chatSvc,
+		Manager: larkManager, Logger: log, TurnTimeout: cfg.A2ATurnTimeout,
+	})
+	if err != nil {
+		return fmt.Errorf("lark service: %w", err)
+	}
+	if err := larkSvc.Start(rootCtx); err != nil {
+		log.Warn("lark bot manager did not start", "err", err)
+	}
+	defer func() {
+		closeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = larkSvc.Close(closeCtx)
+	}()
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"}, "ok", httpx.TraceID(r.Context()))
 	})
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
-		pingCtx, pingCancel := context.WithTimeout(r.Context(), 2*time.Second)
-		defer pingCancel()
+		pingCtx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
 		if err := sqlDB.PingContext(pingCtx); err != nil {
 			httpx.WriteError(w, r, fmt.Errorf("db not ready: %w", err))
 			return
 		}
 		httpx.WriteJSON(w, http.StatusOK, map[string]string{"status": "ready"}, "ready", httpx.TraceID(r.Context()))
 	})
+
+	authSvc.Register(mux)
+	auditSvc.Register(mux, auth.RequireAdmin)
+	agentSvc.Register(mux)
+	chatSvc.Register(mux)
+	larkSvc.Register(mux)
+	credSvc.Register(mux)
+	usageSvc.Register(mux)
+	mcpGateway.Register(mux)
+	mux.Handle("/mcp", mcpGateway.Handler())
 	mux.Handle("/", webui.Handler())
 
 	handler := httpx.Chain(mux,
 		httpx.RequestID,
-		httpx.Recover(slog.Default()),
-		httpx.Logging(slog.Default()),
+		httpx.Recover(log),
+		httpx.Logging(log),
 		httpx.SecurityHeaders,
+		authSvc.Middleware,
+		authSvc.CSRFMiddleware,
 	)
 
 	srv := &http.Server{
@@ -77,7 +202,7 @@ func run() error {
 
 	errCh := make(chan error, 1)
 	go func() {
-		slog.Info("listening", "addr", cfg.Addr, "env", cfg.Env, "version", version)
+		log.Info("listening", "addr", cfg.Addr, "env", cfg.Env, "version", version)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
@@ -89,9 +214,10 @@ func run() error {
 	case err := <-errCh:
 		return err
 	case sig := <-stop:
-		slog.Info("shutting down", "signal", sig.String())
+		log.Info("shutting down", "signal", sig.String())
 	}
 
+	rootCancel()
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer shutdownCancel()
 	return srv.Shutdown(shutdownCtx)

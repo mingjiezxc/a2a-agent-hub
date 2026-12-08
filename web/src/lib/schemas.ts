@@ -1,0 +1,462 @@
+import { z } from 'zod'
+
+/**
+ * Zod schemas for every API DTO in docs/api-contract.md.
+ *
+ * The Go side stores timestamps as UTC milliseconds and serializes
+ * `time.Time` as RFC3339; the UI accepts both shapes and normalizes to an ISO
+ * string (or null). List endpoints are accepted as a bare array or a named
+ * wrapper object because the contract only fixes the item shape.
+ */
+
+function jsonValue(value: unknown): unknown {
+  if (typeof value !== 'string') return value
+  const trimmed = value.trim()
+  if (!trimmed) return undefined
+  try {
+    return JSON.parse(trimmed)
+  } catch {
+    return undefined
+  }
+}
+
+const timestamp = z
+  .union([z.string(), z.number()])
+  .nullish()
+  .transform((value): string | null => {
+    if (value === null || value === undefined || value === '') return null
+    const date = typeof value === 'number' ? new Date(value) : new Date(value)
+    if (Number.isNaN(date.getTime())) return null
+    return date.toISOString()
+  })
+
+const boolField = z
+  .union([z.boolean(), z.number(), z.string()])
+  .nullish()
+  .transform((value): boolean => value === true || value === 1 || value === '1' || value === 'true')
+
+const count = z.coerce.number().catch(0)
+
+
+export const usageSchema = z.object({
+  input_tokens: count.default(0),
+  output_tokens: count.default(0),
+  total_tokens: count.default(0),
+  source: z.string().default('unknown'),
+})
+
+export type Usage = z.infer<typeof usageSchema>
+
+export const toolCallSchema = z.object({
+  name: z.string().default('tool'),
+  status: z.string().default('ok'),
+  source: z.string().default(''),
+  duration_ms: z.coerce.number().nullish().transform((value) => value ?? null),
+})
+
+export type ToolCall = z.infer<typeof toolCallSchema>
+
+export const artifactSchema = z.object({
+  name: z.string().default(''),
+  mime: z.string().default(''),
+  text: z.string().default(''),
+  url: z.string().default(''),
+})
+
+export type Artifact = z.infer<typeof artifactSchema>
+
+const toolsField = z.preprocess(jsonValue, z.array(toolCallSchema).default([]))
+const usageField = z.preprocess(jsonValue, usageSchema.nullable()).nullable().default(null)
+
+export const skillSchema = z.object({
+  id: z.string().default(''),
+  name: z.string().default(''),
+  description: z.string().default(''),
+  tags: z.preprocess(jsonValue, z.array(z.string()).default([])),
+})
+
+export type AgentSkill = z.infer<typeof skillSchema>
+
+export const capabilitiesSchema = z.object({
+  streaming: boolField,
+  pushNotifications: boolField,
+  extendedAgentCard: boolField,
+})
+
+export type AgentCapabilities = z.infer<typeof capabilitiesSchema>
+
+export const agentInterfaceSchema = z.object({
+  url: z.string().default(''),
+  transport: z.string().default(''),
+  protocolVersion: z.string().default(''),
+})
+
+export type AgentInterface = z.infer<typeof agentInterfaceSchema>
+
+export const agentSchema = z.object({
+  id: z.string(),
+  name: z.string().default(''),
+  description: z.string().default(''),
+  url: z.string().default(''),
+  card_url: z.string().default(''),
+  protocol_version: z.string().default(''),
+  transport: z.string().default(''),
+  status: z.string().default('unknown'),
+  status_detail: z.string().default(''),
+  auth_type: z.string().default('none'),
+  auth_header_name: z.string().default(''),
+  has_auth: boolField,
+  skills: z.preprocess(jsonValue, z.array(skillSchema).default([])),
+  capabilities: z.preprocess(
+    jsonValue,
+    capabilitiesSchema.default({
+      streaming: false,
+      pushNotifications: false,
+      extendedAgentCard: false,
+    }),
+  ),
+  interfaces: z.preprocess(jsonValue, z.array(agentInterfaceSchema).default([])),
+  mcp_server_count: count.default(0),
+  created_at: timestamp,
+  updated_at: timestamp,
+  last_checked_at: timestamp,
+})
+
+export type Agent = z.infer<typeof agentSchema>
+
+export const agentDetailSchema = agentSchema.extend({
+  card: z.unknown().optional(),
+})
+
+export type AgentDetail = z.infer<typeof agentDetailSchema>
+
+export const mcpServerSchema = z.object({
+  id: z.string(),
+  agent_id: z.string().default(''),
+  name: z.string().default(''),
+  url: z.string().default(''),
+  enabled: boolField,
+  tools: z.preprocess(
+    jsonValue,
+    z
+      .array(
+        z.object({
+          name: z.string().default(''),
+          description: z.string().default(''),
+        }),
+      )
+      .default([]),
+  ),
+  tools_refreshed_at: timestamp,
+})
+
+export type MCPServer = z.infer<typeof mcpServerSchema>
+
+export const conversationSchema = z.object({
+  id: z.string(),
+  agent_id: z.string().default(''),
+  agent_name: z.string().default(''),
+  title: z
+    .string()
+    .nullish()
+    .transform((value) => (value && value.trim()) || '新对话'),
+  source: z.string().default('web'),
+  context_id: z.string().nullish().transform((value) => value ?? null),
+  task_id: z.string().nullish().transform((value) => value ?? null),
+  last_message: z.string().default(''),
+  created_at: timestamp,
+  updated_at: timestamp,
+})
+
+export type Conversation = z.infer<typeof conversationSchema>
+
+export const messageSchema = z.object({
+  id: z.string(),
+  conversation_id: z.string().default(''),
+  role: z.string().default('assistant'),
+  content: z.string().default(''),
+  parts: z.unknown().optional(),
+  usage: usageField,
+  tools: toolsField,
+  trace_id: z.string().nullish().transform((value) => value ?? ''),
+  created_at: timestamp,
+})
+
+export type ChatMessage = z.infer<typeof messageSchema>
+
+const conversationWithMessages = z.object({
+  messages: z.preprocess(jsonValue, z.array(messageSchema).default([])),
+})
+
+export const conversationDetailSchema = z.union([
+  conversationSchema.and(conversationWithMessages),
+  z
+    .object({
+      conversation: conversationSchema,
+      messages: z.preprocess(jsonValue, z.array(messageSchema).default([])),
+    })
+    .transform((value) => ({ ...value.conversation, messages: value.messages })),
+])
+
+export type ConversationDetail = z.infer<typeof conversationDetailSchema>
+
+export const larkAppSchema = z.object({
+  id: z.string(),
+  name: z.string().default(''),
+  app_id: z.string().default(''),
+  mode: z.string().default('ws'),
+  brand: z.string().default('feishu'),
+  use_for_login: boolField,
+  default_agent_id: z.string().nullish().transform((value) => value ?? ''),
+  default_agent_name: z.string().default(''),
+  bot_name: z.string().default(''),
+  bot_open_id: z.string().default(''),
+  enabled: boolField,
+  status: z.string().default('inactive'),
+  status_detail: z.string().default(''),
+  redirect_url: z.string().default(''),
+  required_scopes: z.preprocess(jsonValue, z.array(z.string()).default([])),
+  event_keys: z.preprocess(jsonValue, z.array(z.string()).default([])),
+  created_at: timestamp,
+  updated_at: timestamp,
+})
+
+export type LarkApp = z.infer<typeof larkAppSchema>
+
+export const credentialSchema = z.object({
+  id: z.string(),
+  name: z.string().default(''),
+  prefix: z.string().default(''),
+  scopes: z.preprocess(jsonValue, z.array(z.string()).default([])),
+  agent_ids: z.preprocess(jsonValue, z.array(z.string()).default([])),
+  created_at: timestamp,
+  expires_at: timestamp,
+  last_used_at: timestamp,
+  revoked_at: timestamp,
+})
+
+export type Credential = z.infer<typeof credentialSchema>
+
+export const createdCredentialSchema = credentialSchema.extend({
+  token: z.string().default(''),
+})
+
+export type CreatedCredential = z.infer<typeof createdCredentialSchema>
+
+export const auditItemSchema = z.object({
+  id: z.string(),
+  created_at: timestamp,
+  actor_user_id: z.string().default(''),
+  actor_name: z.string().default(''),
+  actor_type: z.string().default('user'),
+  action: z.string().default(''),
+  target_type: z.string().default(''),
+  target_id: z.string().default(''),
+  outcome: z.string().default('success'),
+  reason: z.string().default(''),
+  ip: z.string().default(''),
+  user_agent: z.string().default(''),
+  trace_id: z.string().default(''),
+  detail: z.preprocess(jsonValue, z.unknown()).optional(),
+})
+
+export type AuditItem = z.infer<typeof auditItemSchema>
+
+export const auditPageSchema = z.object({
+  items: z.array(auditItemSchema).default([]),
+  next_cursor: z.string().default(''),
+})
+
+export type AuditPage = z.infer<typeof auditPageSchema>
+
+export const usageByAgentSchema = z.object({
+  agent_id: z.string().default(''),
+  agent_name: z.string().default(''),
+  turns: count.default(0),
+  total_tokens: count.default(0),
+  tool_calls: count.default(0),
+})
+
+export const usageByToolSchema = z.object({
+  tool: z.string().default(''),
+  calls: count.default(0),
+})
+
+export const usageByUserSchema = z.object({
+  user_id: z.string().default(''),
+  user_name: z.string().default(''),
+  turns: count.default(0),
+  total_tokens: count.default(0),
+})
+
+export const usageSummarySchema = z.object({
+  turns: count.default(0),
+  input_tokens: count.default(0),
+  output_tokens: count.default(0),
+  total_tokens: count.default(0),
+  tool_calls: count.default(0),
+  reported_turns: count.default(0),
+  by_agent: z.preprocess(jsonValue, z.array(usageByAgentSchema).default([])),
+  by_tool: z.preprocess(jsonValue, z.array(usageByToolSchema).default([])),
+  by_user: z.preprocess(jsonValue, z.array(usageByUserSchema).default([])),
+})
+
+export type UsageSummary = z.infer<typeof usageSummarySchema>
+
+export const usageEventSchema = z.object({
+  id: z.string().default(''),
+  kind: z.string().default(''),
+  created_at: timestamp,
+  user_id: z.string().default(''),
+  user_name: z.string().default(''),
+  agent_id: z.string().default(''),
+  agent_name: z.string().default(''),
+  conversation_id: z.string().default(''),
+  turn_id: z.string().default(''),
+  source: z.string().default(''),
+  input_tokens: count.default(0),
+  output_tokens: count.default(0),
+  total_tokens: count.default(0),
+  usage_source: z.string().default('unknown'),
+  tool_name: z.string().default(''),
+  status: z.string().default(''),
+  duration_ms: z.coerce.number().nullish().transform((value) => value ?? null),
+  trace_id: z.string().default(''),
+})
+
+export type UsageEvent = z.infer<typeof usageEventSchema>
+
+export const meSchema = z.object({
+  user: z.object({
+    id: z.string().default(''),
+    open_id: z.string().default(''),
+    name: z.string().default(''),
+    avatar_url: z.string().default(''),
+    email: z.string().default(''),
+    role: z.string().default('member'),
+  }),
+  csrf_token: z.string().default(''),
+  features: z
+    .object({
+      dev_login: boolField,
+      oauth_enabled: z
+        .union([z.boolean(), z.number(), z.string()])
+        .nullish()
+        .transform((value) => value !== false && value !== 0 && value !== 'false' && value !== '0'),
+    })
+    .default({ dev_login: false, oauth_enabled: true }),
+  version: z.string().default(''),
+})
+
+export type Me = z.infer<typeof meSchema>
+
+export const healthSchema = z.object({
+  status: z.string().default('unknown'),
+})
+
+/* ── list envelopes ─────────────────────────────────────────────────────── */
+
+function listSchema<T extends z.ZodType>(item: T) {
+  const array = z.array(item)
+  return z.union([
+    array,
+    z.object({ items: array }).transform((value) => value.items),
+    z.object({ total: z.coerce.number().optional(), items: array }).transform((value) => value.items),
+  ])
+}
+
+export const agentListSchema = z.union([
+  z.array(agentSchema),
+  z.object({ items: z.array(agentSchema) }).transform((value) => value.items),
+  z.object({ agents: z.array(agentSchema) }).transform((value) => value.agents),
+])
+
+export const mcpServerListSchema = z.union([
+  z.array(mcpServerSchema),
+  z.object({ items: z.array(mcpServerSchema) }).transform((value) => value.items),
+  z.object({ servers: z.array(mcpServerSchema) }).transform((value) => value.servers),
+])
+
+export const conversationListSchema = z.union([
+  z.array(conversationSchema),
+  z.object({ items: z.array(conversationSchema) }).transform((value) => value.items),
+  z.object({ conversations: z.array(conversationSchema) }).transform((value) => value.conversations),
+])
+
+export const larkAppListSchema = z.union([
+  z.array(larkAppSchema),
+  z.object({ items: z.array(larkAppSchema) }).transform((value) => value.items),
+  z.object({ apps: z.array(larkAppSchema) }).transform((value) => value.apps),
+])
+
+export const credentialListSchema = z.union([
+  z.array(credentialSchema),
+  z.object({ items: z.array(credentialSchema) }).transform((value) => value.items),
+  z.object({ credentials: z.array(credentialSchema) }).transform((value) => value.credentials),
+])
+
+export const usageEventListSchema = listSchema(usageEventSchema)
+
+/* ── form schemas ───────────────────────────────────────────────────────── */
+
+export const httpUrlSchema = z
+  .string()
+  .trim()
+  .min(1, '请输入 URL')
+  .refine((value) => {
+    try {
+      const parsed = new URL(value)
+      return parsed.protocol === 'http:' || parsed.protocol === 'https:'
+    } catch {
+      return false
+    }
+  }, '请输入 http(s) 开头的有效地址')
+
+export const agentFormSchema = z
+  .object({
+    name: z.string().trim().max(80, '名称最多 80 个字符'),
+    description: z.string().trim().max(500, '描述最多 500 个字符'),
+    url: httpUrlSchema,
+    authType: z.enum(['none', 'bearer', 'header']),
+    headerName: z.string().trim(),
+    token: z.string(),
+  })
+  .superRefine((value, ctx) => {
+    if (value.authType === 'header' && !value.headerName) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['headerName'],
+        message: '自定义 Header 认证需要填写 Header 名称',
+      })
+    }
+  })
+
+export type AgentFormValues = z.infer<typeof agentFormSchema>
+
+export const larkAppFormSchema = z.object({
+  name: z.string().trim().min(1, '请输入应用名称').max(80, '名称最多 80 个字符'),
+  appId: z.string().trim().min(1, '请输入 App ID'),
+  appSecret: z.string(),
+  mode: z.enum(['ws', 'webhook']),
+  verificationToken: z.string(),
+  encryptKey: z.string(),
+  useForLogin: z.boolean(),
+  defaultAgentId: z.string(),
+})
+
+export type LarkAppFormValues = z.infer<typeof larkAppFormSchema>
+
+export const credentialFormSchema = z.object({
+  name: z.string().trim().min(1, '请输入名称').max(60, '名称最多 60 个字符'),
+  scopes: z.array(z.string()).min(1, '请至少选择一个 scope'),
+  agentIds: z.array(z.string()),
+  expiresInDays: z
+    .string()
+    .trim()
+    .refine(
+      (value) => value === '' || (/^\d+$/.test(value) && Number(value) > 0 && Number(value) <= 3650),
+      '请输入 1–3650 之间的天数，留空表示永不过期',
+    ),
+})
+
+export type CredentialFormValues = z.infer<typeof credentialFormSchema>

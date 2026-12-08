@@ -1,0 +1,590 @@
+package agents
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/mingjiezxc/a2a-agent-hub/internal/a2a"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/apperr"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/audit"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/config"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/domain"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/httpx"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/secrets"
+)
+
+// Provider is the narrow agent lookup surface consumed by the Lark bot and the
+// MCP gateway (T3/T4). agents.Service implements it.
+type Provider interface {
+	Get(ctx context.Context, id string) (*domain.Agent, error)
+	GetByName(ctx context.Context, name string) (*domain.Agent, error)
+	List(ctx context.Context) ([]domain.Agent, error)
+	DefaultAgent(ctx context.Context) (*domain.Agent, error)
+	Auth(ctx context.Context, a *domain.Agent) (a2a.Auth, error)
+}
+
+var _ Provider = (*Service)(nil)
+
+// Actor is the caller recorded in audit entries.
+type Actor struct {
+	User      domain.User
+	ActorType string
+	IP        string
+	UserAgent string
+	TraceID   string
+}
+
+// ActorFrom builds an audit Actor from an HTTP request context.
+func ActorFrom(ctx context.Context, user domain.User, actorType, ip, userAgent string) Actor {
+	return Actor{User: user, ActorType: actorType, IP: ip, UserAgent: userAgent, TraceID: httpx.TraceID(ctx)}
+}
+
+// Deps are the service collaborators.
+type Deps struct {
+	DB     *sql.DB
+	Box    *secrets.Box
+	A2A    *a2a.Factory
+	Audit  audit.Recorder
+	Config *config.Config
+}
+
+// Service manages registered A2A agents.
+type Service struct {
+	db      *sql.DB
+	box     *secrets.Box
+	a2a     *a2a.Factory
+	audit   audit.Recorder
+	config  *config.Config
+	repo    repo
+	nowFunc func() time.Time
+}
+
+// NewService builds the agents service.
+func NewService(d Deps) *Service {
+	log := d.Audit
+	if log == nil {
+		log = audit.Noop{}
+	}
+	return &Service{
+		db:      d.DB,
+		box:     d.Box,
+		a2a:     d.A2A,
+		audit:   log,
+		config:  d.Config,
+		repo:    repo{db: d.DB},
+		nowFunc: domain.Now,
+	}
+}
+
+// AuthInput is the API auth payload. Token is write-only.
+type AuthInput struct {
+	Type       string `json:"type"`
+	HeaderName string `json:"header_name"`
+	Token      string `json:"token"`
+}
+
+// CreateInput is the POST /api/agents payload.
+type CreateInput struct {
+	Name        string     `json:"name"`
+	Description string     `json:"description"`
+	URL         string     `json:"url"`
+	Auth        *AuthInput `json:"auth"`
+}
+
+// UpdateInput is the PATCH /api/agents/{id} payload. Omitted fields are kept.
+type UpdateInput struct {
+	Name        *string    `json:"name"`
+	Description *string    `json:"description"`
+	URL         *string    `json:"url"`
+	Auth        *AuthInput `json:"auth"`
+}
+
+// List returns every registered agent, newest first.
+func (s *Service) List(ctx context.Context) ([]domain.Agent, error) {
+	return s.repo.list(ctx)
+}
+
+// Get loads one agent by id.
+func (s *Service) Get(ctx context.Context, id string) (*domain.Agent, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return nil, ErrNotFound
+	}
+	return s.repo.get(ctx, id)
+}
+
+// GetByName resolves an agent by name (case-insensitive). The MCP gateway
+// accepts either an id or a unique name.
+func (s *Service) GetByName(ctx context.Context, name string) (*domain.Agent, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil, ErrNotFound
+	}
+	a, err := s.repo.getByName(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	if a == nil {
+		return nil, ErrNotFound
+	}
+	return a, nil
+}
+
+// Resolve looks an agent up by id first, then by name.
+func (s *Service) Resolve(ctx context.Context, ref string) (*domain.Agent, error) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return nil, ErrNotFound
+	}
+	if strings.HasPrefix(ref, "ag_") {
+		return s.Get(ctx, ref)
+	}
+	if a, err := s.Get(ctx, ref); err == nil {
+		return a, nil
+	}
+	return s.GetByName(ctx, ref)
+}
+
+// DefaultAgent returns the fallback agent for entry points that do not carry an
+// explicit agent choice: the oldest online agent, else the oldest agent.
+func (s *Service) DefaultAgent(ctx context.Context) (*domain.Agent, error) {
+	return s.repo.defaultAgent(ctx)
+}
+
+// Auth decrypts the stored credential for outbound calls.
+func (s *Service) Auth(ctx context.Context, a *domain.Agent) (a2a.Auth, error) {
+	if a == nil {
+		return a2a.Auth{}, apperr.Invalid("Agent 为空")
+	}
+	auth := a2a.Auth{Type: a.AuthType, HeaderName: a.AuthHeaderName}
+	if auth.Type == "" {
+		auth.Type = a2a.AuthNone
+	}
+	if auth.Type == a2a.AuthNone || a.AuthSecretEnc == "" {
+		return a2a.Auth{Type: a2a.AuthNone}, nil
+	}
+	if s.box == nil {
+		return a2a.Auth{}, apperr.Internal(fmt.Errorf("secrets box 未初始化"))
+	}
+	token, err := s.box.Decrypt(a.AuthSecretEnc)
+	if err != nil {
+		return a2a.Auth{}, apperr.Internal(fmt.Errorf("解密 Agent 凭据失败: %w", err))
+	}
+	auth.Token = token
+	return auth, nil
+}
+
+// Create validates the URL, resolves the card synchronously and stores the
+// agent even when card resolution fails (status=error).
+func (s *Service) Create(ctx context.Context, actor Actor, in CreateInput) (*domain.Agent, error) {
+	targetURL := strings.TrimSpace(in.URL)
+	if targetURL == "" {
+		return nil, apperr.Invalid("Agent 地址不能为空")
+	}
+	if err := s.validateTarget(ctx, targetURL); err != nil {
+		return nil, err
+	}
+	existing, err := s.repo.getByURL(ctx, targetURL)
+	if err != nil {
+		return nil, err
+	}
+	if existing != nil {
+		return nil, apperr.Conflict("该地址的 Agent 已存在")
+	}
+
+	authType, headerName, token, err := normalizeAuth(in.Auth, "", "")
+	if err != nil {
+		return nil, err
+	}
+	secretEnc, err := s.encryptSecret(token)
+	if err != nil {
+		return nil, err
+	}
+
+	now := s.nowFunc()
+	agent := domain.Agent{
+		ID:             domain.NewID("ag"),
+		Name:           strings.TrimSpace(in.Name),
+		Description:    strings.TrimSpace(in.Description),
+		URL:            targetURL,
+		CardURL:        a2a.CardURLFor(targetURL),
+		AuthType:       authType,
+		AuthHeaderName: headerName,
+		AuthSecretEnc:  secretEnc,
+		Status:         domain.AgentStatusUnknown,
+		CreatedBy:      actor.User.ID,
+		CreatedAt:      now,
+		UpdatedAt:      now,
+	}
+	plainAuth := a2a.Auth{Type: authType, HeaderName: headerName, Token: token}
+	s.resolveInto(ctx, &agent, plainAuth)
+	if agent.Name == "" {
+		agent.Name = fallbackName(agent.URL, agent.ID)
+	}
+
+	if err := s.repo.insert(ctx, agent); err != nil {
+		if strings.Contains(err.Error(), "UNIQUE") {
+			return nil, apperr.Conflict("该地址的 Agent 已存在")
+		}
+		return nil, apperr.Internal(err)
+	}
+	s.record(ctx, actor, audit.ActionAgentCreate, agent.ID, domain.AuditOutcomeSuccess, "", map[string]any{
+		"url":    agent.URL,
+		"status": agent.Status,
+	})
+	s.invalidate(agent.ID)
+	return &agent, nil
+}
+
+// Update applies a partial update. An omitted auth.token keeps the stored one.
+func (s *Service) Update(ctx context.Context, actor Actor, id string, in UpdateInput) (*domain.Agent, error) {
+	agent, err := s.repo.get(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	changed := map[string]any{}
+
+	if in.Name != nil {
+		agent.Name = strings.TrimSpace(*in.Name)
+		changed["name"] = agent.Name
+	}
+	if in.Description != nil {
+		agent.Description = strings.TrimSpace(*in.Description)
+		changed["description"] = agent.Description
+	}
+	urlChanged := false
+	if in.URL != nil {
+		newURL := strings.TrimSpace(*in.URL)
+		if newURL != agent.URL {
+			if err := s.validateTarget(ctx, newURL); err != nil {
+				return nil, err
+			}
+			existing, err := s.repo.getByURL(ctx, newURL)
+			if err != nil {
+				return nil, err
+			}
+			if existing != nil && existing.ID != agent.ID {
+				return nil, apperr.Conflict("该地址的 Agent 已存在")
+			}
+			agent.URL = newURL
+			agent.CardURL = a2a.CardURLFor(newURL)
+			urlChanged = true
+			changed["url"] = newURL
+		}
+	}
+
+	authChanged := false
+	if in.Auth != nil {
+		authType, headerName, token, err := normalizeAuth(in.Auth, agent.AuthType, agent.AuthHeaderName)
+		if err != nil {
+			return nil, err
+		}
+		switch authType {
+		case a2a.AuthNone:
+			if agent.AuthSecretEnc != "" || agent.AuthHeaderName != "" {
+				authChanged = true
+			}
+			agent.AuthType = a2a.AuthNone
+			agent.AuthHeaderName = ""
+			agent.AuthSecretEnc = ""
+		default:
+			if authType != agent.AuthType || headerName != agent.AuthHeaderName || token != "" {
+				authChanged = true
+			}
+			agent.AuthType = authType
+			agent.AuthHeaderName = headerName
+			if token != "" {
+				enc, err := s.encryptSecret(token)
+				if err != nil {
+					return nil, err
+				}
+				agent.AuthSecretEnc = enc
+			}
+		}
+		changed["auth_type"] = agent.AuthType
+	}
+	if len(changed) > 0 {
+		changed["auth_changed"] = authChanged
+	}
+
+	plainAuth, err := s.Auth(ctx, agent)
+	if err != nil {
+		return nil, err
+	}
+	// The console always sends the URL on edit and expects the card to be
+	// re-resolved; a rename-only PATCH keeps the stored card.
+	if in.URL != nil || urlChanged || authChanged || len(agent.CardJSON) == 0 {
+		s.resolveInto(ctx, agent, plainAuth)
+	}
+	agent.UpdatedAt = s.nowFunc()
+	if err := s.repo.update(ctx, *agent); err != nil {
+		return nil, err
+	}
+	s.record(ctx, actor, audit.ActionAgentUpdate, agent.ID, domain.AuditOutcomeSuccess, "", changed)
+	s.invalidate(agent.ID)
+	return agent, nil
+}
+
+// Delete removes an agent. Conversations block the delete unless cascade is set.
+func (s *Service) Delete(ctx context.Context, actor Actor, id string, cascade bool) error {
+	agent, err := s.repo.get(ctx, id)
+	if err != nil {
+		return err
+	}
+	conversations, err := s.repo.countConversations(ctx, id)
+	if err != nil {
+		return apperr.Internal(err)
+	}
+	if conversations > 0 && !cascade {
+		return apperr.Conflict(fmt.Sprintf("该 Agent 下存在 %d 个会话，确认删除请携带 cascade=true", conversations))
+	}
+	if err := s.repo.delete(ctx, id); err != nil {
+		return err
+	}
+	s.invalidate(id)
+	s.record(ctx, actor, audit.ActionAgentDelete, id, domain.AuditOutcomeSuccess, "", map[string]any{
+		"url":           agent.URL,
+		"conversations": conversations,
+		"cascade":       cascade,
+	})
+	return nil
+}
+
+// Refresh re-resolves the agent card.
+func (s *Service) Refresh(ctx context.Context, actor Actor, id string) (*domain.Agent, error) {
+	agent, err := s.repo.get(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	plainAuth, err := s.Auth(ctx, agent)
+	if err != nil {
+		return nil, err
+	}
+	s.resolveInto(ctx, agent, plainAuth)
+	agent.UpdatedAt = s.nowFunc()
+	if err := s.repo.update(ctx, *agent); err != nil {
+		return nil, err
+	}
+	outcome := domain.AuditOutcomeSuccess
+	reason := ""
+	if agent.Status == domain.AgentStatusError {
+		outcome = domain.AuditOutcomeFailure
+		reason = agent.StatusDetail
+	}
+	s.record(ctx, actor, audit.ActionAgentRefresh, agent.ID, outcome, reason, map[string]any{
+		"url":    agent.URL,
+		"status": agent.Status,
+	})
+	s.invalidate(agent.ID)
+	return agent, nil
+}
+
+// ToDTO renders the public representation used by the API and other services.
+func (s *Service) ToDTO(ctx context.Context, agent domain.Agent, withCard bool) AgentDTO {
+	meta := ParseCardMeta(agent.CardJSON)
+	dto := AgentDTO{
+		ID:              agent.ID,
+		Name:            agent.Name,
+		Description:     agent.Description,
+		URL:             agent.URL,
+		CardURL:         agent.CardURL,
+		ProtocolVersion: agent.ProtocolVersion,
+		Transport:       agent.Transport,
+		Status:          agent.Status,
+		StatusDetail:    agent.StatusDetail,
+		AuthType:        agent.AuthType,
+		AuthHeaderName:  agent.AuthHeaderName,
+		HasAuth:         agent.AuthSecretEnc != "",
+		Skills:          meta.Skills,
+		Capabilities:    meta.Capabilities,
+		Interfaces:      meta.Interfaces,
+		CreatedAt:       agent.CreatedAt,
+		UpdatedAt:       agent.UpdatedAt,
+		LastCheckedAt:   agent.LastCheckedAt,
+	}
+	if agent.AuthType == "" {
+		dto.AuthType = domain.AuthTypeNone
+	}
+	if count, err := s.repo.countMCPServers(ctx, agent.ID); err == nil {
+		dto.MCPServerCount = count
+	}
+	if withCard {
+		dto.Card = RawCard(agent.CardJSON)
+	}
+	return dto
+}
+
+// validateTarget applies the SSRF policy used for outbound A2A traffic.
+func (s *Service) validateTarget(ctx context.Context, raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return apperr.Invalid("Agent 地址格式不正确")
+	}
+	if s.a2a == nil {
+		return nil
+	}
+	if err := s.a2a.ValidateURL(ctx, raw); err != nil {
+		return apperr.Invalid(err.Error())
+	}
+	return nil
+}
+
+// resolveInto fetches the card and fills the card/status fields. Failures are
+// recorded in status/status_detail instead of aborting the request.
+func (s *Service) resolveInto(ctx context.Context, agent *domain.Agent, auth a2a.Auth) {
+	now := s.nowFunc()
+	agent.LastCheckedAt = &now
+	if s.a2a == nil {
+		agent.Status = domain.AgentStatusUnknown
+		return
+	}
+	traceHeaders := map[string]string{}
+	if tp := a2a.TraceparentFromContext(ctx); tp != "" {
+		traceHeaders[a2a.HeaderTraceparent] = tp
+	}
+	timeout := 15 * time.Second
+	if s.config != nil && s.config.A2ACardTimeout > 0 {
+		timeout = s.config.A2ACardTimeout
+	}
+	resolveCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	resolved, err := s.a2a.ResolveCardWithTrace(resolveCtx, agent.URL, auth, traceHeaders)
+	if err != nil {
+		agent.Status = domain.AgentStatusError
+		agent.StatusDetail = truncate(err.Error(), 500)
+		if agent.CardURL == "" {
+			agent.CardURL = a2a.CardURLFor(agent.URL)
+		}
+		return
+	}
+	agent.CardJSON = a2a.CardRawJSON(resolved.JSON)
+	agent.CardURL = resolved.CardURL
+	agent.ProtocolVersion = resolved.ProtocolVersion
+	agent.Transport = resolved.Transport
+	if resolved.Card == nil || len(resolved.Card.SupportedInterfaces) == 0 {
+		agent.Status = domain.AgentStatusError
+		agent.StatusDetail = "Agent Card 未声明可用的通信接口（supportedInterfaces 为空）"
+		return
+	}
+	agent.Status = domain.AgentStatusOnline
+	agent.StatusDetail = ""
+	if strings.TrimSpace(agent.Name) == "" {
+		agent.Name = strings.TrimSpace(resolved.Card.Name)
+	}
+	if strings.TrimSpace(agent.Description) == "" {
+		agent.Description = strings.TrimSpace(resolved.Card.Description)
+	}
+}
+
+func (s *Service) encryptSecret(token string) (string, error) {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return "", nil
+	}
+	if s.box == nil {
+		return "", apperr.Internal(fmt.Errorf("secrets box 未初始化"))
+	}
+	enc, err := s.box.Encrypt(token)
+	if err != nil {
+		return "", apperr.Internal(fmt.Errorf("加密 Agent 凭据失败: %w", err))
+	}
+	return enc, nil
+}
+
+func (s *Service) invalidate(agentID string) {
+	if s.a2a != nil {
+		s.a2a.Invalidate(agentID)
+	}
+}
+
+func (s *Service) record(ctx context.Context, actor Actor, action, targetID, outcome, reason string, detail map[string]any) {
+	if s.audit == nil {
+		return
+	}
+	actorType := actor.ActorType
+	if actorType == "" {
+		actorType = "user"
+	}
+	detailJSON := ""
+	if len(detail) > 0 {
+		if raw, err := json.Marshal(detail); err == nil {
+			detailJSON = string(raw)
+		}
+	}
+	_ = s.audit.Record(ctx, audit.Event{
+		ActorUserID: actor.User.ID,
+		ActorType:   actorType,
+		Action:      action,
+		TargetType:  "agent",
+		TargetID:    targetID,
+		Outcome:     outcome,
+		Reason:      truncate(reason, 500),
+		IP:          actor.IP,
+		UserAgent:   truncate(actor.UserAgent, 300),
+		DetailJSON:  detailJSON,
+		TraceID:     actor.TraceID,
+	})
+}
+
+// normalizeAuth validates the requested auth mode. existing* lets updates keep
+// the stored secret when the payload omits the token.
+func normalizeAuth(in *AuthInput, existingType, existingHeader string) (authType, headerName, token string, err error) {
+	if in == nil {
+		if existingType == "" {
+			return a2a.AuthNone, "", "", nil
+		}
+		return existingType, existingHeader, "", nil
+	}
+	authType = strings.ToLower(strings.TrimSpace(in.Type))
+	if authType == "" {
+		if existingType == "" {
+			authType = a2a.AuthNone
+		} else {
+			authType = existingType
+		}
+	}
+	switch authType {
+	case a2a.AuthNone:
+		return a2a.AuthNone, "", "", nil
+	case a2a.AuthBearer:
+		return a2a.AuthBearer, "", strings.TrimSpace(in.Token), nil
+	case a2a.AuthHeader:
+		headerName = strings.TrimSpace(in.HeaderName)
+		if headerName == "" {
+			headerName = strings.TrimSpace(existingHeader)
+		}
+		if headerName == "" {
+			headerName = "Authorization"
+		}
+		return a2a.AuthHeader, headerName, strings.TrimSpace(in.Token), nil
+	default:
+		return "", "", "", apperr.Invalid("不支持的认证类型：" + authType)
+	}
+}
+
+func fallbackName(rawURL, id string) string {
+	if u, err := url.Parse(rawURL); err == nil && u.Hostname() != "" {
+		return u.Hostname()
+	}
+	return id
+}
+
+// truncate limits a string by runes so multi-byte text is never cut mid-rune.
+func truncate(s string, limit int) string {
+	if limit <= 0 {
+		return ""
+	}
+	if len(s) <= limit {
+		return s
+	}
+	runes := []rune(s)
+	if len(runes) <= limit {
+		return s
+	}
+	return string(runes[:limit])
+}

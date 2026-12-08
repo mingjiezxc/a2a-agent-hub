@@ -1,0 +1,144 @@
+package chat
+
+import (
+	"encoding/json"
+	"strings"
+	"time"
+
+	"github.com/mingjiezxc/a2a-agent-hub/internal/domain"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/turn"
+)
+
+// DefaultTitle is the placeholder conversation title from docs/api-contract.md.
+const DefaultTitle = "新对话"
+
+// ConversationDTO is the public conversation object.
+type ConversationDTO struct {
+	ID          string    `json:"id"`
+	AgentID     string    `json:"agent_id"`
+	AgentName   string    `json:"agent_name"`
+	Title       string    `json:"title"`
+	Source      string    `json:"source"`
+	ContextID   *string   `json:"context_id"`
+	TaskID      *string   `json:"task_id"`
+	LastMessage string    `json:"last_message"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
+
+	// Lark fields pass through for bot-managed conversations.
+	LarkAppID    string `json:"lark_app_id,omitempty"`
+	LarkChatID   string `json:"lark_chat_id,omitempty"`
+	LarkThreadID string `json:"lark_thread_id,omitempty"`
+}
+
+// MessageDTO is the public message object.
+type MessageDTO struct {
+	ID             string          `json:"id"`
+	ConversationID string          `json:"conversation_id"`
+	Role           string          `json:"role"`
+	Content        string          `json:"content"`
+	Parts          []any           `json:"parts"`
+	Usage          turn.Usage      `json:"usage"`
+	Tools          []turn.ToolCall `json:"tools"`
+	TaskID         string          `json:"task_id,omitempty"`
+	TraceID        string          `json:"trace_id"`
+	ErrorCode      string          `json:"error_code,omitempty"`
+	CreatedAt      time.Time       `json:"created_at"`
+}
+
+// ConversationOf converts a joined conversation row to its DTO.
+func ConversationOf(c conversationRow) ConversationDTO {
+	dto := ConversationDTO{
+		ID:           c.ID,
+		AgentID:      c.AgentID,
+		AgentName:    c.AgentName,
+		Title:        c.Title,
+		Source:       c.Source,
+		LastMessage:  c.LastMessage,
+		CreatedAt:    c.CreatedAt,
+		UpdatedAt:    c.UpdatedAt,
+		LarkAppID:    c.LarkAppID,
+		LarkChatID:   c.LarkChatID,
+		LarkThreadID: c.LarkThreadID,
+	}
+	if strings.TrimSpace(c.ContextID) != "" {
+		ctxID := c.ContextID
+		dto.ContextID = &ctxID
+	}
+	if strings.TrimSpace(c.TaskID) != "" {
+		taskID := c.TaskID
+		dto.TaskID = &taskID
+	}
+	return dto
+}
+
+// MessageOf converts a stored message to its DTO.
+func MessageOf(m domain.Message) MessageDTO {
+	dto := MessageDTO{
+		ID:             m.ID,
+		ConversationID: m.ConversationID,
+		Role:           m.Role,
+		Content:        m.Content,
+		Parts:          []any{},
+		Usage:          turn.Usage{Source: domain.UsageSourceUnknown},
+		Tools:          []turn.ToolCall{},
+		TaskID:         m.A2ATaskID,
+		TraceID:        m.TraceID,
+		ErrorCode:      m.ErrorCode,
+		CreatedAt:      m.CreatedAt,
+	}
+	if strings.TrimSpace(m.PartsJSON) != "" {
+		var parts []any
+		if err := json.Unmarshal([]byte(m.PartsJSON), &parts); err == nil && parts != nil {
+			dto.Parts = parts
+		}
+	}
+	if strings.TrimSpace(m.UsageJSON) != "" {
+		var u turn.Usage
+		if err := json.Unmarshal([]byte(m.UsageJSON), &u); err == nil {
+			if u.Source == "" {
+				u.Source = domain.UsageSourceUnknown
+			}
+			dto.Usage = u
+		}
+	}
+	if strings.TrimSpace(m.ToolsJSON) != "" {
+		var tools []turn.ToolCall
+		if err := json.Unmarshal([]byte(m.ToolsJSON), &tools); err == nil && tools != nil {
+			dto.Tools = tools
+		}
+	}
+	return dto
+}
+
+func marshalJSON(v any) string {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return ""
+	}
+	return string(raw)
+}
+
+func marshalUsage(u turn.Usage) string {
+	if u.Source == "" {
+		u.Source = domain.UsageSourceUnknown
+	}
+	return marshalJSON(u)
+}
+
+func marshalTools(tools []turn.ToolCall) string {
+	if tools == nil {
+		return "[]"
+	}
+	return marshalJSON(tools)
+}
+
+// titleFromText derives a short conversation title from the first user message.
+func titleFromText(text string) string {
+	text = strings.TrimSpace(strings.ReplaceAll(text, "\n", " "))
+	runes := []rune(text)
+	if len(runes) > 30 {
+		return string(runes[:30]) + "…"
+	}
+	return text
+}
