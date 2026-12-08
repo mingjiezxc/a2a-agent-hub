@@ -82,16 +82,17 @@ type Sink interface {
 
 // Result is returned after a turn finishes.
 type Result struct {
-	MessageID  string
-	TaskID     string
-	ContextID  string
-	State      State
-	Text       string
-	Usage      Usage
-	Tools      []ToolCall
-	TraceID    string
-	StartedAt  time.Time
-	FinishedAt time.Time
+	ConversationID string
+	MessageID      string
+	TaskID         string
+	ContextID      string
+	State          State
+	Text           string
+	Usage          Usage
+	Tools          []ToolCall
+	TraceID        string
+	StartedAt      time.Time
+	FinishedAt     time.Time
 }
 
 // Runner executes a turn for any entry point.
