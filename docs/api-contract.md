@@ -21,7 +21,7 @@ All browser endpoints are same-origin. JSON responses use this envelope:
 | 1007 | 429 | rate_limited |
 | 1008 | 500 | internal |
 
-`data` may be `null`. `message` is user-facing Chinese where practical.
+`data` may be `null`. List endpoints return a bare JSON array in `data` (for example `{"code":0,"data":[...]}`) unless their section says otherwise; audit uses `{items,next_cursor}`. `message` is user-facing Chinese where practical.
 
 ## Authentication
 
