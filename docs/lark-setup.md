@@ -14,7 +14,9 @@ App ID used in this deployment: `cli_a8d2473d27b0d00c`.
 3. **Permissions**
    - User identity: `contact:user.base:readonly`
    - App identity: `im:message`, `im:message:send_as_bot`,
-     `cardkit:card:write` (optional `im:chat:readonly`)
+     `cardkit:card:write`, plus `application:app_slash_command:read` and
+     `application:app_slash_command:write` for the native `/` command panel
+     (optional but recommended; `im:chat:read` is also useful).
 4. **Events** — 事件与回调 → subscription mode **长连接**; subscribe to
    `im.message.receive_v1`. For webhook mode instead set the request URL to
    `https://a2a.majorc.eu.org/api/lark/events/cli_a8d2473d27b0d00c` and configure
@@ -22,6 +24,16 @@ App ID used in this deployment: `cli_a8d2473d27b0d00c`.
 5. **Publish** — create a version and have an admin approve it.
 6. **Bot availability** — DM the bot, or add it to a test group. Group replies
    require @mention.
+
+## Native slash commands (`/` panel)
+
+The `/` autocomplete panel is **not configured in the console**; it is managed
+by the OpenAPI `application/v7/app_slash_commands`. After granting
+`application:app_slash_command:read` + `write` and publishing a version, the
+deployment registers `help`, `new`, `agents`, `agent`, `cancel`, `whoami`.
+PC Feishu >= 7.70 / mobile >= 7.71 is required; allow ~5-8 minutes (or restart
+the client) for server + client caches. Even without the panel, send `/help`
+as a normal message — the bot parses text commands.
 
 ## Troubleshooting
 
