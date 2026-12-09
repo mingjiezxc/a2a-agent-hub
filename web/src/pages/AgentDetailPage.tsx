@@ -250,10 +250,12 @@ export default function AgentDetailPage() {
       <Tabs defaultValue="overview" className="mt-5">
         <TabsList>
           <TabsTrigger value="overview">概览</TabsTrigger>
-          <TabsTrigger value="mcp">
-            MCP Servers
-            {agent.mcp_server_count ? ` · ${agent.mcp_server_count}` : ''}
-          </TabsTrigger>
+          {isAdmin ? (
+            <TabsTrigger value="mcp">
+              MCP Servers
+              {agent.mcp_server_count ? ` · ${agent.mcp_server_count}` : ''}
+            </TabsTrigger>
+          ) : null}
         </TabsList>
 
         <TabsContent value="overview" className="mt-4">
@@ -411,9 +413,11 @@ export default function AgentDetailPage() {
           </div>
         </TabsContent>
 
-        <TabsContent value="mcp" className="mt-4">
-          <McpServersPanel agentId={agentId} />
-        </TabsContent>
+        {isAdmin ? (
+          <TabsContent value="mcp" className="mt-4">
+            <McpServersPanel agentId={agentId} />
+          </TabsContent>
+        ) : null}
       </Tabs>
 
       <AgentDialog open={editOpen} onOpenChange={setEditOpen} agent={agent} />

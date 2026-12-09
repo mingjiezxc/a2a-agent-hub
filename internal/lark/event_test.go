@@ -228,3 +228,14 @@ func TestExtractMessageText(t *testing.T) {
 		t.Errorf("invalid content must be empty, got %q", got)
 	}
 }
+
+func TestIsBotSenderCoversAppSenders(t *testing.T) {
+	for _, typ := range []string{"bot", "app", "BOT", " App "} {
+		if !IsBotSender(InboundMessage{SenderType: typ}) {
+			t.Errorf("sender_type %q should be treated as a bot", typ)
+		}
+	}
+	if IsBotSender(InboundMessage{SenderType: "user"}) {
+		t.Error("human sender treated as bot")
+	}
+}

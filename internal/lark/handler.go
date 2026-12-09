@@ -437,9 +437,15 @@ func (h *Handler) runTurn(ctx context.Context, rt *AppRuntime, msg InboundMessag
 	if res.ConversationID != "" {
 		convID = res.ConversationID
 	}
+	// Only an interrupted task is resumable; persisting a completed/failed task
+	// id would make the next message try to continue a finished A2A task.
+	nextTaskID := ""
+	if res.State == turn.StateInputRequired {
+		nextTaskID = res.TaskID
+	}
 	if h.opts.Conversations != nil && convID != "" {
 		stateCtx, stateCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		_ = h.opts.Conversations.UpdateA2AState(stateCtx, convID, res.ContextID, res.TaskID)
+		_ = h.opts.Conversations.UpdateA2AState(stateCtx, convID, res.ContextID, nextTaskID)
 		stateCancel()
 	}
 	h.recordTurn(ctx, rt, msg, user, agent, convID, res, runErr)

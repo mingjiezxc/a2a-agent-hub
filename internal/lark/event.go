@@ -106,7 +106,14 @@ func extractMessageText(messageType, content string) string {
 // IsBotSender reports whether the message was sent by a bot. Such messages are
 // ignored so two bots cannot loop.
 func IsBotSender(msg InboundMessage) bool {
-	return strings.EqualFold(msg.SenderType, SenderTypeBot)
+	// Feishu uses both "bot" and "app" for application senders; either must be
+	// ignored to avoid two bots replying to each other forever.
+	switch strings.ToLower(strings.TrimSpace(msg.SenderType)) {
+	case SenderTypeBot, "app":
+		return true
+	default:
+		return false
+	}
 }
 
 // IsGroup reports whether the message came from a group chat.

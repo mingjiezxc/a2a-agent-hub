@@ -46,6 +46,7 @@ export function McpServersPanel({ agentId }: { agentId: string }) {
 
   const serversQuery = useQuery({
     queryKey: queryKeys.mcpServers(agentId),
+    enabled: isAdmin,
     queryFn: ({ signal }) =>
       apiRequest(`/api/agents/${encodeURIComponent(agentId)}/mcp-servers`, {
         schema: mcpServerListSchema,
@@ -141,6 +142,18 @@ export function McpServersPanel({ agentId }: { agentId: string }) {
   }
 
   const servers = serversQuery.data ?? []
+
+  if (!isAdmin) {
+    return (
+      <div className="surface-card">
+        <EmptyState
+          icon={Server}
+          title="需要管理员权限"
+          description="MCP Server 的查看与配置仅对管理员开放。"
+        />
+      </div>
+    )
+  }
 
   return (
     <div className="space-y-4">
