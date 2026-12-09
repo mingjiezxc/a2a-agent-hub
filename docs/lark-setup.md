@@ -23,6 +23,18 @@ App ID used in this deployment: `cli_a9afd4da65395bd7`.
 6. **Bot availability** — DM the bot, or add it to a test group. Group replies
    require @mention.
 
+## Troubleshooting
+
+- Authorize page shows `20029` / “重定向 URL 有误”: the exact redirect URL
+  `https://a2a.majorc.eu.org/api/auth/lark/callback` is missing from the app's
+  **安全设置 → 重定向 URL** list, or it differs by scheme/trailing slash/case.
+  Add the exact value and republish the app version.
+- The bot connects (long-connection status `active`) but never replies: confirm
+  `im.message.receive_v1` is subscribed, the app version is published and
+  approved, and the bot is in the chat (group messages require @mention).
+- Card replies degrade to plain text: grant `cardkit:card:write` and publish a
+  new app version.
+
 ## Notes
 
 - Do not run the `lark-cli` event daemon against the same app while the hub's

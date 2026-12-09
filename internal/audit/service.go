@@ -304,25 +304,39 @@ func (s *Service) handleExport(w http.ResponseWriter, r *http.Request) {
 			detail = "{}"
 		}
 		_ = cw.Write([]string{
-			row.ID,
+			csvSafe(row.ID),
 			row.CreatedAt.UTC().Format(time.RFC3339),
-			row.ActorUserID,
-			row.ActorName,
-			row.ActorType,
-			row.Action,
-			row.TargetType,
-			row.TargetID,
-			row.Outcome,
-			row.Reason,
-			row.IP,
-			row.UserAgent,
-			row.TraceID,
-			detail,
+			csvSafe(row.ActorUserID),
+			csvSafe(row.ActorName),
+			csvSafe(row.ActorType),
+			csvSafe(row.Action),
+			csvSafe(row.TargetType),
+			csvSafe(row.TargetID),
+			csvSafe(row.Outcome),
+			csvSafe(row.Reason),
+			csvSafe(row.IP),
+			csvSafe(row.UserAgent),
+			csvSafe(row.TraceID),
+			csvSafe(detail),
 		})
 	}
 	cw.Flush()
 	if err := cw.Error(); err != nil && s.logger != nil {
 		s.logger.ErrorContext(r.Context(), "audit csv export failed", "err", err)
+	}
+}
+
+// csvSafe prevents spreadsheet formula injection from attacker-controlled
+// audit fields such as user_agent and reason.
+func csvSafe(value string) string {
+	if value == "" {
+		return value
+	}
+	switch value[0] {
+	case '=', '+', '-', '@', '\t', '\r':
+		return "'" + value
+	default:
+		return value
 	}
 }
 

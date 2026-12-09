@@ -223,6 +223,15 @@ func (g *Guard) checkRedirect(req *http.Request, via []*http.Request) error {
 	if req.URL.Scheme != "http" && req.URL.Scheme != "https" {
 		return fmt.Errorf("%w: 重定向到不支持的协议 %q", ErrBlockedHost, req.URL.Scheme)
 	}
+	if len(via) > 0 {
+		first := via[0].URL
+		if first != nil && !strings.EqualFold(first.Host, req.URL.Host) {
+			return fmt.Errorf("%w: 不允许跨主机重定向（%s -> %s）", ErrBlockedHost, first.Host, req.URL.Host)
+		}
+		if first != nil && first.Scheme == "https" && req.URL.Scheme != "https" {
+			return fmt.Errorf("%w: 不允许 HTTPS 降级重定向", ErrBlockedHost)
+		}
+	}
 	if ip := net.ParseIP(req.URL.Hostname()); ip != nil {
 		return g.CheckIP(ip)
 	}

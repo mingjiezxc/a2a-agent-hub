@@ -185,3 +185,33 @@ func TestToolNameSlugs(t *testing.T) {
 		t.Fatalf("empty slug = %q", slugify("  "))
 	}
 }
+
+func TestUpstreamCreateRejectsBlockedURLs(t *testing.T) {
+	sqlDB := testutil.NewDB(t)
+	agent := testutil.SeedAgent(t, sqlDB, "Research Agent")
+	box, _ := secrets.New(testutil.NewConfig(t).EncryptionKey)
+
+	t.Run("cloud metadata is always blocked", func(t *testing.T) {
+		cfg := testutil.NewConfig(t)
+		cfg.MCPAllowPrivate = true
+		svc := NewUpstreamService(UpstreamOptions{DB: sqlDB, Box: box, Cfg: cfg, Logger: testutil.NewLogger()})
+		_, err := svc.Create(context.Background(), agent.ID, MCPServerInput{
+			Name: "meta", URL: "http://169.254.169.254/mcp",
+		})
+		if err == nil {
+			t.Fatal("metadata URL was accepted")
+		}
+	})
+
+	t.Run("loopback blocked when private hosts are disabled", func(t *testing.T) {
+		cfg := testutil.NewConfig(t)
+		cfg.MCPAllowPrivate = false
+		svc := NewUpstreamService(UpstreamOptions{DB: sqlDB, Box: box, Cfg: cfg, Logger: testutil.NewLogger()})
+		_, err := svc.Create(context.Background(), agent.ID, MCPServerInput{
+			Name: "loop", URL: "http://127.0.0.1:9999/mcp",
+		})
+		if err == nil {
+			t.Fatal("loopback URL was accepted")
+		}
+	})
+}

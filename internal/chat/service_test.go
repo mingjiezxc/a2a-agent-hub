@@ -482,3 +482,66 @@ func TestCreateConversationValidates(t *testing.T) {
 		t.Fatalf("dto = %+v", dto)
 	}
 }
+
+func TestLarkGroupConversationSharedByMembers(t *testing.T) {
+	agentSrv := newFakeAgentServer(t, true)
+	env := newTestEnv(t, agentSrv.url)
+
+	first, err := env.svc.Run(context.Background(), turn.Input{
+		UserID: env.user.ID, AgentID: env.agentID, Text: "first", Source: turn.SourceLark,
+		LarkAppID: "la_test", LarkChatID: "oc_group_shared",
+	}, turn.NoopSink{})
+	if err != nil {
+		t.Fatalf("first sender: %v", err)
+	}
+
+	second, err := env.svc.Run(context.Background(), turn.Input{
+		UserID: env.other.ID, AgentID: env.agentID, ConversationID: first.ConversationID,
+		Text: "second", Source: turn.SourceLark,
+		LarkAppID: "la_test", LarkChatID: "oc_group_shared",
+	}, turn.NoopSink{})
+	if err != nil {
+		t.Fatalf("second sender in the same group: %v", err)
+	}
+	if second.ConversationID != first.ConversationID {
+		t.Fatalf("group conversation = %q, want %q", second.ConversationID, first.ConversationID)
+	}
+
+	// The shared Lark exception must not apply to a different chat or the web.
+	if _, err := env.svc.Run(context.Background(), turn.Input{
+		UserID: env.other.ID, AgentID: env.agentID, ConversationID: first.ConversationID,
+		Text: "hijack", Source: turn.SourceLark,
+		LarkAppID: "la_test", LarkChatID: "oc_another_chat",
+	}, turn.NoopSink{}); !errors.Is(err, chat.ErrNotFound) {
+		t.Fatalf("different chat err = %v, want ErrNotFound", err)
+	}
+	if _, err := env.svc.Run(context.Background(), turn.Input{
+		UserID: env.other.ID, AgentID: env.agentID, ConversationID: first.ConversationID,
+		Text: "hijack-web", Source: turn.SourceWeb,
+	}, turn.NoopSink{}); !errors.Is(err, chat.ErrNotFound) {
+		t.Fatalf("web cross-user err = %v, want ErrNotFound", err)
+	}
+}
+
+func TestAgentTaskOwnership(t *testing.T) {
+	agentSrv := newFakeAgentServer(t, true)
+	env := newTestEnv(t, agentSrv.url)
+	res, err := env.svc.Run(context.Background(), turn.Input{
+		UserID: env.user.ID, AgentID: env.agentID, Text: "task", Source: turn.SourceMCP,
+	}, turn.NoopSink{})
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if res.TaskID == "" {
+		t.Fatal("task id missing")
+	}
+	if err := env.svc.TaskOwnedBy(context.Background(), env.user.ID, env.agentID, res.TaskID); err != nil {
+		t.Fatalf("owner check: %v", err)
+	}
+	if err := env.svc.TaskOwnedBy(context.Background(), env.other.ID, env.agentID, res.TaskID); !errors.Is(err, chat.ErrNotFound) {
+		t.Fatalf("other user check = %v, want ErrNotFound", err)
+	}
+	if _, err := env.svc.GetAgentTaskForUser(context.Background(), env.other.ID, env.agentID, res.TaskID); !errors.Is(err, chat.ErrNotFound) {
+		t.Fatalf("other user get = %v, want ErrNotFound", err)
+	}
+}

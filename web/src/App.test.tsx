@@ -11,6 +11,9 @@ function stubRoutes(handlers: { me: () => Response }) {
     vi.fn(async (input: RequestInfo | URL) => {
       const url = urlOf(input)
       if (url.includes('/api/me')) return handlers.me()
+      if (url.includes('/api/auth/config')) {
+        return jsonResponse({ dev_login: true, oauth_enabled: true, version: 'test' })
+      }
       if (url.includes('/api/agents')) return jsonResponse([])
       if (url.includes('/api/conversations')) return jsonResponse([])
       return jsonResponse(null)
@@ -34,14 +37,14 @@ describe('App shell', () => {
     renderApp()
 
     expect(
-      await screen.findByRole('heading', { name: '登录控制台' }),
+      await screen.findByRole('heading', { name: '登录控制台' }, { timeout: 3000 }),
     ).toBeInTheDocument()
     expect(screen.getByRole('link', { name: /使用飞书登录/ })).toHaveAttribute(
       'href',
       '/api/auth/lark/start?return_to=%2F',
     )
     expect(
-      screen.getByRole('button', { name: /开发登录（本地）/ }),
+      await screen.findByRole('button', { name: /开发登录（本地）/ }),
     ).toBeInTheDocument()
   })
 

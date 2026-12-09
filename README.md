@@ -1,5 +1,7 @@
 # A2A Agent Hub
 
+![A2A Agent Hub login](docs/assets/login.png)
+
 Self-hosted control plane for **A2A (Agent2Agent)** agents. One Go binary serves
 a React console, streaming chat, Lark bot cards, a personal-token MCP gateway,
 and OTLP telemetry keyed by `user_id` / `agent_id` / tool / token usage.
@@ -28,9 +30,9 @@ MCP clients ──┘        │                  └─ upstream MCP tools
   to `/mcp`: core tools (`list_agents`, `get_agent_card`, `send_message`,
   `get_task`, `cancel_task`) plus agent-linked upstream MCP tools.
 - **OTLP observability** — `chat.turn`, `a2a.send_streaming_message`,
-  `agent.tool`, `mcp.tool.call`, and Lark/auth spans with the required
-  `user_id`, `agent_id`, `tool.name` and `gen_ai.usage.*` attributes; metrics
-  for turns, tokens and MCP calls.
+  `agent.tool` and `mcp.tool.call` spans with the required `user_id`,
+  `agent_id`, `tool.name` and `gen_ai.usage.*` attributes; metrics for turns,
+  tokens and MCP calls. Lark/auth events are audited in SQLite.
 
 ## Quick start (local)
 
@@ -137,12 +139,18 @@ hub's MCP gateway. See [docs/otlp-conventions.md](docs/otlp-conventions.md).
 
 ## Security
 
+On a public deployment set `ADMIN_OPEN_IDS` (or `ADMIN_EMAILS`) **before**
+exposing the service: the first OAuth login bootstraps an admin when no admin
+exists. Only users with access to the published Lark app can complete login.
+
 - AES-256-GCM at rest for app secrets, agent auth, and upstream MCP headers.
 - Session cookies are HttpOnly/Secure/SameSite=Lax; unsafe APIs require a
   double-submit CSRF token.
 - PATs are stored as SHA-256 only and are shown once.
-- Agent/MCP URLs are SSRF-checked; private ranges are opt-in and metadata/
-  link-local addresses are always blocked.
+- Agent/MCP URLs are SSRF-checked; private ranges follow
+  `A2A_ALLOW_PRIVATE_HOSTS` / `MCP_ALLOW_PRIVATE_HOSTS` (default true for
+  self-hosted LAN agents), while metadata/link-local addresses are always
+  blocked and redirects are pinned to the original host/scheme.
 - Audit covers login success/failure, token lifecycle, agent/bot changes, MCP
   authentication and tool calls.
 - See [SECURITY.md](SECURITY.md) for reporting.

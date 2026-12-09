@@ -20,7 +20,7 @@ func (b TaskBridge) GetTask(ctx context.Context, userID, agentID, taskID string)
 	if b.Chat == nil {
 		return nil, fmt.Errorf("chat 服务未配置，无法访问 Agent 任务")
 	}
-	return b.Chat.GetAgentTask(ctx, agentID, taskID)
+	return b.Chat.GetAgentTaskForUser(ctx, userID, agentID, taskID)
 }
 
 // CancelTask implements the MCP TaskProvider interface.
@@ -28,5 +28,5 @@ func (b TaskBridge) CancelTask(ctx context.Context, userID, agentID, taskID stri
 	if b.Chat == nil {
 		return nil, fmt.Errorf("chat 服务未配置，无法取消 Agent 任务")
 	}
-	return b.Chat.CancelAgentTask(ctx, agentID, taskID)
+	return b.Chat.CancelAgentTaskForUser(ctx, userID, agentID, taskID)
 }

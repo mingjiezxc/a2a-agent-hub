@@ -109,8 +109,8 @@ func Load() (*Config, error) {
 	}
 	c.EncryptionKey = raw
 
-	if c.Env == "production" && c.DevLogin {
-		return nil, fmt.Errorf("AUTH_DEV_LOGIN must be disabled in production")
+	if c.DevLogin && c.Env != "development" && c.Env != "test" {
+		return nil, fmt.Errorf("AUTH_DEV_LOGIN is only allowed when APP_ENV is development or test")
 	}
 	if c.Addr == "" {
 		return nil, fmt.Errorf("APP_ADDR must not be empty")

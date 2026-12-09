@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/mingjiezxc/a2a-agent-hub/internal/a2a"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/agents"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/apperr"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/audit"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/auth"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/chat"
@@ -55,6 +57,7 @@ func run() error {
 		return err
 	}
 	defer sqlDB.Close()
+	go runMaintenance(rootCtx, sqlDB, log)
 
 	migrateCtx, migrateCancel := context.WithTimeout(rootCtx, 30*time.Second)
 	defer migrateCancel()
@@ -167,7 +170,7 @@ func run() error {
 		pingCtx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 		defer cancel()
 		if err := sqlDB.PingContext(pingCtx); err != nil {
-			httpx.WriteError(w, r, fmt.Errorf("db not ready: %w", err))
+			httpx.WriteError(w, r, apperr.Wrap(apperr.CodeUpstream, http.StatusServiceUnavailable, "数据库未就绪", err))
 			return
 		}
 		httpx.WriteJSON(w, http.StatusOK, map[string]string{"status": "ready"}, "ready", httpx.TraceID(r.Context()))
@@ -182,13 +185,27 @@ func run() error {
 	usageSvc.Register(mux)
 	mcpGateway.Register(mux)
 	mux.Handle("/mcp", mcpGateway.Handler())
+	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
+		httpx.WriteError(w, r, apperr.NotFound("接口不存在"))
+	})
+	mux.HandleFunc("/api", func(w http.ResponseWriter, r *http.Request) {
+		httpx.WriteError(w, r, apperr.NotFound("接口不存在"))
+	})
 	mux.Handle("/", webui.Handler())
+
+	limiter := httpx.NewPathRateLimiter(cfg.TrustProxy,
+		httpx.RateRule{Method: http.MethodPost, Prefix: "/api/auth/dev-login", PerMinute: 10, Burst: 5},
+		httpx.RateRule{Method: http.MethodGet, Prefix: "/api/auth/lark/start", PerMinute: 20, Burst: 10},
+		httpx.RateRule{Method: http.MethodGet, Prefix: "/api/auth/lark/callback", PerMinute: 30, Burst: 10},
+		httpx.RateRule{Method: http.MethodPost, Prefix: "/mcp", PerMinute: 120, Burst: 30},
+	)
 
 	handler := httpx.Chain(mux,
 		httpx.RequestID,
 		httpx.Recover(log),
 		httpx.Logging(log),
 		httpx.SecurityHeaders,
+		limiter.Middleware,
 		authSvc.Middleware,
 		authSvc.CSRFMiddleware,
 	)
@@ -221,6 +238,37 @@ func run() error {
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer shutdownCancel()
 	return srv.Shutdown(shutdownCtx)
+}
+
+// runMaintenance prunes expired OAuth state and revoked/expired sessions once
+// an hour; the rows are otherwise only read on login/cookie validation.
+func runMaintenance(ctx context.Context, sqlDB *sql.DB, log *slog.Logger) {
+	ticker := time.NewTicker(time.Hour)
+	defer ticker.Stop()
+	run := func() {
+		now := time.Now().UTC()
+		pruneCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		if n, err := db.DeleteExpiredOAuthStates(pruneCtx, sqlDB, now.Add(-time.Hour)); err != nil {
+			log.Warn("prune oauth states failed", "err", err)
+		} else if n > 0 {
+			log.Info("pruned expired oauth states", "rows", n)
+		}
+		if n, err := db.DeleteExpiredSessions(pruneCtx, sqlDB, now.Add(-30*24*time.Hour)); err != nil {
+			log.Warn("prune sessions failed", "err", err)
+		} else if n > 0 {
+			log.Info("pruned expired sessions", "rows", n)
+		}
+	}
+	run()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			run()
+		}
+	}
 }
 
 func newLogger(level string) *slog.Logger {

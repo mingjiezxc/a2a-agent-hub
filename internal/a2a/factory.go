@@ -155,6 +155,11 @@ func (f *Factory) build(ctx context.Context, tgt Target) (*Caller, error) {
 	if preferred == nil {
 		return nil, fmt.Errorf("agent card 未声明可用的通信接口")
 	}
+	// The card is remote input: never dial an interface that bypasses the SSRF
+	// policy (for example a metadata address declared by a hostile card).
+	if _, err := f.guard.ValidateURL(ctx, preferred.URL); err != nil {
+		return nil, fmt.Errorf("Agent Card 接口地址不安全: %w", err)
+	}
 	protocol, transport, legacy := describeCard(card)
 
 	httpClient := f.guard.HTTPClient(f.cfg.TurnTimeout)

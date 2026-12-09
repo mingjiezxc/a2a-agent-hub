@@ -1,9 +1,10 @@
 import { useState } from 'react'
 import { Navigate, useNavigate, useSearchParams } from 'react-router-dom'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowRight, Bot, KeyRound, MessagesSquare, ShieldCheck, Sparkles } from 'lucide-react'
 import { apiRequest, describeApiError, toApiError } from '../lib/api'
 import { queryKeys } from '../lib/query-keys'
+import { authConfigSchema } from '../lib/schemas'
 import { useMeQuery } from '../hooks/use-me'
 import { buttonClasses } from '../components/ui/Button'
 import { InlineAlert, Spinner } from '../components/ui/Feedback'
@@ -54,6 +55,17 @@ export default function LoginPage() {
   const { notify } = useToast()
   const [devHidden, setDevHidden] = useState(false)
   const meQuery = useMeQuery()
+  const authConfigQuery = useQuery({
+    queryKey: queryKeys.authConfig,
+    queryFn: ({ signal }) =>
+      apiRequest('/api/auth/config', {
+        schema: authConfigSchema,
+        signal,
+        redirectOn401: false,
+      }),
+    retry: false,
+    staleTime: 300_000,
+  })
 
   const returnTo = safeReturnTo(params.get('return_to'))
   const expired = params.get('expired') === '1'
@@ -88,7 +100,8 @@ export default function LoginPage() {
     return <Navigate to={returnTo} replace />
   }
 
-  const showDevLogin = forceDev || !devHidden
+  const devLoginEnabled = forceDev || authConfigQuery.data?.dev_login === true
+  const showDevLogin = devLoginEnabled && !devHidden
   const larkHref = `/api/auth/lark/start?return_to=${encodeURIComponent(returnTo)}`
 
   return (
@@ -178,16 +191,18 @@ export default function LoginPage() {
                 {devLogin.isPending ? <Spinner label="正在登录" /> : null}
                 开发登录（本地）
               </button>
+            ) : null}
+
+            {devLoginEnabled ? (
+              <p className="mt-4 text-center text-xs leading-5 text-subtle">
+                开发登录仅在服务端设置 <code className="font-mono">AUTH_DEV_LOGIN=1</code>{' '}
+                时可用，生产环境请保持关闭。
+              </p>
             ) : (
-              <p className="text-center text-xs text-subtle">
-                开发登录未启用，请使用飞书账号登录。
+              <p className="mt-4 text-center text-xs leading-5 text-subtle">
+                本部署未启用开发登录，请使用飞书账号登录。
               </p>
             )}
-
-            <p className="mt-4 text-center text-xs leading-5 text-subtle">
-              开发登录仅在服务端设置 <code className="font-mono">AUTH_DEV_LOGIN=1</code>{' '}
-              时可用，生产环境请保持关闭。
-            </p>
           </div>
 
           <p className="mt-6 text-center text-xs leading-5 text-subtle">

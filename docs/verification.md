@@ -72,5 +72,40 @@ disabled (`AUTH_DEV_LOGIN=0`).
 - Docker image context excludes `.deploy`, `.env`, caches, and e2e node_modules.
 - SSRF guard rejects metadata/link-local addresses; private ranges require
   `A2A_ALLOW_PRIVATE_HOSTS`/`MCP_ALLOW_PRIVATE_HOSTS`.
-- CSRF is enforced for browser mutations; the Lark webhook path is exempt and
-  signature-authenticated.
+- CSRF is enforced for browser mutations; the Lark webhook path is exempt.
+  Configure `encrypt_key` for signed/encrypted webhook events; with only a
+  verification token the webhook is plaintext token-authenticated.
+
+## Independent review (2026-12-09)
+
+Verdict: **conditional pass** against commit `473561f`; no auth bypass, secret
+exposure, or XSS/CSRF bypass. Findings fixed before the final commit:
+
+- **High** — Lark group chats rejected the second sender: shared Lark
+  conversations are now authorized by `(app, chat)` for `SourceLark`, with a
+  two-sender regression test.
+- **High** — upstream MCP URLs bypassed SSRF checks: MCP now uses the A2A
+  `Guard` (metadata/link-local always blocked, private hosts per
+  `MCP_ALLOW_PRIVATE_HOSTS`), disables environment proxies, and pins redirects;
+  tests cover metadata and loopback policy.
+- **Medium** — upstream MCP auth headers could follow cross-host redirects:
+  `CheckRedirect` rejects cross-host and scheme downgrade; A2A redirects are
+  pinned the same way and Agent Card interface URLs are validated.
+- **Medium** — MCP `get_task`/`cancel_task` ignored task ownership: the task
+  bridge checks the `turns` table for `(user_id, agent_id, task_id)`.
+- **Medium** — unauthenticated write amplification: auth/MCP paths are
+  rate-limited; a maintenance loop prunes expired OAuth states and sessions.
+- **Medium** — OTLP docs overstated coverage: docs now match the emitted
+  `chat.turn` / `a2a.send_streaming_message` / `agent.tool` / `mcp.tool.call`
+  spans; `agent.tool` carries `user_id`/`agent_id`; Lark/auth remain in the
+  audit log.
+- **Low** — audit CSV formula injection escaped; production dev-login hidden via
+  `GET /api/auth/config`; CSP/HSTS added; unknown `/api/*` returns JSON 404;
+  `/readyz` returns 503; webhook plaintext mode documented.
+- **Pending** — Lark OAuth live login currently returns Lark error `20029`
+  (“重定向 URL 有误”): the exact redirect URL is not yet saved in the app
+  console. Add `https://a2a.majorc.eu.org/api/auth/lark/callback` and republish;
+  the authorize redirect itself is correct.
+- **Pending** — inbound bot DM/group message needs a human sender; the bot's
+  long connection is `active` and an outbound CardKit test card was delivered
+  (`om_x100b7ebd66acd4a8c4c809236441959`).

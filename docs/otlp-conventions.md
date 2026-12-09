@@ -21,8 +21,9 @@ chat/tool span (empty string when unknown):
 |---|---|---|
 | `user_id` | `u_01J...` | hub user id (not Lark open_id) |
 | `agent_id` | `ag_01J...` | hub agent id |
-| `tool.name` | `web_search` | MCP or agent-reported tool |
+| `tool.name` | `web_search` | MCP or agent-reported tool span |
 | `tool.source` | `mcp` / `agent` / `lark` | where the call was observed |
+| `tool.names` | `web_search,http` | aggregate list on `chat.turn` (non-enumerable labels) |
 | `tool.status` | `ok` / `error` | |
 | `gen_ai.usage.input_tokens` | `128` | only when reported |
 | `gen_ai.usage.output_tokens` | `64` | only when reported |
@@ -42,9 +43,11 @@ Additional context: `lark.open_id`, `lark.app_id`, `lark.chat_id`,
 | `a2a.send_streaming_message` | outbound A2A streaming call |
 | `mcp.authenticate` | PAT verification on `/mcp` |
 | `mcp.tool.call` | core or upstream MCP tool invocation |
-| `lark.message.handle` | inbound bot event handling |
-| `lark.card.create` / `lark.card.update` / `lark.card.finalize` | CardKit calls |
-| `auth.lark.login` | OAuth start/callback |
+| `agent.tool` | a tool reported by the agent for one turn (carries user_id/agent_id/tool.*) |
+
+Lark bot handling and OAuth are audited in SQLite (`audit_logs`); dedicated
+Lark/auth spans are not emitted in v0.1. Lark card updates are logged, not
+exported as a metric.
 
 ## Propagation
 
@@ -63,7 +66,6 @@ Additional context: `lark.open_id`, `lark.app_id`, `lark.chat_id`,
 | `chat_turn_duration_seconds` | histogram | `agent_id`, `source` |
 | `gen_ai_tokens_total` | counter | `agent_id`, `type=input\|output\|total`, `user_id` (optional) |
 | `mcp_tool_calls_total` | counter | `agent_id`, `tool`, `status`, `user_id` (optional) |
-| `lark_card_updates_total` | counter | `lark.app_id`, `status` |
 
 `user_id` on metrics is controlled by `OTEL_METRIC_USER_LABELS` (default `true`).
 Disable it if the user count is large and cardinality matters; traces still keep

@@ -17,6 +17,7 @@ import (
 
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/mingjiezxc/a2a-agent-hub/internal/a2a"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/apperr"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/auth"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/config"
@@ -85,6 +86,7 @@ type UpstreamService struct {
 	box     *secrets.Box
 	cfg     *config.Config
 	agents  AgentProvider
+	guard   *a2a.Guard
 	log     *slog.Logger
 	version string
 	now     func() time.Time
@@ -113,6 +115,7 @@ func NewUpstreamService(opts UpstreamOptions) *UpstreamService {
 		box:     opts.Box,
 		cfg:     cfg,
 		agents:  opts.Agents,
+		guard:   a2a.NewGuard(cfg.MCPAllowPrivate),
 		log:     logger,
 		version: version,
 		now:     func() time.Time { return domain.Now() },
@@ -205,6 +208,11 @@ func (s *UpstreamService) Create(ctx context.Context, agentID string, in MCPServ
 	if err := validateMCPServerInput(in, false); err != nil {
 		return MCPServerView{}, apperr.Invalid(err.Error())
 	}
+	if s.guard != nil {
+		if _, err := s.guard.ValidateURL(ctx, in.URL); err != nil {
+			return MCPServerView{}, apperr.Invalid(err.Error())
+		}
+	}
 	headersEnc, err := s.encryptHeaders(in.Headers)
 	if err != nil {
 		return MCPServerView{}, apperr.Internal(err)
@@ -246,6 +254,11 @@ func (s *UpstreamService) Update(ctx context.Context, id string, in MCPServerInp
 	rawURL := strings.TrimSpace(in.URL)
 	if rawURL == "" {
 		rawURL = srv.URL
+	}
+	if s.guard != nil {
+		if _, err := s.guard.ValidateURL(ctx, rawURL); err != nil {
+			return MCPServerView{}, apperr.Invalid(err.Error())
+		}
 	}
 	merged := MCPServerInput{Name: name, URL: rawURL, Headers: in.Headers, Enabled: in.Enabled}
 	if err := validateMCPServerInput(merged, true); err != nil {
@@ -504,9 +517,18 @@ func (h *headerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error
 }
 
 func (s *UpstreamService) httpClient(headers map[string]string) *http.Client {
+	var dial func(context.Context, string, string) (net.Conn, error)
+	if s.guard != nil {
+		dial = s.guard.DialContext
+	} else {
+		dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
+		dial = dialer.DialContext
+	}
 	base := &http.Transport{
-		Proxy:                 http.ProxyFromEnvironment,
-		DialContext:           s.dialContext(),
+		// Do not use an environment proxy: it would resolve the host itself and
+		// bypass the guard's address checks.
+		Proxy:                 nil,
+		DialContext:           dial,
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          20,
 		IdleConnTimeout:       60 * time.Second,
@@ -516,47 +538,16 @@ func (s *UpstreamService) httpClient(headers map[string]string) *http.Client {
 	return &http.Client{
 		Transport: &headerRoundTripper{base: base, headers: headers},
 		Timeout:   s.cfg.MCPToolTimeout,
-	}
-}
-
-// dialContext refuses private destinations unless MCP_ALLOW_PRIVATE_HOSTS is
-// enabled, and pins the resolved IP to avoid DNS-rebinding races.
-func (s *UpstreamService) dialContext() func(context.Context, string, string) (net.Conn, error) {
-	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
-	allowPrivate := s.cfg.MCPAllowPrivate
-	return func(ctx context.Context, network, addr string) (net.Conn, error) {
-		host, port, err := net.SplitHostPort(addr)
-		if err != nil {
-			return nil, err
-		}
-		if allowPrivate {
-			return dialer.DialContext(ctx, network, addr)
-		}
-		ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
-		if err != nil {
-			return nil, err
-		}
-		for _, ip := range ips {
-			if !isPublicMCPIP(ip.IP) {
-				return nil, fmt.Errorf("MCP 目标地址不允许访问内网: %s", host)
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return errors.New("MCP 上游重定向次数过多")
 			}
-		}
-		if len(ips) == 0 {
-			return nil, fmt.Errorf("MCP 目标地址无法解析: %s", host)
-		}
-		return dialer.DialContext(ctx, network, net.JoinHostPort(ips[0].IP.String(), port))
+			if len(via) > 0 && (req.URL.Host != via[0].URL.Host || req.URL.Scheme != via[0].URL.Scheme) {
+				return errors.New("MCP 上游不允许跨域或降级重定向")
+			}
+			return nil
+		},
 	}
-}
-
-func isPublicMCPIP(ip net.IP) bool {
-	if ip == nil {
-		return false
-	}
-	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
-		ip.IsUnspecified() || ip.IsMulticast() {
-		return false
-	}
-	return true
 }
 
 // ── Validation ──────────────────────────────────────────────────────────────

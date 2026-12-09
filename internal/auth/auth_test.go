@@ -2,6 +2,7 @@ package auth_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"testing"
 
@@ -300,5 +301,26 @@ func TestBotUserNeverAutoAdmin(t *testing.T) {
 	}
 	if refreshed.ID != user.ID {
 		t.Errorf("user id changed on OAuth login: %q -> %q", user.ID, refreshed.ID)
+	}
+}
+
+func TestAuthConfigIsPublic(t *testing.T) {
+	env := newTestEnv(t, envOptions{mutate: func(cfg *config.Config) { cfg.DevLogin = true }})
+	rec := env.get(t, "/api/auth/config")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		Data struct {
+			DevLogin     bool   `json:"dev_login"`
+			OAuthEnabled bool   `json:"oauth_enabled"`
+			Version      string `json:"version"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if !body.Data.DevLogin || body.Data.OAuthEnabled || body.Data.Version != "test" {
+		t.Fatalf("config = %+v", body.Data)
 	}
 }

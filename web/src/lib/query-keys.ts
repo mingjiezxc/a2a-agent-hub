@@ -1,6 +1,7 @@
 /** Central query keys so invalidations never drift. */
 export const queryKeys = {
   me: ['me'] as const,
+  authConfig: ['auth-config'] as const,
   agents: ['agents'] as const,
   agent: (id: string) => ['agents', id] as const,
   mcpServers: (agentId: string) => ['agents', agentId, 'mcp-servers'] as const,

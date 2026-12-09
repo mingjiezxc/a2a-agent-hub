@@ -45,12 +45,12 @@ All browser endpoints are same-origin. JSON responses use this envelope:
 
 - `GET /healthz` → `{ "code": 0, "data": { "status": "ok" } }`
 - `GET /readyz` → DB ping; 503 when not ready.
-- `GET /metrics` → OTLP/Prometheus metrics if enabled (may require bearer).
 
 ## Auth endpoints
 
 | Method | Path | Body / query | Notes |
 |---|---|---|---|
+| GET | `/api/auth/config` | — | public login config `{dev_login, oauth_enabled, version}` |
 | GET | `/api/auth/lark/start` | `?return_to=/agents` | 302 to Lark authorize; sets OAuth state cookie |
 | GET | `/api/auth/lark/callback` | `?code=&state=` | 302 to `/`; creates session + audit |
 | POST | `/api/auth/dev-login` | optional `{ "name": "dev" }` | only when `AUTH_DEV_LOGIN=1`; creates dev admin |

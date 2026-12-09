@@ -28,6 +28,7 @@ func (s *Service) Register(mux *http.ServeMux) {
 	if mux == nil {
 		return
 	}
+	mux.HandleFunc("GET /api/auth/config", s.handleAuthConfig)
 	mux.HandleFunc("GET /api/auth/lark/start", s.handleLarkStart)
 	mux.HandleFunc("GET /api/auth/lark/callback", s.handleLarkCallback)
 	mux.HandleFunc("POST /api/auth/dev-login", s.handleDevLogin)
@@ -47,6 +48,22 @@ type userView struct {
 type featuresView struct {
 	DevLogin     bool `json:"dev_login"`
 	OAuthEnabled bool `json:"oauth_enabled"`
+}
+
+// authConfigResponse is the public (unauthenticated) login configuration.
+type authConfigResponse struct {
+	DevLogin     bool   `json:"dev_login"`
+	OAuthEnabled bool   `json:"oauth_enabled"`
+	Version      string `json:"version"`
+}
+
+func (s *Service) handleAuthConfig(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	httpx.WriteJSON(w, http.StatusOK, authConfigResponse{
+		DevLogin:     s.cfg.DevLogin,
+		OAuthEnabled: s.LoginAvailable(r.Context()),
+		Version:      s.cfg.Version,
+	}, "ok", httpx.TraceID(r.Context()))
 }
 
 type meResponse struct {

@@ -326,6 +326,12 @@ export const usageEventSchema = z.object({
 
 export type UsageEvent = z.infer<typeof usageEventSchema>
 
+export const authConfigSchema = z.object({
+  dev_login: boolField,
+  oauth_enabled: boolField,
+  version: z.string().default(''),
+})
+
 export const meSchema = z.object({
   user: z.object({
     id: z.string().default(''),

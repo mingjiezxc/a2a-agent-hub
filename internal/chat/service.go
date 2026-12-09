@@ -392,7 +392,17 @@ func (s *Service) resolveConversation(ctx context.Context, in *turn.Input) (*con
 			return nil, err
 		}
 		if row.UserID != in.UserID {
-			return nil, ErrNotFound
+			// Lark group chats are shared by every member of the chat: the
+			// conversation is owned by the first sender, but any member of the
+			// same (app, chat) may continue it. The bot handler already
+			// authorized membership through the event.
+			sharedLark := in.Source == turn.SourceLark &&
+				strings.TrimSpace(in.LarkAppID) != "" &&
+				row.LarkAppID == in.LarkAppID &&
+				row.LarkChatID == in.LarkChatID
+			if !sharedLark {
+				return nil, ErrNotFound
+			}
 		}
 		if in.AgentID != "" && in.AgentID != row.AgentID {
 			return nil, apperr.Invalid("Agent 与会话不匹配")
@@ -542,7 +552,7 @@ func (s *Service) execute(st *turnState, sink turn.Sink) (res turn.Result, err e
 		Auth:        st.auth,
 	}
 	msg := a2a.NewUserMessage(st.input.Text, st.running.contextID, st.running.taskID, meta)
-	instrumented := &instrumentedSink{Sink: sink, tracer: s.tracer}
+	instrumented := &instrumentedSink{Sink: sink, tracer: s.tracer, userID: st.input.UserID, agentID: st.agent.ID}
 	tracked := &trackingSink{Sink: instrumented, onTask: st.running.setTask}
 
 	sendCtx, sendSpan := s.tracer.Start(execCtx, SpanA2ASend, trace.WithSpanKind(trace.SpanKindClient))
@@ -801,6 +811,39 @@ func (s *Service) CancelTurn(ctx context.Context, userID, turnID string) (bool, 
 	return false, apperr.Conflict("该回合不在当前实例运行，无法取消")
 }
 
+// TaskOwnedBy verifies that a task belongs to the user before an MCP caller
+// can read or cancel it. Task ids are agent-scoped, but a leaked id must not
+// let another token act on it.
+func (s *Service) TaskOwnedBy(ctx context.Context, userID, agentID, taskID string) error {
+	if strings.TrimSpace(userID) == "" || strings.TrimSpace(agentID) == "" || strings.TrimSpace(taskID) == "" {
+		return ErrNotFound
+	}
+	var one int
+	err := s.db.QueryRowContext(ctx, `SELECT 1 FROM turns
+		WHERE user_id = ? AND agent_id = ? AND task_id = ? AND task_id <> '' LIMIT 1`,
+		userID, agentID, taskID).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	return err
+}
+
+// GetAgentTaskForUser is the MCP-facing task read with an ownership check.
+func (s *Service) GetAgentTaskForUser(ctx context.Context, userID, agentID, taskID string) (*sdka2a.Task, error) {
+	if err := s.TaskOwnedBy(ctx, userID, agentID, taskID); err != nil {
+		return nil, err
+	}
+	return s.GetAgentTask(ctx, agentID, taskID)
+}
+
+// CancelAgentTaskForUser is the MCP-facing task cancel with an ownership check.
+func (s *Service) CancelAgentTaskForUser(ctx context.Context, userID, agentID, taskID string) (*sdka2a.Task, error) {
+	if err := s.TaskOwnedBy(ctx, userID, agentID, taskID); err != nil {
+		return nil, err
+	}
+	return s.CancelAgentTask(ctx, agentID, taskID)
+}
+
 // GetAgentTask fetches an upstream A2A task (used by the MCP gateway).
 func (s *Service) GetAgentTask(ctx context.Context, agentID, taskID string) (*sdka2a.Task, error) {
 	agent, auth, err := s.agentForCall(ctx, agentID)
@@ -985,7 +1028,9 @@ func toolNames(tools []turn.ToolCall) string {
 // "which tools were used" is visible per turn in Tempo.
 type instrumentedSink struct {
 	turn.Sink
-	tracer trace.Tracer
+	tracer  trace.Tracer
+	userID  string
+	agentID string
 }
 
 func (s *instrumentedSink) Tool(ctx context.Context, tool turn.ToolCall) error {
@@ -1000,7 +1045,11 @@ func (s *instrumentedSink) Tool(ctx context.Context, tool turn.ToolCall) error {
 			status = "ok"
 		}
 		span.SetAttributes(telemetry.ToolAttrs(tool.Name, source, status)...)
-		span.SetAttributes(attribute.Int("tool.duration_ms", tool.DurationMS))
+		span.SetAttributes(
+			telemetry.AttrUser(s.userID),
+			telemetry.AttrAgent(s.agentID),
+			attribute.Int("tool.duration_ms", tool.DurationMS),
+		)
 		if status == "error" {
 			span.SetStatus(codes.Error, "工具调用失败")
 		} else {

@@ -52,3 +52,6 @@ e2e/.tmp/
 
 # playwright-cli artifacts
 web/.playwright-cli/
+
+# stray go build output
+/server

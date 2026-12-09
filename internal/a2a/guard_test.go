@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/http"
 	"strings"
 	"testing"
 )
@@ -110,5 +111,25 @@ func TestGuardCheckIP(t *testing.T) {
 		if got := guard.CheckIP(ip) == nil; got != want {
 			t.Fatalf("CheckIP(%s) allowed=%v want %v", raw, got, want)
 		}
+	}
+}
+
+func TestGuardRejectsCrossHostAndDowngradeRedirects(t *testing.T) {
+	g := NewGuard(true)
+	first, _ := http.NewRequest(http.MethodGet, "https://agent.example.com/.well-known/agent-card.json", nil)
+
+	cross, _ := http.NewRequest(http.MethodGet, "https://evil.example.com/steal", nil)
+	if err := g.checkRedirect(cross, []*http.Request{first}); err == nil {
+		t.Fatal("cross-host redirect was accepted")
+	}
+
+	downgrade, _ := http.NewRequest(http.MethodGet, "http://agent.example.com/steal", nil)
+	if err := g.checkRedirect(downgrade, []*http.Request{first}); err == nil {
+		t.Fatal("https -> http redirect was accepted")
+	}
+
+	same, _ := http.NewRequest(http.MethodGet, "https://agent.example.com/next", nil)
+	if err := g.checkRedirect(same, []*http.Request{first}); err != nil {
+		t.Fatalf("same-origin redirect rejected: %v", err)
 	}
 }
