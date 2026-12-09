@@ -27,6 +27,8 @@ const (
 	SenderTypeUser = "user"
 	// SenderTypeBot is a bot sender and must be ignored to avoid loops.
 	SenderTypeBot = "bot"
+	// SenderTypeApp is the other value Feishu uses for application senders.
+	SenderTypeApp = "app"
 
 	// MessageTypeText is the only supported content type in v0.1.
 	MessageTypeText = "text"
@@ -109,7 +111,7 @@ func IsBotSender(msg InboundMessage) bool {
 	// Feishu uses both "bot" and "app" for application senders; either must be
 	// ignored to avoid two bots replying to each other forever.
 	switch strings.ToLower(strings.TrimSpace(msg.SenderType)) {
-	case SenderTypeBot, "app":
+	case SenderTypeBot, SenderTypeApp:
 		return true
 	default:
 		return false

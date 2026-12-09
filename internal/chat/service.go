@@ -692,8 +692,12 @@ func (s *Service) persist(st *turnState, res *turn.Result, runErr error) {
 	if strings.TrimSpace(res.ContextID) != "" {
 		conv.ContextID = res.ContextID
 	}
-	if strings.TrimSpace(res.TaskID) != "" {
+	// Only an interrupted task is resumable. Persisting a completed task id
+	// would make the next turn send it as a continuation.
+	if res.State == turn.StateInputRequired && strings.TrimSpace(res.TaskID) != "" {
 		conv.TaskID = res.TaskID
+	} else {
+		conv.TaskID = ""
 	}
 	if conv.Title == "" || conv.Title == DefaultTitle {
 		if title := titleFromText(st.input.Text); title != "" {

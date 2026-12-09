@@ -185,10 +185,10 @@ func (r *LarkBindingRepo) UpdateA2AState(ctx context.Context, conversationID, co
 	}
 	if _, err := r.db.ExecContext(ctx, `UPDATE conversations SET
 			context_id = CASE WHEN ? <> '' THEN ? ELSE context_id END,
-			task_id = CASE WHEN ? <> '' THEN ? ELSE task_id END,
+			task_id = ?,
 			updated_at = ?
 		WHERE id = ?`,
-		contextID, contextID, taskID, taskID, domain.MS(domain.Now()), conversationID); err != nil {
+		contextID, contextID, taskID, domain.MS(domain.Now()), conversationID); err != nil {
 		return fmt.Errorf("update lark conversation state: %w", err)
 	}
 	return nil

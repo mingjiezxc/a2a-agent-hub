@@ -162,12 +162,10 @@ export function McpServersPanel({ agentId }: { agentId: string }) {
         description="关联到该 Agent 的上游 MCP Server。工具会以 mcp__<agent>__<server>__<tool> 暴露给 MCP 客户端。"
         icon={Server}
         actions={
-          isAdmin ? (
-            <Button variant="secondary" size="sm" onClick={openCreateDialog}>
-              <Plus aria-hidden className="h-3.5 w-3.5" />
-              添加 MCP Server
-            </Button>
-          ) : undefined
+          <Button variant="secondary" size="sm" onClick={openCreateDialog}>
+            <Plus aria-hidden className="h-3.5 w-3.5" />
+            添加 MCP Server
+          </Button>
         }
       />
 
@@ -195,12 +193,10 @@ export function McpServersPanel({ agentId }: { agentId: string }) {
             title="没有关联的 MCP Server"
             description="添加一个 Streamable HTTP MCP Server，并刷新工具缓存后即可通过 Hub 代理调用。"
             action={
-              isAdmin ? (
-                <Button variant="secondary" size="sm" onClick={openCreateDialog}>
-                  <Plus aria-hidden className="h-3.5 w-3.5" />
-                  添加 MCP Server
-                </Button>
-              ) : undefined
+              <Button variant="secondary" size="sm" onClick={openCreateDialog}>
+                <Plus aria-hidden className="h-3.5 w-3.5" />
+                添加 MCP Server
+              </Button>
             }
           />
         </div>
@@ -221,8 +217,7 @@ export function McpServersPanel({ agentId }: { agentId: string }) {
                     {formatRelativeTime(server.tools_refreshed_at)}
                   </p>
                 </div>
-                {isAdmin ? (
-                  <div className="flex shrink-0 items-center gap-0.5">
+                <div className="flex shrink-0 items-center gap-0.5">
                     <Tooltip label="刷新工具缓存">
                       <Button
                         variant="ghost"
@@ -255,8 +250,7 @@ export function McpServersPanel({ agentId }: { agentId: string }) {
                         <Trash2 aria-hidden className="h-3.5 w-3.5" />
                       </Button>
                     </Tooltip>
-                  </div>
-                ) : null}
+                </div>
               </div>
 
               <div className="mt-2">

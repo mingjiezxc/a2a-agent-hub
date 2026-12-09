@@ -545,3 +545,37 @@ func TestAgentTaskOwnership(t *testing.T) {
 		t.Fatalf("other user get = %v, want ErrNotFound", err)
 	}
 }
+
+func TestCompletedTurnClearsConversationTaskID(t *testing.T) {
+	agentSrv := newFakeAgentServer(t, true)
+	env := newTestEnv(t, agentSrv.url)
+	conv := env.createConversation()
+
+	if _, err := env.svc.Run(context.Background(), turn.Input{
+		UserID: env.user.ID, AgentID: env.agentID, ConversationID: conv.ID,
+		Text: "hello", Source: turn.SourceWeb,
+	}, turn.NoopSink{}); err != nil {
+		t.Fatal(err)
+	}
+	got, _, err := env.svc.GetConversation(context.Background(), env.user.ID, conv.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.TaskID != nil && *got.TaskID != "" {
+		t.Fatalf("completed turn persisted task_id %q", *got.TaskID)
+	}
+
+	if _, err := env.svc.Run(context.Background(), turn.Input{
+		UserID: env.user.ID, AgentID: env.agentID, ConversationID: conv.ID,
+		Text: "input_required", Source: turn.SourceWeb,
+	}, turn.NoopSink{}); err != nil {
+		t.Fatal(err)
+	}
+	got, _, err = env.svc.GetConversation(context.Background(), env.user.ID, conv.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.TaskID == nil || *got.TaskID == "" {
+		t.Fatal("input_required turn did not persist its resumable task id")
+	}
+}
