@@ -2,8 +2,11 @@ package a2a
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
 )
@@ -152,5 +155,34 @@ func TestFactoryValidateURLBlocksMetadata(t *testing.T) {
 	}
 	if err := factory.ValidateURL(context.Background(), "http://127.0.0.1:9999/a2a"); err != nil {
 		t.Fatalf("expected loopback to be allowed with A2A_ALLOW_PRIVATE_HOSTS: %v", err)
+	}
+}
+
+func TestResolveCardFallsBackToWellKnownForPathBase(t *testing.T) {
+	const basePath = "/agents/kagent/sre-signoz"
+	card := `{"name":"sre_signoz","supportedInterfaces":[{"url":"http://` + "127.0.0.1:9" + basePath + `","protocolBinding":"JSONRPC","protocolVersion":"1.0"}],"capabilities":{"streaming":true},"defaultInputModes":["text"],"defaultOutputModes":["text"],"skills":[]}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case basePath:
+			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+		case basePath + WellKnownCardPath:
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(card))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	resolver := NewCardResolver(NewGuard(true), 5*time.Second)
+	resolved, err := resolver.Resolve(context.Background(), server.URL+basePath, nil)
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	if resolved.CardURL != server.URL+basePath+WellKnownCardPath {
+		t.Fatalf("card url = %q", resolved.CardURL)
+	}
+	if resolved.Card.Name != "sre_signoz" {
+		t.Fatalf("card name = %q", resolved.Card.Name)
 	}
 }

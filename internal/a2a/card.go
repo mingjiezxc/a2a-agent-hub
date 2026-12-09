@@ -70,9 +70,10 @@ func NewCardResolver(guard *Guard, timeout time.Duration) *CardResolver {
 // headers are attached to the request, which lets callers pass agent auth and
 // W3C trace headers.
 func (r *CardResolver) Resolve(ctx context.Context, baseURL string, headers map[string]string) (*CardResult, error) {
-	var raw []byte
+	baseURL = strings.TrimSpace(baseURL)
+	var lastCard []byte
 	parser := func(body []byte) (*a2a.AgentCard, error) {
-		raw = append(raw[:0], body...)
+		lastCard = append(lastCard[:0], body...)
 		return ParseCard(body)
 	}
 	resolver := &agentcard.Resolver{Client: r.client, CardParser: parser}
@@ -83,13 +84,49 @@ func (r *CardResolver) Resolve(ctx context.Context, baseURL string, headers map[
 		}
 		opts = append(opts, agentcard.WithRequestHeader(k, v))
 	}
-	card, err := resolver.Resolve(ctx, strings.TrimSpace(baseURL), opts...)
-	if err != nil {
-		return nil, err
+
+	var lastErr error
+	for _, candidate := range cardCandidates(baseURL) {
+		card, err := resolver.Resolve(ctx, candidate, opts...)
+		if err == nil {
+			out := &CardResult{Card: card, JSON: lastCard, CardURL: candidate}
+			out.ProtocolVersion, out.Transport, out.Legacy = describeCard(card)
+			return out, nil
+		}
+		lastErr = err
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 	}
-	out := &CardResult{Card: card, JSON: raw, CardURL: CardURLFor(baseURL)}
-	out.ProtocolVersion, out.Transport, out.Legacy = describeCard(card)
-	return out, nil
+	if lastErr == nil {
+		lastErr = fmt.Errorf("agent card URL is empty")
+	}
+	return nil, lastErr
+}
+
+// cardCandidates lists the URLs worth trying for a path-based agent endpoint.
+// The A2A SDK treats a non-root path as a complete card URL; kagent-style
+// deployments expose the JSON-RPC endpoint at /agents/<ns>/<name> and the card
+// at /agents/<ns>/<name>/.well-known/agent-card.json, so a bare GET on the
+// former answers 405. Trying the well-known sibling makes pasting the base URL
+// work, while a full card URL is still fetched directly.
+func cardCandidates(baseURL string) []string {
+	baseURL = strings.TrimSpace(baseURL)
+	if baseURL == "" {
+		return nil
+	}
+	first := CardURLFor(baseURL)
+	out := []string{first}
+	u, err := url.Parse(baseURL)
+	if err != nil || u.Path == "" || u.Path == "/" {
+		return out
+	}
+	trimmed := strings.TrimRight(baseURL, "/")
+	if strings.HasSuffix(trimmed, WellKnownCardPath) || strings.HasSuffix(trimmed, "/.well-known/agent.json") {
+		return out
+	}
+	out = append(out, trimmed+WellKnownCardPath, trimmed+"/.well-known/agent.json")
+	return out
 }
 
 // ParseCard parses a card document, preferring the v1.0 shape and falling back
