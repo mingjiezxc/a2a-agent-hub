@@ -55,11 +55,7 @@ export function McpServersPanel({ agentId }: { agentId: string }) {
   })
 
   const createMutation = useMutation({
-    mutationFn: (body: {
-      name: string
-      url: string
-      headers: Record<string, string>
-    }) =>
+    mutationFn: (body: { name: string; url: string; headers: Record<string, string> }) =>
       apiRequest(`/api/agents/${encodeURIComponent(agentId)}/mcp-servers`, {
         method: 'POST',
         body,
@@ -218,38 +214,37 @@ export function McpServersPanel({ agentId }: { agentId: string }) {
                   </p>
                 </div>
                 <div className="flex shrink-0 items-center gap-0.5">
-                    <Tooltip label="刷新工具缓存">
-                      <Button
-                        variant="ghost"
-                        size="icon-sm"
-                        aria-label={`刷新 ${server.name} 的工具缓存`}
-                        onClick={() => refreshMutation.mutate(server)}
-                        disabled={
+                  <Tooltip label="刷新工具缓存">
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label={`刷新 ${server.name} 的工具缓存`}
+                      onClick={() => refreshMutation.mutate(server)}
+                      disabled={
+                        refreshMutation.isPending && refreshMutation.variables?.id === server.id
+                      }
+                    >
+                      <RefreshCw
+                        aria-hidden
+                        className={`h-3.5 w-3.5 ${
                           refreshMutation.isPending && refreshMutation.variables?.id === server.id
-                        }
-                      >
-                        <RefreshCw
-                          aria-hidden
-                          className={`h-3.5 w-3.5 ${
-                            refreshMutation.isPending &&
-                            refreshMutation.variables?.id === server.id
-                              ? 'animate-spin'
-                              : ''
-                          }`}
-                        />
-                      </Button>
-                    </Tooltip>
-                    <Tooltip label="删除">
-                      <Button
-                        variant="ghost"
-                        size="icon-sm"
-                        aria-label={`删除 ${server.name}`}
-                        className="hover:bg-danger-soft hover:text-danger"
-                        onClick={() => setDeleteTarget(server)}
-                      >
-                        <Trash2 aria-hidden className="h-3.5 w-3.5" />
-                      </Button>
-                    </Tooltip>
+                            ? 'animate-spin'
+                            : ''
+                        }`}
+                      />
+                    </Button>
+                  </Tooltip>
+                  <Tooltip label="删除">
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label={`删除 ${server.name}`}
+                      className="hover:bg-danger-soft hover:text-danger"
+                      onClick={() => setDeleteTarget(server)}
+                    >
+                      <Trash2 aria-hidden className="h-3.5 w-3.5" />
+                    </Button>
+                  </Tooltip>
                 </div>
               </div>
 
@@ -283,7 +278,11 @@ export function McpServersPanel({ agentId }: { agentId: string }) {
         description="填写 Streamable HTTP MCP Server 地址。认证 Header 会加密保存，不会回显。"
         footer={
           <>
-            <Button variant="ghost" onClick={() => setDialogOpen(false)} disabled={createMutation.isPending}>
+            <Button
+              variant="ghost"
+              onClick={() => setDialogOpen(false)}
+              disabled={createMutation.isPending}
+            >
               取消
             </Button>
             <Button variant="primary" onClick={handleSubmit} loading={createMutation.isPending}>
