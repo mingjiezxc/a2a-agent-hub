@@ -18,6 +18,9 @@ MCP clients ──┘        │                  └─ upstream MCP tools
 
 - **Agent directory** — add an A2A agent by URL, resolve its Agent Card (v1.0,
   best-effort v0.3), inspect skills/interfaces, and keep card/status fresh.
+  Path-based endpoints (for example kagent `/agents/<ns>/<name>`) are
+  auto-completed with `/.well-known/agent-card.json`; supply the agent's
+  Bearer key when the gateway requires one.
 - **Streaming chat** — web SSE chat with status, deltas, artifacts, tool calls,
   token usage, cancellation, history, and `INPUT_REQUIRED` continuation.
 - **Lark OAuth** — sign in with a Lark/Feishu app; server-side sessions, CSRF,
