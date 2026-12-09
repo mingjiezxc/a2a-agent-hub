@@ -6,7 +6,7 @@ read from a 0600 environment file and is never committed or printed.
 
 ## App console checklist
 
-App ID used in this deployment: `cli_a9afd4da65395bd7`.
+App ID used in this deployment: `cli_a8d2473d27b0d00c`.
 
 1. **Redirect URL** — `https://a2a.majorc.eu.org/api/auth/lark/callback`
    (开放平台 → 开发配置 → 安全设置 → 重定向 URL).
@@ -17,7 +17,7 @@ App ID used in this deployment: `cli_a9afd4da65395bd7`.
      `cardkit:card:write` (optional `im:chat:readonly`)
 4. **Events** — 事件与回调 → subscription mode **长连接**; subscribe to
    `im.message.receive_v1`. For webhook mode instead set the request URL to
-   `https://a2a.majorc.eu.org/api/lark/events/cli_a9afd4da65395bd7` and configure
+   `https://a2a.majorc.eu.org/api/lark/events/cli_a8d2473d27b0d00c` and configure
    Verification Token / Encrypt Key in the hub UI.
 5. **Publish** — create a version and have an admin approve it.
 6. **Bot availability** — DM the bot, or add it to a test group. Group replies
