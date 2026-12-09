@@ -131,3 +131,10 @@ exposure, or XSS/CSRF bypass. Findings fixed before the final commit:
 - Private repo: <https://github.com/mingjiezxc/a2a-agent-hub>
 - Branch `main`; CI workflow runs Go race tests, web lint/typecheck/tests/build,
   and a Docker build.
+
+## CI
+
+Run `48195263150` on commit `567e8ee`: **success** — Go (gofmt, vet,
+`go test -race`, build), web (install, lint, typecheck, 30 tests, build), and
+Docker image build all green.
+<https://github.com/mingjiezxc/a2a-agent-hub/actions/runs/48195263150>
