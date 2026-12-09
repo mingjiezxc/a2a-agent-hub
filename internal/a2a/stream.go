@@ -140,7 +140,7 @@ type accumulator struct {
 	lastNote  string
 
 	seenMessages map[string]struct{}
-	artifacts    map[string]struct{}
+	artifactText map[string]string
 	reported     bool
 	tools        []turn.ToolCall
 	seenTools    map[string]struct{}
@@ -151,7 +151,7 @@ func newAccumulator(sink turn.Sink) *accumulator {
 	return &accumulator{
 		sink:         sink,
 		seenMessages: make(map[string]struct{}),
-		artifacts:    make(map[string]struct{}),
+		artifactText: make(map[string]string),
 		seenTools:    make(map[string]struct{}),
 	}
 }
@@ -191,9 +191,6 @@ func (a *accumulator) consume(ctx context.Context, event a2a.Event) error {
 			if artifact == nil || artifact.ID == "" {
 				continue
 			}
-			if _, ok := a.artifacts[string(artifact.ID)]; ok {
-				continue
-			}
 			if err := a.artifact(ctx, artifact); err != nil {
 				return err
 			}
@@ -226,10 +223,7 @@ func (a *accumulator) consume(ctx context.Context, event a2a.Event) error {
 			return err
 		}
 		if e.Artifact != nil {
-			if e.Artifact.ID != "" {
-				a.artifacts[string(e.Artifact.ID)] = struct{}{}
-			}
-			if err := a.artifact(ctx, e.Artifact); err != nil {
+			if err := a.artifactUpdate(ctx, e.Artifact, e.Append); err != nil {
 				return err
 			}
 		}
@@ -307,19 +301,72 @@ func (a *accumulator) message(ctx context.Context, msg *a2a.Message, emit bool) 
 }
 
 func (a *accumulator) artifact(ctx context.Context, artifact *a2a.Artifact) error {
+	return a.artifactUpdate(ctx, artifact, false)
+}
+
+// artifactUpdate handles both incremental chunks (append=true) and full
+// snapshots (append=false). Some agents, including kagent, send the same full
+// text twice: a non-final snapshot and a final one with lastChunk=true. The
+// second must not be appended again, so for a snapshot we emit only the suffix
+// beyond what was already shown. Non-prefix replacements cannot be retracted
+// through the append-only turn sink; they are ignored rather than duplicated.
+func (a *accumulator) artifactUpdate(ctx context.Context, artifact *a2a.Artifact, appendMode bool) error {
 	if artifact == nil {
 		return nil
 	}
+	key := string(artifact.ID)
+	if key == "" {
+		key = artifact.Name
+	}
+	var full strings.Builder
+	parts := make([]*a2a.Part, 0, len(artifact.Parts))
 	for _, part := range artifact.Parts {
 		if part == nil {
 			continue
 		}
 		if text := part.Text(); text != "" {
-			if err := a.delta(ctx, text); err != nil {
-				return err
-			}
+			full.WriteString(text)
 			continue
 		}
+		parts = append(parts, part)
+	}
+
+	text := full.String()
+	if key != "" {
+		old := a.artifactText[key]
+		var emit string
+		switch {
+		case appendMode:
+			emit = text
+		case strings.HasPrefix(text, old):
+			emit = text[len(old):]
+		case old == "":
+			emit = text
+		default:
+			// The agent replaced the artifact with unrelated content. There is
+			// no retraction primitive in turn.Sink; keep the old text instead
+			// of duplicating both versions.
+			emit = ""
+		}
+		if appendMode {
+			a.artifactText[key] = old + text
+		} else {
+			a.artifactText[key] = text
+		}
+		if emit != "" {
+			if err := a.delta(ctx, emit); err != nil {
+				return err
+			}
+		}
+	} else if text != "" {
+		// No artifact id: cannot distinguish a snapshot from a chunk, so keep
+		// the historical append behavior.
+		if err := a.delta(ctx, text); err != nil {
+			return err
+		}
+	}
+
+	for _, part := range parts {
 		if surfaced, ok := partArtifact(part, artifact.Name); ok {
 			if err := a.sink.Artifact(ctx, surfaced); err != nil {
 				return err

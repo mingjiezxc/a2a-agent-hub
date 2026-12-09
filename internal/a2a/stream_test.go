@@ -365,3 +365,49 @@ func TestAccumulatorReadsStatusMessageMetadata(t *testing.T) {
 		t.Fatalf("text = %q", res.Text)
 	}
 }
+
+func TestAccumulatorDeduplicatesReplacementArtifactSnapshot(t *testing.T) {
+	sink := &recordingSink{}
+	acc := newAccumulator(sink)
+	ctx := context.Background()
+	artifact := &a2a.Artifact{ID: "art-1", Parts: []*a2a.Part{a2a.NewTextPart("OK")}}
+	if err := acc.consume(ctx, &a2a.TaskArtifactUpdateEvent{TaskID: "t", ContextID: "c", Artifact: artifact}); err != nil {
+		t.Fatal(err)
+	}
+	// kagent sends the same snapshot again with lastChunk=true and append=false.
+	if err := acc.consume(ctx, &a2a.TaskArtifactUpdateEvent{TaskID: "t", ContextID: "c", Artifact: artifact, LastChunk: true}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := acc.finish(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Text != "OK" {
+		t.Fatalf("text = %q, want OK", res.Text)
+	}
+	if got := sink.text(); got != "OK" {
+		t.Fatalf("deltas = %q, want OK", got)
+	}
+}
+
+func TestAccumulatorAppendsIncrementalArtifactChunks(t *testing.T) {
+	sink := &recordingSink{}
+	acc := newAccumulator(sink)
+	ctx := context.Background()
+	for _, chunk := range []string{"A", "B", "C"} {
+		if err := acc.consume(ctx, &a2a.TaskArtifactUpdateEvent{
+			TaskID: "t", ContextID: "c",
+			Artifact: &a2a.Artifact{ID: "art-2", Parts: []*a2a.Part{a2a.NewTextPart(chunk)}},
+			Append:   true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, err := acc.finish(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Text != "ABC" {
+		t.Fatalf("text = %q, want ABC", res.Text)
+	}
+}
