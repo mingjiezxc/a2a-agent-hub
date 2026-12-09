@@ -109,3 +109,25 @@ exposure, or XSS/CSRF bypass. Findings fixed before the final commit:
 - **Pending** — inbound bot DM/group message needs a human sender; the bot's
   long connection is `active` and an outbound CardKit test card was delivered
   (`om_x100b7ebd66acd4a8c4c809236441959`).
+
+## OCR gate (2026-12-09)
+
+- Full `ocr review --commit 473561f` covered 136 files; 16 sub-reviews timed out
+  (LLM 30-minute task budget) and the session writer could not create its state
+  directory because `/root/workspace/.ocr-home` is read-only in this sandbox.
+  Usable findings were all addressed:
+  - `TaskBridge` user scoping, MCP redirect credential forwarding (already fixed
+    in the review pass), MCP panel admin-only API, `sender_type=app` filtering,
+    Lark group conversations and finished-task persistence.
+- Re-run on `a5d642d`: 4 files, 3 findings (2 low maintainability, 1 high
+  task-id clearing) — the high one was fixed and covered by
+  `TestCompletedTurnClearsConversationTaskID`.
+- Final run on `a2532c3` (formatting-only commit): 1 file, **0 findings**.
+- The launcher always logs an `OCR` peak/session warning because its HOME is
+  read-only; this is environmental and did not affect review results.
+
+## Repository
+
+- Private repo: <https://github.com/mingjiezxc/a2a-agent-hub>
+- Branch `main`; CI workflow runs Go race tests, web lint/typecheck/tests/build,
+  and a Docker build.
