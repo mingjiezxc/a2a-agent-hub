@@ -5,6 +5,7 @@ package wiring
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 
@@ -25,14 +26,41 @@ func EnsureBootstrapLarkApp(ctx context.Context, cfg *config.Config, repo *db.La
 	if log == nil {
 		log = slog.Default()
 	}
-	if _, err := repo.LoginApp(ctx); err == nil {
+	appID := strings.TrimSpace(cfg.BootstrapLarkAppID)
+	secret := strings.TrimSpace(cfg.BootstrapLarkAppSecret)
+
+	// If the configured app id differs from the current login app, rotate the
+	// existing row in place so conversations/bindings keep their references.
+	if login, err := repo.LoginApp(ctx); err == nil {
+		if appID == "" || login.AppID == appID {
+			return nil
+		}
+		if secret == "" {
+			return fmt.Errorf("wiring: BOOTSTRAP_LARK_APP_SECRET is required to rotate %s -> %s", login.AppID, appID)
+		}
+		if box == nil {
+			return errors.New("wiring: secret box is required to rotate a Lark app")
+		}
+		enc, err := box.Encrypt(secret)
+		if err != nil {
+			return err
+		}
+		oldAppID := login.AppID
+		updated, err := repo.RotateCredentials(ctx, login.ID, appID, enc,
+			strings.TrimSpace(cfg.BootstrapLarkAppName), cfg.BootstrapLarkUseForLogin)
+		if err != nil {
+			return err
+		}
+		record(ctx, recorder, audit.Event{
+			ActorType: "system", Action: audit.ActionLarkAppUpdate,
+			TargetType: "lark_app", TargetID: updated.ID,
+			Outcome: domain.AuditOutcomeSuccess, Reason: "bootstrap_rotate",
+		})
+		log.Info("rotated Lark app credentials", "old_app_id", oldAppID, "app_id", appID)
 		return nil
 	} else if !errors.Is(err, db.ErrLarkAppNotFound) {
 		return err
 	}
-
-	appID := strings.TrimSpace(cfg.BootstrapLarkAppID)
-	secret := strings.TrimSpace(cfg.BootstrapLarkAppSecret)
 	if appID == "" || secret == "" {
 		log.Warn("no Lark login app configured; web OAuth stays disabled until an app is added from the console")
 		return nil

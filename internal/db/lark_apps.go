@@ -268,3 +268,51 @@ func nullableLarkString(v string) any {
 	}
 	return v
 }
+
+// RotateCredentials replaces the credentials of an existing app row in place,
+// keeping its id so conversations and chat bindings survive an app migration.
+// Bot metadata and webhook secrets are cleared because they belong to the old
+// Lark app; the caller must reconfigure them if the new app uses webhook mode.
+func (r *LarkAppRepo) RotateCredentials(ctx context.Context, id, appID, appSecretEnc, name string, useForLogin bool) (domain.LarkApp, error) {
+	if strings.TrimSpace(id) == "" || strings.TrimSpace(appID) == "" || strings.TrimSpace(appSecretEnc) == "" {
+		return domain.LarkApp{}, fmt.Errorf("rotate lark app: id, app_id and secret are required")
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return domain.LarkApp{}, fmt.Errorf("rotate lark app: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	now := domain.Now()
+	if useForLogin {
+		if _, err := tx.ExecContext(ctx, `UPDATE lark_apps SET use_for_login = 0 WHERE use_for_login = 1 AND id <> ?`, id); err != nil {
+			return domain.LarkApp{}, fmt.Errorf("rotate lark app login flag: %w", err)
+		}
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE lark_apps SET
+			app_id = ?, app_secret_enc = ?, name = CASE WHEN ? <> '' THEN ? ELSE name END,
+			verification_token_enc = '', encrypt_key_enc = '',
+			bot_open_id = '', bot_name = '', status = 'inactive', status_detail = '',
+			enabled = 1, use_for_login = ?, updated_at = ?
+		WHERE id = ?`,
+		appID, appSecretEnc, strings.TrimSpace(name), strings.TrimSpace(name),
+		boolToLarkInt(useForLogin), domain.MS(now), id,
+	)
+	if err != nil {
+		if isLarkUniqueError(err) {
+			return domain.LarkApp{}, ErrLarkAppDuplicate
+		}
+		return domain.LarkApp{}, fmt.Errorf("rotate lark app: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return domain.LarkApp{}, fmt.Errorf("rotate lark app: %w", err)
+	}
+	if n == 0 {
+		return domain.LarkApp{}, ErrLarkAppNotFound
+	}
+	if err := tx.Commit(); err != nil {
+		return domain.LarkApp{}, fmt.Errorf("rotate lark app: %w", err)
+	}
+	return r.Get(ctx, id)
+}
