@@ -448,3 +448,50 @@ The full gates were rerun after these fixes: `go test -race ./...` all green,
 `make web-check` 12 files / 60 tests, `make web` + `make build` (46 MB), and
 `E2E_UI=1 pnpm test` **37 passed (35.4s)**. The real-Lark manual checks remain
 as listed above.
+
+## PostgreSQL + TimescaleDB (2026-12-10)
+
+Change set: T20 `0bf466c` (placeholder driver, PG migrations, test harness),
+T21 `d60680f` (dialect port, full Go suite on PostgreSQL), T23 (this change):
+CI service + E2E on PostgreSQL + deployment docs.
+
+### Local gates on PostgreSQL
+
+DSN injected as `TEST_DATABASE_URL="$(genc dec …)"` (never printed):
+
+| gate | command | result |
+|---|---|---|
+| Go race tests | `go test -race ./...` | all 16 test packages ok (agents 36.3s, lark 43.6s, auth 33.7s, chat 32.1s, db 19.0s, mcp 17.4s, credentials 10.4s, audit 6.7s, usage 6.7s, wiring 3.4s) |
+| PostgreSQL integration | `go test -run 'TestPlaceholder|TestMigrate' ./internal/db` | ok; asserts `schema_migrations`, 16 tables, hypertables `audit_logs`/`usage_events`/`tool_calls`, composite PKs, partial unique index and `?` placeholders against the real server |
+| E2E | `cd e2e && E2E_UI=1 E2E_DATABASE_URL="$(genc dec …)" pnpm test` | **37 passed** (45.0s) on the `a2a_hub_e2e` database |
+| E2E DB reset helper | `DATABASE_URL="$(genc dec …)" go run ./cmd/dbadmin -reset -require-timescaledb` | `timescaledb 2.11.1`, `reset schema "public"` |
+
+Server facts: PostgreSQL 14.17, TimescaleDB 2.11.1; schema applied from
+`migrations/postgres/0001_init.sql` with BIGINT millisecond timestamps and
+one-day hypertable chunks. The E2E harness resets the dedicated
+`a2a_hub_e2e` schema through `cmd/dbadmin` before the hub starts
+(`E2E_DB_RESET=1`), so every run migrates from scratch; the TimescaleDB
+extension is preserved because only tables are dropped.
+
+### CI assumptions (`.github/workflows/ci.yml`)
+
+- The `go` job starts a `timescale/timescaledb:latest-pg14` service container
+  (`a2a_hub` / `a2a_hub` / `a2a_hub_test`, port 15432) and exports
+  `TEST_DATABASE_URL=postgres://a2a_hub:a2a_hub@localhost:15432/a2a_hub_test?sslmode=disable`
+  (disposable test credentials only).
+- An `init timescaledb extension` step installs `postgresql-client` when
+  `psql` is absent, waits for the service and runs
+  `CREATE EXTENSION IF NOT EXISTS timescaledb;` before `go test -race ./...`.
+- CI still has no E2E job; the Playwright suite is run locally (or by the
+  release gate) against `a2a_hub_e2e`.
+
+### Known gaps / pending
+
+- `cmd/migrate-sqlite-to-pg` (T22) is documented in `docs/deployment.md` but
+  was still in progress when this section was written; the production cutover
+  (T24) must not start until its row-count checks pass on a staging copy.
+- The production `.env` still needs the `DATABASE_URL` switch and a verified
+  `pg_dump` backup (T24, human-confirmed window); SQLite remains the rollback
+  image only.
+- `E2E_DATABASE_URL` is now mandatory for Playwright runs (`E2E=0` disables
+  the suite); the local E2E DB was prepared with the TimescaleDB extension.

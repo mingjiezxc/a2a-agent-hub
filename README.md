@@ -10,7 +10,7 @@ and OTLP telemetry keyed by `user_id` / `agent_id` / tool / token usage.
 Web console ──┐
 Lark bot ─────┼── Go API + SSE + MCP ── A2A agents
 MCP clients ──┘        │                  └─ upstream MCP tools
-                       ├─ SQLite (WAL)
+                       ├─ PostgreSQL + TimescaleDB
                        └─ OTLP → Tempo / Grafana
 ```
 
@@ -46,7 +46,9 @@ MCP clients ──┘        │                  └─ upstream MCP tools
 - **OTLP observability** — `chat.turn`, `a2a.send_streaming_message`,
   `agent.tool` and `mcp.tool.call` spans with the required `user_id`,
   `agent_id`, `tool.name` and `gen_ai.usage.*` attributes; metrics for turns,
-  tokens and MCP calls. Lark/auth events are audited in SQLite.
+  tokens and MCP calls. Lark/auth events are audited in PostgreSQL, and the
+  `audit_logs` / `usage_events` / `tool_calls` tables are TimescaleDB
+  hypertables (one-day chunks) so the observability history scales.
 
 ## Quick start (local)
 
@@ -54,6 +56,8 @@ MCP clients ──┘        │                  └─ upstream MCP tools
 cp .env.example .env
 # set APP_ENCRYPTION_KEY: openssl rand -base64 32
 # set AUTH_DEV_LOGIN=1 for a local-only dev login
+# optional: set DATABASE_URL to a PostgreSQL/TimescaleDB DSN; empty keeps the
+# local SQLite DB_PATH for a zero-dependency dev run
 
 make web       # build the React console into internal/webui/dist
 make dev       # Go server on http://127.0.0.1:8788
@@ -76,8 +80,11 @@ docker run --rm -p 192.168.188.101:8788:8788 \
   a2a-agent-hub:local
 ```
 
-See [deployment](docs/deployment.md) for the production env file, Nginx vhost,
-DNS record, and health checks.
+The container talks to PostgreSQL/TimescaleDB by default (`DATABASE_URL` from
+the env file); the `/data` volume keeps the SQLite file only for the migration
+tool and rollback. See [deployment](docs/deployment.md) for database
+provisioning, the SQLite→PostgreSQL migration tool, backups/rollback, the Nginx
+vhost, DNS record, and health checks.
 
 ## Lark setup
 
@@ -141,7 +148,8 @@ hub's MCP gateway. See [docs/otlp-conventions.md](docs/otlp-conventions.md).
 | `APP_ENV` | `development` | `production` disables dev login |
 | `APP_ADDR` | `:8788` | listen address |
 | `PUBLIC_BASE_URL` | `http://127.0.0.1:8788` | OAuth redirect + cookie security |
-| `DB_PATH` | `./.data/a2a.db` | SQLite file |
+| `DATABASE_URL` | empty | PostgreSQL/TimescaleDB DSN (production default); render from genc |
+| `DB_PATH` | `./.data/a2a.db` | SQLite fallback when `DATABASE_URL` is empty; used by migration/rollback |
 | `APP_ENCRYPTION_KEY` | required | 32-byte base64; encrypts app secrets and headers |
 | `AUTH_DEV_LOGIN` | `false` | local-only dev admin login |
 | `ADMIN_OPEN_IDS` / `ADMIN_EMAILS` | empty | admin allowlist; first OAuth login bootstraps admin if none |
