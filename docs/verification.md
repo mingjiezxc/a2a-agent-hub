@@ -524,6 +524,13 @@ Production cutover executed after the interim SQLite deployment:
 
 Known remaining gaps:
 
+- OCR was attempted on the PostgreSQL change set (`--from 00b1518`) but the
+  tool stalled on the large diff with `git grep` regex errors and a missing
+  file-in-revision error; it was stopped after 12 minutes rather than treated
+  as a review result. The PG diff is covered by the full `go test -race ./...`
+  suite (16 packages on PostgreSQL), the migration-tool integration tests and
+  the PostgreSQL-backed Playwright suite; the previous OCR closures remain in
+  this document.
 - Real Lark tenant checks (DM `/agents`, `/agent`, denied-member reply and
   first-message name resolution) still need a human; the bot is connected and
   the logic is covered by `internal/lark` tests.
