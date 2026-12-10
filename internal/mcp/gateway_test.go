@@ -251,7 +251,7 @@ func (f *fixture) restrictAgent(t *testing.T, agentID string, allow, deny []doma
 	for _, u := range deny {
 		entries = append(entries, domain.AgentAccessEntry{AgentID: agentID, UserID: u.ID, Effect: domain.AgentAccessDeny})
 	}
-	if err := db.ReplaceAgentAccess(context.Background(), f.db, agentID, domain.AgentAccessRestricted, entries); err != nil {
+	if err := db.ReplaceAgentAccess(context.Background(), f.db, agentID, domain.AgentAccessRestricted, entries, nil); err != nil {
 		t.Fatalf("restrict agent: %v", err)
 	}
 }

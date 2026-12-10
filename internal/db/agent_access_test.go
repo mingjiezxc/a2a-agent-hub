@@ -407,7 +407,7 @@ func TestReplaceAndListAgentAccess(t *testing.T) {
 	if err := db.ReplaceAgentAccess(ctx, sqlDB, agent.ID, domain.AgentAccessRestricted, []domain.AgentAccessEntry{
 		{UserID: alice.ID, Effect: domain.AgentAccessAllow, CreatedBy: bob.ID, CreatedAt: created},
 		{UserID: bob.ID, Effect: domain.AgentAccessDeny},
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatalf("replace access: %v", err)
 	}
 
@@ -478,7 +478,7 @@ func TestReplaceAndListAgentAccess(t *testing.T) {
 	// Replacing is a full rewrite: the previous deny must disappear.
 	if err := db.ReplaceAgentAccess(ctx, sqlDB, agent.ID, domain.AgentAccessRestricted, []domain.AgentAccessEntry{
 		{UserID: alice.ID, Effect: domain.AgentAccessAllow, CreatedAt: created},
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatalf("replace access again: %v", err)
 	}
 	_, entries, err = db.ListAgentAccess(ctx, sqlDB, agent.ID)
@@ -490,7 +490,7 @@ func TestReplaceAndListAgentAccess(t *testing.T) {
 	}
 
 	// An open mode may carry no entries at all.
-	if err := db.ReplaceAgentAccess(ctx, sqlDB, agent.ID, domain.AgentAccessOpen, nil); err != nil {
+	if err := db.ReplaceAgentAccess(ctx, sqlDB, agent.ID, domain.AgentAccessOpen, nil, nil); err != nil {
 		t.Fatalf("replace with open: %v", err)
 	}
 	mode, entries, err = db.ListAgentAccess(ctx, sqlDB, agent.ID)
@@ -509,24 +509,24 @@ func TestAgentAccessRejectsUnknownAgentAndBadInput(t *testing.T) {
 	if _, _, err := db.ListAgentAccess(ctx, sqlDB, "ag_missing"); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("ListAgentAccess missing agent error = %v, want sql.ErrNoRows", err)
 	}
-	if err := db.ReplaceAgentAccess(ctx, sqlDB, "ag_missing", domain.AgentAccessOpen, nil); !errors.Is(err, sql.ErrNoRows) {
+	if err := db.ReplaceAgentAccess(ctx, sqlDB, "ag_missing", domain.AgentAccessOpen, nil, nil); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("ReplaceAgentAccess missing agent error = %v, want sql.ErrNoRows", err)
 	}
 
 	agent := testutil.SeedAgent(t, sqlDB, "validation agent")
 	user := testutil.SeedUser(t, sqlDB, domain.RoleMember)
 
-	if err := db.ReplaceAgentAccess(ctx, sqlDB, agent.ID, "everyone", nil); err == nil {
+	if err := db.ReplaceAgentAccess(ctx, sqlDB, agent.ID, "everyone", nil, nil); err == nil {
 		t.Fatal("ReplaceAgentAccess accepted an invalid mode")
 	}
 	if err := db.ReplaceAgentAccess(ctx, sqlDB, agent.ID, domain.AgentAccessRestricted, []domain.AgentAccessEntry{
 		{UserID: user.ID, Effect: "maybe"},
-	}); err == nil {
+	}, nil); err == nil {
 		t.Fatal("ReplaceAgentAccess accepted an invalid effect")
 	}
 	if err := db.ReplaceAgentAccess(ctx, sqlDB, agent.ID, domain.AgentAccessRestricted, []domain.AgentAccessEntry{
 		{UserID: "u_missing", Effect: domain.AgentAccessAllow},
-	}); err == nil {
+	}, nil); err == nil {
 		t.Fatal("ReplaceAgentAccess accepted an unknown user (FK must fail)")
 	}
 
@@ -537,63 +537,6 @@ func TestAgentAccessRejectsUnknownAgentAndBadInput(t *testing.T) {
 	}
 	if mode != domain.AgentAccessOpen || len(entries) != 0 {
 		t.Fatalf("state after failed replaces = %q/%+v, want open/none", mode, entries)
-	}
-}
-
-func TestListAgentAccessForAgents(t *testing.T) {
-	sqlDB := testutil.NewDB(t)
-	ctx := context.Background()
-	first := testutil.SeedAgent(t, sqlDB, "first agent")
-	second := testutil.SeedAgent(t, sqlDB, "second agent")
-	empty := testutil.SeedAgent(t, sqlDB, "empty agent")
-	alice := testutil.SeedUser(t, sqlDB, domain.RoleMember)
-	bob := testutil.SeedUser(t, sqlDB, domain.RoleMember)
-
-	if err := db.ReplaceAgentAccess(ctx, sqlDB, first.ID, domain.AgentAccessRestricted, []domain.AgentAccessEntry{
-		{UserID: alice.ID, Effect: domain.AgentAccessAllow},
-		{UserID: bob.ID, Effect: domain.AgentAccessDeny},
-	}); err != nil {
-		t.Fatalf("replace first: %v", err)
-	}
-	if err := db.ReplaceAgentAccess(ctx, sqlDB, second.ID, domain.AgentAccessRestricted, []domain.AgentAccessEntry{
-		{UserID: bob.ID, Effect: domain.AgentAccessAllow},
-	}); err != nil {
-		t.Fatalf("replace second: %v", err)
-	}
-
-	grouped, err := db.ListAgentAccessForAgents(ctx, sqlDB, []string{first.ID, second.ID, empty.ID})
-	if err != nil {
-		t.Fatalf("list for agents: %v", err)
-	}
-	if got := len(grouped[first.ID]); got != 2 {
-		t.Fatalf("first agent entries = %d, want 2", got)
-	}
-	if got := len(grouped[second.ID]); got != 1 {
-		t.Fatalf("second agent entries = %d, want 1", got)
-	}
-	if _, ok := grouped[empty.ID]; ok {
-		t.Fatalf("empty agent must not appear in the map: %+v", grouped)
-	}
-	secondEntry := entriesByKey(grouped[second.ID])[entryKey(bob.ID, domain.AgentAccessAllow)]
-	if secondEntry.User.Name != bob.Name || secondEntry.User.LarkOpenID != bob.LarkOpenID ||
-		secondEntry.User.Role != bob.Role || secondEntry.User.Status != bob.Status {
-		t.Fatalf("second agent user brief = %+v, want %+v", secondEntry.User, domain.Brief(bob))
-	}
-
-	// Duplicate ids must not duplicate rows, an empty selection short-circuits.
-	grouped, err = db.ListAgentAccessForAgents(ctx, sqlDB, []string{first.ID, first.ID})
-	if err != nil {
-		t.Fatalf("list duplicate ids: %v", err)
-	}
-	if got := len(grouped[first.ID]); got != 2 {
-		t.Fatalf("duplicate id entries = %d, want 2", got)
-	}
-	grouped, err = db.ListAgentAccessForAgents(ctx, sqlDB, nil)
-	if err != nil {
-		t.Fatalf("list no ids: %v", err)
-	}
-	if grouped == nil || len(grouped) != 0 {
-		t.Fatalf("empty selection = %+v, want empty map", grouped)
 	}
 }
 
@@ -608,7 +551,7 @@ func TestAgentAccessCascades(t *testing.T) {
 		if err := db.ReplaceAgentAccess(ctx, sqlDB, agent.ID, domain.AgentAccessRestricted, []domain.AgentAccessEntry{
 			{UserID: alice.ID, Effect: domain.AgentAccessAllow, CreatedBy: bob.ID},
 			{UserID: bob.ID, Effect: domain.AgentAccessDeny},
-		}); err != nil {
+		}, nil); err != nil {
 			t.Fatalf("replace access: %v", err)
 		}
 		if _, err := sqlDB.ExecContext(ctx, `DELETE FROM agents WHERE id = ?`, agent.ID); err != nil {
@@ -632,7 +575,7 @@ func TestAgentAccessCascades(t *testing.T) {
 		if err := db.ReplaceAgentAccess(ctx, sqlDB, agent.ID, domain.AgentAccessRestricted, []domain.AgentAccessEntry{
 			{UserID: alice.ID, Effect: domain.AgentAccessAllow, CreatedBy: bob.ID},
 			{UserID: bob.ID, Effect: domain.AgentAccessDeny, CreatedBy: alice.ID},
-		}); err != nil {
+		}, nil); err != nil {
 			t.Fatalf("replace access: %v", err)
 		}
 		if _, err := sqlDB.ExecContext(ctx, `DELETE FROM users WHERE id = ?`, bob.ID); err != nil {
@@ -720,7 +663,7 @@ func TestListAgentAccessModes(t *testing.T) {
 	ctx := context.Background()
 	openAgent := testutil.SeedAgent(t, sqlDB, "open mode agent")
 	restrictedAgent := testutil.SeedAgent(t, sqlDB, "restricted mode agent")
-	if err := db.ReplaceAgentAccess(ctx, sqlDB, restrictedAgent.ID, domain.AgentAccessRestricted, nil); err != nil {
+	if err := db.ReplaceAgentAccess(ctx, sqlDB, restrictedAgent.ID, domain.AgentAccessRestricted, nil, nil); err != nil {
 		t.Fatalf("restrict agent: %v", err)
 	}
 

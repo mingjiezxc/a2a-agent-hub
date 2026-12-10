@@ -159,26 +159,32 @@ func (s *Service) DefaultAgent(ctx context.Context) (*domain.Agent, error) {
 }
 
 const (
-	// maxAccessUsers caps each ACL list so one request cannot rewrite an
-	// unbounded policy.
-	maxAccessUsers = 500
+	// maxAccessUsers / maxAccessGroups cap each ACL list so one request cannot
+	// rewrite an unbounded policy.
+	maxAccessUsers  = 500
+	maxAccessGroups = 500
 	// userStatusActive is the users.status value that may use the hub.
 	userStatusActive = "active"
 )
 
-// AccessInput is the PUT /api/agents/{id}/access payload.
+// AccessInput is the PUT /api/agents/{id}/access payload. It replaces the whole
+// policy: an omitted list is stored as empty.
 type AccessInput struct {
-	Mode  string   `json:"mode"`
-	Allow []string `json:"allow_user_ids"`
-	Deny  []string `json:"deny_user_ids"`
+	Mode        string   `json:"mode"`
+	Allow       []string `json:"allow_user_ids"`
+	Deny        []string `json:"deny_user_ids"`
+	AllowGroups []string `json:"allow_group_ids"`
+	DenyGroups  []string `json:"deny_group_ids"`
 }
 
-// AccessView is the admin representation of one agent ACL. Allow and Deny are
-// always non-nil so the JSON shape is stable.
+// AccessView is the admin representation of one agent ACL. Every list is always
+// non-nil so the JSON shape is stable.
 type AccessView struct {
-	Mode  string             `json:"mode"`
-	Allow []domain.UserBrief `json:"allow"`
-	Deny  []domain.UserBrief `json:"deny"`
+	Mode        string                  `json:"mode"`
+	Allow       []domain.UserBrief      `json:"allow"`
+	Deny        []domain.UserBrief      `json:"deny"`
+	AllowGroups []domain.UserGroupBrief `json:"allow_groups"`
+	DenyGroups  []domain.UserGroupBrief `json:"deny_groups"`
 }
 
 // AccessPolicy returns the ACL of one agent with resolved user briefs.
@@ -194,13 +200,31 @@ func (s *Service) AccessPolicy(ctx context.Context, agentID string) (AccessView,
 	if err != nil {
 		return AccessView{}, apperr.Internal(err)
 	}
-	view := AccessView{Mode: normalizeAccessMode(mode), Allow: []domain.UserBrief{}, Deny: []domain.UserBrief{}}
+	groups, err := db.ListAgentGroupAccess(ctx, s.db, agentID)
+	if err != nil {
+		return AccessView{}, apperr.Internal(err)
+	}
+	view := AccessView{
+		Mode:        normalizeAccessMode(mode),
+		Allow:       []domain.UserBrief{},
+		Deny:        []domain.UserBrief{},
+		AllowGroups: []domain.UserGroupBrief{},
+		DenyGroups:  []domain.UserGroupBrief{},
+	}
 	for _, entry := range entries {
 		switch entry.Effect {
 		case domain.AgentAccessAllow:
 			view.Allow = append(view.Allow, entry.User)
 		case domain.AgentAccessDeny:
 			view.Deny = append(view.Deny, entry.User)
+		}
+	}
+	for _, entry := range groups {
+		switch entry.Effect {
+		case domain.AgentAccessAllow:
+			view.AllowGroups = append(view.AllowGroups, entry.Group)
+		case domain.AgentAccessDeny:
+			view.DenyGroups = append(view.DenyGroups, entry.Group)
 		}
 	}
 	return view, nil
@@ -220,12 +244,20 @@ func (s *Service) SetAccess(ctx context.Context, actor Actor, agentID string, in
 	if mode != domain.AgentAccessOpen && mode != domain.AgentAccessRestricted {
 		return apperr.Invalid("访问模式必须为 open 或 restricted")
 	}
-	allow := normalizeAccessUserIDs(in.Allow)
-	deny := normalizeAccessUserIDs(in.Deny)
+	allow := normalizeAccessIDs(in.Allow)
+	deny := normalizeAccessIDs(in.Deny)
+	allowGroups := normalizeAccessIDs(in.AllowGroups)
+	denyGroups := normalizeAccessIDs(in.DenyGroups)
 	if len(allow) > maxAccessUsers || len(deny) > maxAccessUsers {
 		return apperr.Invalid(fmt.Sprintf("白名单和黑名单最多各 %d 人", maxAccessUsers))
 	}
+	if len(allowGroups) > maxAccessGroups || len(denyGroups) > maxAccessGroups {
+		return apperr.Invalid(fmt.Sprintf("白名单组和黑名单组最多各 %d 个", maxAccessGroups))
+	}
 	if err := s.validateAccessUsers(ctx, allow, deny); err != nil {
+		return err
+	}
+	if err := s.validateAccessGroups(ctx, allowGroups, denyGroups); err != nil {
 		return err
 	}
 
@@ -243,18 +275,35 @@ func (s *Service) SetAccess(ctx context.Context, actor Actor, agentID string, in
 			CreatedBy: actor.User.ID, CreatedAt: now,
 		})
 	}
-	if err := db.ReplaceAgentAccess(ctx, s.db, agentID, mode, entries); err != nil {
+	groupEntries := make([]domain.AgentGroupAccessEntry, 0, len(allowGroups)+len(denyGroups))
+	for _, groupID := range allowGroups {
+		groupEntries = append(groupEntries, domain.AgentGroupAccessEntry{
+			AgentID: agentID, GroupID: groupID, Effect: domain.AgentAccessAllow,
+			CreatedBy: actor.User.ID, CreatedAt: now,
+		})
+	}
+	for _, groupID := range denyGroups {
+		groupEntries = append(groupEntries, domain.AgentGroupAccessEntry{
+			AgentID: agentID, GroupID: groupID, Effect: domain.AgentAccessDeny,
+			CreatedBy: actor.User.ID, CreatedAt: now,
+		})
+	}
+	if err := db.ReplaceAgentAccess(ctx, s.db, agentID, mode, entries, groupEntries); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
 		return apperr.Internal(err)
 	}
 	s.record(ctx, actor, audit.ActionAgentAccessUpdate, agentID, domain.AuditOutcomeSuccess, "", map[string]any{
-		"mode":           mode,
-		"allow_count":    len(allow),
-		"deny_count":     len(deny),
-		"allow_user_ids": allow,
-		"deny_user_ids":  deny,
+		"mode":              mode,
+		"allow_count":       len(allow),
+		"deny_count":        len(deny),
+		"allow_user_ids":    allow,
+		"deny_user_ids":     deny,
+		"allow_group_count": len(allowGroups),
+		"deny_group_count":  len(denyGroups),
+		"allow_group_ids":   allowGroups,
+		"deny_group_ids":    denyGroups,
 	})
 	return nil
 }
@@ -273,14 +322,25 @@ func (s *Service) CanUseAgent(ctx context.Context, userID, agentID string) (bool
 	if user.IsAdmin() {
 		return true, nil
 	}
-	mode, entries, err := db.ListAgentAccess(ctx, s.db, strings.TrimSpace(agentID))
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
+	agentID = strings.TrimSpace(agentID)
+	modes, err := db.ListAgentAccessModes(ctx, s.db, []string{agentID})
 	if err != nil {
 		return false, apperr.Internal(err)
 	}
-	return accessAllowed(mode, entries, user.ID), nil
+	mode, ok := modes[agentID]
+	if !ok {
+		// A missing agent stays "no access" rather than a server error.
+		return false, nil
+	}
+	effects, err := db.ListAgentAccessEffects(ctx, s.db, agentID)
+	if err != nil {
+		return false, apperr.Internal(err)
+	}
+	groupIDs, err := db.ListUserGroupIDs(ctx, s.db, user.ID)
+	if err != nil {
+		return false, apperr.Internal(err)
+	}
+	return accessFacts{Mode: mode, Effects: effects, GroupIDs: groupIDs}.allowed(user.ID), nil
 }
 
 // FilterAllowed keeps the agents the user may use, preserving their order.
@@ -300,7 +360,7 @@ func (s *Service) FilterAllowed(ctx context.Context, userID string, agents []dom
 	for _, agent := range agents {
 		ids = append(ids, agent.ID)
 	}
-	grouped, err := db.ListAgentAccessForAgents(ctx, s.db, ids)
+	grouped, err := db.ListAgentAccessEffectsForAgents(ctx, s.db, ids)
 	if err != nil {
 		return nil, apperr.Internal(err)
 	}
@@ -310,12 +370,17 @@ func (s *Service) FilterAllowed(ctx context.Context, userID string, agents []dom
 	if err != nil {
 		return nil, apperr.Internal(err)
 	}
+	groupIDs, err := db.ListUserGroupIDs(ctx, s.db, user.ID)
+	if err != nil {
+		return nil, apperr.Internal(err)
+	}
 	for _, agent := range agents {
 		mode := modes[agent.ID]
 		if mode == "" {
 			mode = agent.AccessMode
 		}
-		if accessAllowed(mode, grouped[agent.ID], user.ID) {
+		facts := accessFacts{Mode: mode, Effects: grouped[agent.ID], GroupIDs: groupIDs}
+		if facts.allowed(user.ID) {
 			out = append(out, agent)
 		}
 	}
@@ -374,6 +439,42 @@ func (s *Service) validateAccessUsers(ctx context.Context, allow, deny []string)
 	}
 	if len(missing) > 0 {
 		return apperr.Invalid("所选用户不存在或已被删除: " + truncate(strings.Join(missing, ", "), 200))
+	}
+	return nil
+}
+
+// validateAccessGroups rejects unknown groups and a group that appears in both
+// lists, reading the group directory once per request.
+func (s *Service) validateAccessGroups(ctx context.Context, allow, deny []string) error {
+	if len(allow) == 0 && len(deny) == 0 {
+		return nil
+	}
+	groups, err := db.ListUserGroups(ctx, s.db)
+	if err != nil {
+		return apperr.Internal(err)
+	}
+	known := make(map[string]struct{}, len(groups))
+	for _, group := range groups {
+		known[group.ID] = struct{}{}
+	}
+	allowSet := make(map[string]struct{}, len(allow))
+	missing := make([]string, 0, len(allow)+len(deny))
+	for _, id := range allow {
+		allowSet[id] = struct{}{}
+		if _, ok := known[id]; !ok {
+			missing = append(missing, id)
+		}
+	}
+	for _, id := range deny {
+		if _, ok := allowSet[id]; ok {
+			return apperr.Invalid("同一用户组不能同时出现在白名单和黑名单中")
+		}
+		if _, ok := known[id]; !ok {
+			missing = append(missing, id)
+		}
+	}
+	if len(missing) > 0 {
+		return apperr.Invalid("所选用户组不存在或已被删除: " + truncate(strings.Join(missing, ", "), 200))
 	}
 	return nil
 }
@@ -790,14 +891,24 @@ func normalizeAuth(in *AuthInput, existingType, existingHeader string) (authType
 	}
 }
 
-// accessAllowed applies the deny-wins rule to one agent.
-func accessAllowed(mode string, entries []domain.AgentAccessEntry, userID string) bool {
-	allowed := normalizeAccessMode(mode) == domain.AgentAccessOpen
-	for _, entry := range entries {
-		if entry.UserID != userID {
+// accessFacts is the resolved input of one ACL decision: the stored mode, the
+// agent's allow/deny entries (users and groups) and the caller's group ids.
+type accessFacts struct {
+	Mode     string
+	Effects  []db.AccessEffect
+	GroupIDs map[string]struct{}
+}
+
+// allowed applies the deny-wins rule: a deny entry (direct or inherited from a
+// group) rejects, an allow entry (direct or inherited) admits, and otherwise the
+// open mode decides.
+func (f accessFacts) allowed(userID string) bool {
+	allowed := normalizeAccessMode(f.Mode) == domain.AgentAccessOpen
+	for _, effect := range f.Effects {
+		if !f.matches(effect, userID) {
 			continue
 		}
-		switch entry.Effect {
+		switch effect.Effect {
 		case domain.AgentAccessDeny:
 			return false
 		case domain.AgentAccessAllow:
@@ -805,6 +916,16 @@ func accessAllowed(mode string, entries []domain.AgentAccessEntry, userID string
 		}
 	}
 	return allowed
+}
+
+// matches reports whether one entry applies to the caller: a user entry by id, a
+// group entry by the caller's memberships.
+func (f accessFacts) matches(effect db.AccessEffect, userID string) bool {
+	if effect.Kind == domain.AccessSubjectGroup {
+		_, ok := f.GroupIDs[effect.Subject]
+		return ok
+	}
+	return effect.Subject == userID
 }
 
 // normalizeAccessMode maps an empty value to open so clients always see a
@@ -817,9 +938,9 @@ func normalizeAccessMode(mode string) string {
 	return mode
 }
 
-// normalizeAccessUserIDs trims and de-duplicates a requested ACL list while
-// preserving the caller's order.
-func normalizeAccessUserIDs(ids []string) []string {
+// normalizeAccessIDs trims and de-duplicates a requested ACL id list (users or
+// groups) while preserving the caller's order.
+func normalizeAccessIDs(ids []string) []string {
 	out := make([]string, 0, len(ids))
 	seen := make(map[string]struct{}, len(ids))
 	for _, id := range ids {

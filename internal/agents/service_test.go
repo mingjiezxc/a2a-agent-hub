@@ -574,7 +574,7 @@ func (f *accessFixtures) grant(t *testing.T, agentID, mode string, allow, deny [
 	for _, u := range deny {
 		entries = append(entries, domain.AgentAccessEntry{AgentID: agentID, UserID: u.ID, Effect: domain.AgentAccessDeny})
 	}
-	if err := db.ReplaceAgentAccess(context.Background(), f.env.db, agentID, mode, entries); err != nil {
+	if err := db.ReplaceAgentAccess(context.Background(), f.env.db, agentID, mode, entries, nil); err != nil {
 		t.Fatalf("seed agent access: %v", err)
 	}
 }
@@ -655,6 +655,296 @@ func TestCanUseAgentSemantics(t *testing.T) {
 			t.Fatal("unknown agent must not be usable")
 		}
 	})
+}
+
+// seedGroup creates a group with the given members and returns it.
+func seedGroup(t *testing.T, env *testEnv, id string, members ...domain.User) domain.UserGroup {
+	t.Helper()
+	memberIDs := make([]string, 0, len(members))
+	for _, member := range members {
+		memberIDs = append(memberIDs, member.ID)
+	}
+	now := domain.Now()
+	group, err := db.CreateUserGroup(context.Background(), env.db, domain.UserGroup{
+		ID: id, Name: "组 " + id, CreatedAt: now, UpdatedAt: now,
+	}, memberIDs)
+	if err != nil {
+		t.Fatalf("seed group %s: %v", id, err)
+	}
+	return group
+}
+
+// grantPolicy seeds a full ACL (users and groups) through the persistence layer
+// so tests can build states the service layer rejects.
+func (f *accessFixtures) grantPolicy(t *testing.T, agentID, mode string, allow, deny []domain.User,
+	allowGroups, denyGroups []domain.UserGroup) {
+	t.Helper()
+	userEntries := make([]domain.AgentAccessEntry, 0, len(allow)+len(deny))
+	for _, user := range allow {
+		userEntries = append(userEntries, domain.AgentAccessEntry{AgentID: agentID, UserID: user.ID, Effect: domain.AgentAccessAllow})
+	}
+	for _, user := range deny {
+		userEntries = append(userEntries, domain.AgentAccessEntry{AgentID: agentID, UserID: user.ID, Effect: domain.AgentAccessDeny})
+	}
+	groupEntries := make([]domain.AgentGroupAccessEntry, 0, len(allowGroups)+len(denyGroups))
+	for _, group := range allowGroups {
+		groupEntries = append(groupEntries, domain.AgentGroupAccessEntry{AgentID: agentID, GroupID: group.ID, Effect: domain.AgentAccessAllow})
+	}
+	for _, group := range denyGroups {
+		groupEntries = append(groupEntries, domain.AgentGroupAccessEntry{AgentID: agentID, GroupID: group.ID, Effect: domain.AgentAccessDeny})
+	}
+	if err := db.ReplaceAgentAccess(context.Background(), f.env.db, agentID, mode, userEntries, groupEntries); err != nil {
+		t.Fatalf("seed agent access: %v", err)
+	}
+}
+
+// requireInvalid asserts an apperr.Invalid with the exact user-facing message.
+func requireInvalid(t *testing.T, err error, want string) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("expected an invalid error %q, got nil", want)
+	}
+	appErr := apperr.From(err)
+	if appErr == nil || appErr.Status != http.StatusBadRequest || appErr.Message != want {
+		t.Fatalf("error = %v, want 400 %q", err, want)
+	}
+}
+
+func TestCanUseAgentWithGroups(t *testing.T) {
+	f := newAccessFixtures(t)
+	ctx := context.Background()
+	const agentID = "ag_group_acl"
+	f.seedAgent(t, agentID)
+
+	members := seedGroup(t, f.env, "grp_members", f.member)
+	admins := seedGroup(t, f.env, "grp_admins", f.env.admin)
+	bobOnly := seedGroup(t, f.env, "grp_bob_only", f.bob)
+	disabledOnly := seedGroup(t, f.env, "grp_disabled_only", f.disabled)
+	empty := seedGroup(t, f.env, "grp_empty")
+
+	cases := []struct {
+		name        string
+		mode        string
+		allowUsers  []domain.User
+		denyUsers   []domain.User
+		allowGroups []domain.UserGroup
+		denyGroups  []domain.UserGroup
+		userKey     string
+		want        bool
+	}{
+		{
+			name: "open allows a member of an allow group", mode: domain.AgentAccessOpen,
+			allowGroups: []domain.UserGroup{members}, userKey: "member", want: true,
+		},
+		{
+			name: "open denies a member of a deny group", mode: domain.AgentAccessOpen,
+			denyGroups: []domain.UserGroup{members}, userKey: "member", want: false,
+		},
+		{
+			name: "restricted allows a member of an allow group", mode: domain.AgentAccessRestricted,
+			allowGroups: []domain.UserGroup{members}, userKey: "member", want: true,
+		},
+		{
+			name: "restricted denies a member outside every allow group", mode: domain.AgentAccessRestricted,
+			allowGroups: []domain.UserGroup{bobOnly}, userKey: "member", want: false,
+		},
+		{
+			name: "group allow loses to a direct user deny", mode: domain.AgentAccessRestricted,
+			denyUsers: []domain.User{f.member}, allowGroups: []domain.UserGroup{members},
+			userKey: "member", want: false,
+		},
+		{
+			name: "group deny wins over a direct user allow", mode: domain.AgentAccessRestricted,
+			allowUsers: []domain.User{f.member}, denyGroups: []domain.UserGroup{members},
+			userKey: "member", want: false,
+		},
+		{
+			name: "admin in a deny group still passes", mode: domain.AgentAccessRestricted,
+			denyGroups: []domain.UserGroup{admins}, userKey: "admin", want: true,
+		},
+		{
+			name: "disabled user in an allow group is denied", mode: domain.AgentAccessOpen,
+			allowGroups: []domain.UserGroup{disabledOnly}, userKey: "disabled", want: false,
+		},
+		{
+			name: "empty allow group grants nothing", mode: domain.AgentAccessRestricted,
+			allowGroups: []domain.UserGroup{empty}, userKey: "member", want: false,
+		},
+		{
+			name: "non-member of a deny group is unaffected", mode: domain.AgentAccessOpen,
+			denyGroups: []domain.UserGroup{bobOnly}, userKey: "member", want: true,
+		},
+	}
+	userIDs := map[string]string{
+		"member":   f.member.ID,
+		"bob":      f.bob.ID,
+		"admin":    f.env.admin.ID,
+		"disabled": f.disabled.ID,
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f.grantPolicy(t, agentID, tc.mode, tc.allowUsers, tc.denyUsers, tc.allowGroups, tc.denyGroups)
+			got, err := f.env.svc.CanUseAgent(ctx, userIDs[tc.userKey], agentID)
+			if err != nil {
+				t.Fatalf("CanUseAgent: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("CanUseAgent(%s) = %v, want %v", tc.userKey, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestFilterAllowedWithGroups(t *testing.T) {
+	f := newAccessFixtures(t)
+	ctx := context.Background()
+	f.seedAgent(t, "ag_open_deny_group")
+	f.seedAgent(t, "ag_restricted_allow_group")
+	f.seedAgent(t, "ag_restricted_bob_group")
+
+	members := seedGroup(t, f.env, "grp_filter_members", f.member)
+	bobOnly := seedGroup(t, f.env, "grp_filter_bob", f.bob)
+	f.grantPolicy(t, "ag_open_deny_group", domain.AgentAccessOpen, nil, nil, nil, []domain.UserGroup{members})
+	f.grantPolicy(t, "ag_restricted_allow_group", domain.AgentAccessRestricted, nil, nil, []domain.UserGroup{members}, nil)
+	f.grantPolicy(t, "ag_restricted_bob_group", domain.AgentAccessRestricted, nil, nil, []domain.UserGroup{bobOnly}, nil)
+
+	all, err := f.env.svc.List(ctx)
+	if err != nil {
+		t.Fatalf("list agents: %v", err)
+	}
+	memberAgents, err := f.env.svc.FilterAllowed(ctx, f.member.ID, all)
+	if err != nil {
+		t.Fatalf("filter member: %v", err)
+	}
+	if got := agentIDSet(memberAgents); len(got) != 1 || !got["ag_restricted_allow_group"] {
+		t.Fatalf("member agents = %v, want only ag_restricted_allow_group", got)
+	}
+	adminAgents, err := f.env.svc.FilterAllowed(ctx, f.env.admin.ID, all)
+	if err != nil {
+		t.Fatalf("filter admin: %v", err)
+	}
+	if len(adminAgents) != 3 {
+		t.Fatalf("admin agents = %d, want all 3", len(adminAgents))
+	}
+}
+
+func TestSetAccessWithGroups(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	bob := testutil.SeedUser(t, env.db, domain.RoleMember)
+	const agentID = "ag_access_groups"
+	seedAgentWithStatus(t, env.db, agentID, "Group ACL Agent", domain.AgentStatusOnline)
+	allowGroup := seedGroup(t, env, "grp_allow", env.member, bob)
+	denyGroup := seedGroup(t, env, "grp_deny")
+
+	if err := env.svc.SetAccess(ctx, env.actor(env.admin), agentID, AccessInput{
+		Mode:        domain.AgentAccessOpen,
+		AllowGroups: []string{" " + allowGroup.ID + " ", allowGroup.ID},
+		DenyGroups:  []string{denyGroup.ID},
+	}); err != nil {
+		t.Fatalf("set access: %v", err)
+	}
+
+	view, err := env.svc.AccessPolicy(ctx, agentID)
+	if err != nil {
+		t.Fatalf("access policy: %v", err)
+	}
+	if view.AllowGroups == nil || view.DenyGroups == nil {
+		t.Fatalf("group lists must be non-nil: %+v", view)
+	}
+	if len(view.AllowGroups) != 1 || view.AllowGroups[0].ID != allowGroup.ID {
+		t.Fatalf("allow groups = %+v, want only %s", view.AllowGroups, allowGroup.ID)
+	}
+	if got := view.AllowGroups[0]; got.Name != allowGroup.Name || got.MemberCount != 2 {
+		t.Fatalf("allow group brief = %+v, want name %q and 2 members", got, allowGroup.Name)
+	}
+	if len(view.DenyGroups) != 1 || view.DenyGroups[0].ID != denyGroup.ID {
+		t.Fatalf("deny groups = %+v", view.DenyGroups)
+	}
+	if len(view.Allow) != 0 || len(view.Deny) != 0 {
+		t.Fatalf("user lists = %+v/%+v, want none", view.Allow, view.Deny)
+	}
+
+	tooMany := make([]string, 501)
+	for i := range tooMany {
+		tooMany[i] = fmt.Sprintf("grp_bulk_%03d", i)
+	}
+	for _, tc := range []struct {
+		name string
+		in   AccessInput
+		want string
+	}{
+		{
+			name: "unknown group",
+			in:   AccessInput{Mode: domain.AgentAccessRestricted, AllowGroups: []string{"grp_missing"}},
+			want: "所选用户组不存在或已被删除: grp_missing",
+		},
+		{
+			name: "same group in both lists",
+			in: AccessInput{Mode: domain.AgentAccessRestricted,
+				AllowGroups: []string{allowGroup.ID}, DenyGroups: []string{allowGroup.ID}},
+			want: "同一用户组不能同时出现在白名单和黑名单中",
+		},
+		{
+			name: "too many group entries",
+			in:   AccessInput{Mode: domain.AgentAccessRestricted, AllowGroups: tooMany},
+			want: "白名单组和黑名单组最多各 500 个",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requireInvalid(t, env.svc.SetAccess(ctx, env.actor(env.admin), agentID, tc.in), tc.want)
+		})
+	}
+
+	// A rejected write leaves the stored policy untouched.
+	view, err = env.svc.AccessPolicy(ctx, agentID)
+	if err != nil {
+		t.Fatalf("access policy after rejected writes: %v", err)
+	}
+	if len(view.AllowGroups) != 1 || view.AllowGroups[0].ID != allowGroup.ID {
+		t.Fatalf("allow groups after rejected writes = %+v", view.AllowGroups)
+	}
+
+	// The audit entry records both group dimensions.
+	var event *audit.Event
+	for i := range env.recorder.events {
+		if env.recorder.events[i].Action == audit.ActionAgentAccessUpdate {
+			event = &env.recorder.events[i]
+		}
+	}
+	if event == nil {
+		t.Fatalf("agent.access.update audit event missing")
+	}
+	var detail struct {
+		AllowGroupCount int      `json:"allow_group_count"`
+		DenyGroupCount  int      `json:"deny_group_count"`
+		AllowGroupIDs   []string `json:"allow_group_ids"`
+		DenyGroupIDs    []string `json:"deny_group_ids"`
+	}
+	if err := json.Unmarshal([]byte(event.DetailJSON), &detail); err != nil {
+		t.Fatalf("decode audit detail %q: %v", event.DetailJSON, err)
+	}
+	if detail.AllowGroupCount != 1 || detail.DenyGroupCount != 1 {
+		t.Fatalf("audit group counts = %+v", detail)
+	}
+	if len(detail.AllowGroupIDs) != 1 || detail.AllowGroupIDs[0] != allowGroup.ID {
+		t.Fatalf("audit allow group ids = %v", detail.AllowGroupIDs)
+	}
+	if len(detail.DenyGroupIDs) != 1 || detail.DenyGroupIDs[0] != denyGroup.ID {
+		t.Fatalf("audit deny group ids = %v", detail.DenyGroupIDs)
+	}
+
+	// Omitting the group arrays clears them: the whole policy is replaced.
+	if err := env.svc.SetAccess(ctx, env.actor(env.admin), agentID, AccessInput{Mode: domain.AgentAccessOpen}); err != nil {
+		t.Fatalf("reset access: %v", err)
+	}
+	view, err = env.svc.AccessPolicy(ctx, agentID)
+	if err != nil {
+		t.Fatalf("access policy after reset: %v", err)
+	}
+	if len(view.AllowGroups) != 0 || len(view.DenyGroups) != 0 {
+		t.Fatalf("group lists after reset = %+v/%+v, want none", view.AllowGroups, view.DenyGroups)
+	}
 }
 
 func TestFilterAllowed(t *testing.T) {
@@ -1054,6 +1344,55 @@ func TestHandlerAccessEndpoints(t *testing.T) {
 		}
 		if rec := doJSON(t, env.mux, bob, http.MethodGet, "/api/agents/"+agentID, nil); rec.Code != http.StatusForbidden {
 			t.Fatalf("denied member get status = %d", rec.Code)
+		}
+	})
+
+	t.Run("admin assigns group entries through the API", func(t *testing.T) {
+		allowGroup := seedGroup(t, env, "grp_handler_allow")
+		denyGroup := seedGroup(t, env, "grp_handler_deny")
+		rec := doJSON(t, env.mux, env.admin, http.MethodPut, path, map[string]any{
+			"mode":            "restricted",
+			"allow_user_ids":  []string{env.member.ID},
+			"deny_user_ids":   []string{bob.ID},
+			"allow_group_ids": []string{" " + allowGroup.ID + " ", allowGroup.ID},
+			"deny_group_ids":  []string{denyGroup.ID},
+		})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+		}
+		var view AccessView
+		decodeEnvelopeData(t, rec, &view)
+		if len(view.AllowGroups) != 1 || view.AllowGroups[0].ID != allowGroup.ID ||
+			view.AllowGroups[0].Name != allowGroup.Name {
+			t.Fatalf("allow groups = %+v", view.AllowGroups)
+		}
+		if len(view.DenyGroups) != 1 || view.DenyGroups[0].ID != denyGroup.ID {
+			t.Fatalf("deny groups = %+v", view.DenyGroups)
+		}
+
+		rec = doJSON(t, env.mux, env.admin, http.MethodGet, path, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("readback status = %d body=%s", rec.Code, rec.Body.String())
+		}
+		var readback AccessView
+		decodeEnvelopeData(t, rec, &readback)
+		if len(readback.AllowGroups) != 1 || readback.AllowGroups[0].ID != allowGroup.ID {
+			t.Fatalf("readback allow groups = %+v", readback.AllowGroups)
+		}
+		if len(readback.Deny) != 1 || readback.Deny[0].ID != bob.ID {
+			t.Fatalf("readback deny users = %+v", readback.Deny)
+		}
+
+		rec = doJSON(t, env.mux, env.admin, http.MethodPut, path, map[string]any{
+			"mode":            "restricted",
+			"allow_group_ids": []string{allowGroup.ID},
+			"deny_group_ids":  []string{allowGroup.ID},
+		})
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("conflict status = %d body=%s", rec.Code, rec.Body.String())
+		}
+		if got := testutil.ReadEnvelope(t, rec).Message; got != "同一用户组不能同时出现在白名单和黑名单中" {
+			t.Fatalf("conflict message = %q", got)
 		}
 	})
 
