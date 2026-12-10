@@ -24,6 +24,8 @@
 | `/agents/:id` | 概览/技能/接口/原始 Card/能力；MCP Servers 增删改、刷新缓存；**访问控制 tab（管理员）** | `GET /api/agents/{id}`；`GET/POST /api/agents/{id}/mcp-servers`；`PATCH/DELETE /api/mcp-servers/{id}`；`POST /api/mcp-servers/{id}/refresh`；`GET/PUT /api/agents/{id}/access` | 详情读取：成员；MCP/访问控制：管理员 | `McpServersPanel.test`（编辑 2 例）；`AgentAccessPanel.test`（面板 3 例）；`console.spec` 访问控制 tab（切 restricted → 加白名单 → `PUT …/access` 200 + toast → Agents 列表「受限」徽标） | MCP Headers 只能覆盖、不能显式清空（P2：新增“清除 Headers”动作） |
 | `/lark` | 应用列表/添加/编辑（多 Agent、默认 Agent、品牌、`app_id`）/测试连接/**发送测试消息**/启用/停用/重启/配置清单 | `GET/POST /api/lark/apps`；`PATCH/DELETE /api/lark/apps/{id}`；`POST /api/lark/apps/{id}/{test,test-message,enable,disable,restart}` | 管理员（`AdminGate`） | `LarkAppDialog.test`（9 例）；`console.spec` 假应用编辑 + 绑定 Agent（PATCH body 含 `app_id`/`agent_ids`/`default_agent_id`）+ `test-message` 502 桩错误提示 | `/agents`、`/agent` 运行时属于飞书消息侧，浏览器 e2e 无法触达，由 `internal/lark` Go handler 测试覆盖；未绑定 `enable` 400 同样由 Go 测试覆盖 |
 | `/credentials` | 创建令牌、一次性展示/复制、撤销、作用域说明 | `GET/POST /api/credentials`；`DELETE /api/credentials/{id}` | 成员（仅自己的令牌） | `TokenRevealDialog.test`（2 例）；`console.spec`（创建/一次性展示/撤销） | — |
+| `/groups` | 用户组列表（成员数/引用 Agent 数/默认徽标）、新建/编辑（名称、描述、默认开关、成员选择）、表格内默认开关、删除（级联提示） | `GET/POST /api/groups`；`GET/PATCH/DELETE /api/groups/{id}`；`GET /api/users?q=` | 管理员（`AdminGate`） | `GroupsPage.test`（6 例：列表/默认徽标、新建含默认与成员、编辑保留成员、默认开关 PATCH、删除级联提示、重名 409）；`console.spec`（建组→加入 Agent 白名单→删除） | 成员选择为搜索式（无分页浏览）；默认组只影响新建用户，不回填 |
+| `/users` | 用户列表（角色/状态/最近登录）、升/降角色、禁用/启用、本人保护、最后管理员保护 | `GET /api/users`；`PATCH /api/users/{id}` | 管理员（`AdminGate`） | `UsersPage.test`（5 例：渲染与本人保护、升角色、禁用确认、启用、最后管理员 400）；`hub.spec` 用户管理 API 用例 | 列表上限 500、无分页；不提供删除用户 |
 | `/audit` | 动作/结果/操作者/日期筛选、分页、详情展开、CSV 导出 | `GET /api/audit`；`GET /api/audit/export.csv` | 管理员（`AdminGate`） | `AuditFilterBar.test`（2 例）；`console.spec`（筛选 + CSV href 携带筛选） | 筛选/分页未写入 URL 深链接（P2） |
 | `/observability` | 时间范围预设、Agent/用户筛选、KPI、按 Agent/工具/用户聚合、事件表 | `GET /api/usage/summary`；`GET /api/usage/events` | 成员（服务端按权限过滤） | `console.spec`（预设切换 + 聚合区渲染） | 事件游标未写入 URL（P2） |
 | `/settings` | 账号信息、版本与健康（`/healthz`、`/readyz`）、MCP 接入片段、Grafana 地址（本地配置）、主题切换、快捷入口 | `GET /api/me`、`GET /healthz`、`GET /readyz` | 成员 | `console.spec`（主题切换 + 健康区） | Grafana 基础地址仅存浏览器本地，缺服务端下发（P2） |
@@ -31,7 +33,7 @@
 
 ## 3. 审计动作标签覆盖
 
-后端契约 `internal/audit/contract.go` 共 23 个 action；前端 `web/src/lib/labels.ts` 的 `AUDIT_ACTION_OPTIONS` 已全部覆盖，审计页筛选下拉与列表标签复用同一份映射。
+后端契约 `internal/audit/contract.go` 共 28 个 action；前端 `web/src/lib/labels.ts` 的 `AUDIT_ACTION_OPTIONS` 已全部覆盖，审计页筛选下拉与列表标签复用同一份映射。
 
 | Action | 前端标签 | 触发入口 |
 |---|---|---|
@@ -43,6 +45,8 @@
 | `agent.create` / `agent.update` / `agent.delete` | 新增/更新/删除 Agent | `/agents` 与 `/agents/:id` |
 | `agent.refresh` | 刷新 Agent 卡片 | Agents 列表/详情“刷新卡片” |
 | `agent.access.update` | 更新 Agent 访问控制 | `/agents/:id` → 访问控制 tab |
+| `group.create` / `update` / `delete` | 新建/更新/删除用户组 | `/groups` |
+| `user.role.update` / `user.status.update` | 修改用户角色 / 启用或禁用用户 | `/users` |
 | `lark_app.create` / `update` / `delete` | 新建/更新/删除飞书应用 | `/lark` |
 | `lark_app.enable` / `disable` / `test` | 启用/停用/测试飞书应用 | `/lark` 配置清单 |
 | `mcp.authenticate.success` / `failure` | MCP 认证成功 / 失败 | `/mcp` |
@@ -52,7 +56,7 @@
 
 ## 4. 自动化覆盖清单
 
-### Vitest（12 文件 / 60 用例）
+### Vitest（15 文件 / 77 用例）
 
 | 文件 | 用例 | 覆盖点 |
 |---|---|---|
@@ -63,17 +67,21 @@
 | `src/components/agents/McpServersPanel.test.tsx` | 2 | 编辑名称/URL/enabled、Headers 留空保留、Headers 覆盖 |
 | `src/components/audit/AuditFilterBar.test.tsx` | 2 | 筛选草稿与统一应用、重置 |
 | `src/components/credentials/TokenRevealDialog.test.tsx` | 2 | 一次性令牌展示/复制、列表不回显 |
+| `src/lib/schemas.test.ts` | 4 | 用户组列表/详情的兼容解析、带组条目的 ACL、缺省字段默认值 |
+| `src/pages/GroupsPage.test.tsx` | 6 | 列表与默认徽标、新建（默认 + 成员）、编辑保留成员、表格默认开关、删除级联提示、重名 409 |
+| `src/pages/UsersPage.test.tsx` | 5 | 角色/状态渲染与本人保护、升角色、禁用确认、启用、最后管理员 400 |
 | `src/lib/{api,audit,sse}.test.ts` | 9 / 4 / 11 | 请求信封与错误、审计查询串、SSE 解析 |
 
 ### Playwright（`e2e/tests/console.spec.ts`，`E2E_UI=1`）
 
 | 用例 | 覆盖 |
 |---|---|
-| 路由矩阵无页面错误 | `/`、`/agents`、`/agents/:id`、`/lark`、`/credentials`、`/audit`、`/observability`、`/settings`、`/404` 逐路由断言无 `pageerror` / `console.error` |
+| 路由矩阵无页面错误 | `/`、`/agents`、`/agents/:id`、`/lark`、`/credentials`、`/groups`、`/users`、`/audit`、`/observability`、`/settings`、`/404` 逐路由断言无 `pageerror` / `console.error` |
 | 未登录守卫 | `/login` 渲染、访问受保护路由跳转 `/login` |
 | Agents 增删改 | UI 创建 → 编辑名称 → 删除，均校验列表变化 |
 | Chat 发送/重命名/删除 | 发送消息收到 echo、行内重命名（PATCH）、删除会话 |
 | 访问控制 | Agent 详情 →「访问控制」tab → 切 `restricted` → 搜索并加入当前管理员 → `PUT /api/agents/{id}/access` 200 + toast；后台恢复 `open` 保持夹具干净；返回 Agents 列表断言「受限」徽标 |
+| 用户组生命周期 | `/groups` 建组（默认开关 + 成员）→ Agent 访问控制把组加入白名单（`PUT …/access` 含 `allow_group_ids`）→ 回 `/groups` 删除（确认框显示 `1 个 Agent` 级联提示）→ 恢复 Agent `open` |
 | 飞书假应用编辑 + 绑定 | API 创建 `enabled:false` 假应用 → UI 编辑改名并勾选绑定 Agent → PATCH 200 + toast，请求体含 `app_id`、`agent_ids`、`default_agent_id` |
 | 飞书测试消息错误 | `page.route` 桩 `test-message` 返回 502 → 断言界面展示后端 `message` |
 | 凭证 | 创建令牌、一次性展示 `ahub_…`、撤销后消失 |
@@ -81,6 +89,9 @@
 | 可观测 / 设置 | 时间范围预设切换、主题深色切换与健康区渲染 |
 
 ## 5. 已知缺口 / TODO（P2）
+
+默认组的自动授权在浏览器 e2e 中用一次 dev 登录验证「新用户 → 默认组成员」；成员视角的 Agent 403 仍由 Go service/handler 测试与 Vitest 覆盖（管理员会话绕过 ACL）。
+
 
 1. ~~ACL e2e 断言~~ **已补（T9b）**：访问控制 tab 保存 `PUT /api/agents/{id}/access` 200 + toast、Agents 列表「受限」徽标已加入 `console.spec`。成员访问受限 Agent 的 403 空态、撤销后 Chat 提示/禁发属成员视角（管理员放行），由 `AgentAccessPanel.test`（Vitest）+ Go chat/MCP 403 测试覆盖，不再造 member 浏览器会话。
 2. ~~飞书多 Agent e2e~~ **已补（T9b）**：`agent_ids` PATCH 往返、绑定 Agent、`test-message` 502 错误提示已加入 `console.spec`。`/agents`、`/agent` 命令与未绑定 `enable` 400 在飞书消息侧，由 `internal/lark` Go handler 测试覆盖，浏览器 E2E 不可达。

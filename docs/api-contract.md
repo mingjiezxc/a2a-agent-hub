@@ -99,9 +99,10 @@ Agent object (never includes secrets):
 | GET | `/api/agents` | — | admin sees all; members see only agents their ACL allows |
 | POST | `/api/agents` | `{ "name"?, "description"?, "url", "auth": { "type": "none\|bearer\|header", "header_name"?, "token"? } }` | admin; fetches card synchronously (15s), saves even on failure with `status=error` |
 | GET | `/api/agents/{id}` | — | includes `card` raw object; a member without access gets 403 `无权访问该 Agent` |
-| GET | `/api/agents/{id}/access` | — | admin; returns `{ "mode", "allow": [UserBrief], "deny": [UserBrief] }` |
-| PUT | `/api/agents/{id}/access` | `{ "mode": "open\|restricted", "allow_user_ids": [...], "deny_user_ids": [...] }` | admin; replaces the whole policy in one transaction |
+| GET | `/api/agents/{id}/access` | — | admin; returns `{ "mode", "allow": [UserBrief], "deny": [UserBrief], "allow_groups": [GroupBrief], "deny_groups": [GroupBrief] }` |
+| PUT | `/api/agents/{id}/access` | `{ "mode": "open\|restricted", "allow_user_ids": [...], "deny_user_ids": [...], "allow_group_ids": [...], "deny_group_ids": [...] }` | admin; replaces the whole policy in one transaction |
 | GET | `/api/users?q=&limit=` | — | admin user picker; `q` matches name/email/open_id/union_id/lark_user_id; default 200, max 500; returns `{ "items": [UserBrief] }` |
+| PATCH | `/api/users/{id}` | `{ "role"?: "admin\|member", "status"?: "active\|disabled" }` | admin; at least one field; returns `UserBrief` |
 | PATCH | `/api/agents/{id}` | same as create, all optional; `auth.token` omitted = keep | admin |
 | DELETE | `/api/agents/{id}` | `?cascade=true` | admin; 409 unless `cascade=true` is explicit |
 | POST | `/api/agents/{id}/refresh` | — | admin; re-resolve card |
@@ -124,6 +125,15 @@ by the web console, the Lark bot and the MCP gateway.
 - `allow_user_ids` and `deny_user_ids` are each capped at 500, trimmed and
   de-duplicated; every id must exist (400 on unknown users). The same user in
   both lists is rejected (400 `同一用户不能同时出现在白名单和黑名单中`).
+- Group entries (`allow_group_ids` / `deny_group_ids`, each capped at 500) are
+  evaluated by expanding the caller's memberships: a user allowed by **any**
+  group entry (or a direct entry) is allowed, and a deny entry on **either** the
+  user or a group they belong to rejects. The same group in both lists is
+  rejected (400 `同一用户组不能同时出现在白名单和黑名单中`); a user being in an
+  allow group while being denied directly is a legitimate override, not an error.
+  A user who is later added to an allow group gains access immediately.
+- `PUT` replaces the whole policy: omitting a list stores it as empty. Publish the
+  console and the server together — an older console would clear the group lists.
 - `allow`/`deny` entries are returned as `UserBrief`:
 
 ```json
@@ -136,6 +146,12 @@ by the web console, the Lark bot and the MCP gateway.
 `union_id` is the cross-app identity; `lark_user_id` is the tenant Lark user id
 when known. `open_id` is retained for display/compatibility but is **not** an
 identity. `GET /api/users?q=` matches all three case-insensitively.
+
+`GroupBrief` is the compact group projection used by the ACL lists:
+
+```json
+{ "id": "grp_...", "name": "研发组", "member_count": 3 }
+```
 
 - Denied web chat: `POST /api/conversations` and
   `POST /api/conversations/{id}/turns` return 403
@@ -151,6 +167,60 @@ identity. `GET /api/users?q=` matches all three case-insensitively.
   `你没有权限使用该飞书应用绑定的 Agent，请联系管理员授权` and no turn starts.
 - Every policy change writes an `agent.access.update` audit entry with the
   mode, both counts and the user ids.
+
+## Users (admin)
+
+`PATCH /api/users/{id}` changes a user's role and/or status and returns the
+updated `UserBrief`. Rules:
+
+- at least one field is required (400 `没有需要更新的字段`);
+- `role` must be `admin` or `member` (400 `角色必须为 admin 或 member`), `status`
+  must be `active` or `disabled` (400 `状态必须为 active 或 disabled`);
+- an admin cannot demote or disable themselves (400
+  `不能取消自己的管理员权限或禁用自己`);
+- the last active administrator cannot be demoted or disabled (400
+  `至少保留一名启用状态的管理员`);
+- disabling a user revokes their live sessions immediately; their next request
+  with an old cookie is `401`;
+- a request that changes nothing returns the current user and writes no audit row;
+- every changed field writes `user.role.update` / `user.status.update` with
+  `{ "from", "to" }`.
+
+## User groups (admin)
+
+Groups are reusable sets of users referenced by agent ACLs. A group flagged
+`is_default` receives every **newly created** hub user (Lark OAuth first login,
+Lark bot first contact, dev login) — this is how a fresh Feishu user is
+authorized without a manual step. Existing users are never backfilled, and a
+user removed from a default group is not re-added by a later login.
+
+| Method | Path | Body | Notes |
+|---|---|---|---|
+| GET | `/api/groups` | — | admin; `{ "items": [GroupView] }`, ordered by name, no `members` |
+| POST | `/api/groups` | `{ "name", "description"?, "is_default"?, "member_ids"? }` | admin; 201 `GroupView` with `members` |
+| GET | `/api/groups/{id}` | — | admin; `GroupView` with `members` |
+| PATCH | `/api/groups/{id}` | `{ "name"?, "description"?, "is_default"?, "member_ids"? }` | admin; `member_ids` replaces the whole set when present |
+| DELETE | `/api/groups/{id}` | — | admin; `{ "deleted": true, "agents_affected": N }` |
+
+```json
+{ "id": "grp_...", "name": "研发组", "description": "平台研发", "is_default": true,
+  "member_count": 2, "agent_count": 1, "members": [UserBrief],
+  "created_at": "...", "updated_at": "..." }
+```
+
+- `name` is required, at most 64 characters; names are unique case-insensitively
+  (409 `已存在同名用户组`). `description` is at most 200 characters.
+- `member_ids` is capped at 500, trimmed and de-duplicated; every id must exist
+  (400 `所选用户不存在或已被删除: ...`).
+- Deleting a group cascades: its entries disappear from every agent ACL and its
+  memberships are removed. `agents_affected` reports how many ACL entries went
+  with it, so the console can warn before the click.
+- Automatic memberships (default groups) carry no `created_by`; that is the
+  marker distinguishing them from admin-added members. They are not audited
+  separately — the user's `auth.login.success` row is the trail.
+- Every management call writes `group.create` / `group.update` / `group.delete`
+  with `{ "name", "is_default", "member_count", "member_ids" }` (delete adds
+  `agent_count`).
 
 MCP server object:
 

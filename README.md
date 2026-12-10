@@ -25,8 +25,19 @@ MCP clients ──┘        │                  └─ upstream MCP tools
   token usage, cancellation, history, and `INPUT_REQUIRED` continuation.
 - **Per-agent access control** — each agent is `open` (everyone, deny list
   wins) or `restricted` (allow list only), configured from the agent detail
-  page. Admins always pass; the same policy gates the web console, Lark bot
-  and MCP gateway, and every change is audited.
+  page with **user groups and individual users** combined: a direct or
+  group-inherited `deny` rejects, any `allow` admits, admins always pass. The
+  same policy gates the web console, Lark bot and MCP gateway, and every change
+  is audited.
+- **User groups + default groups** — reusable groups with members, managed from
+  the console and referenced by agent ACLs. A group marked **default** is joined
+  automatically by every newly created user (Lark OAuth first login, Lark bot
+  first contact, dev login), so a fresh Feishu user is authorized as soon as
+  they appear — no manual step, no backfill of existing users.
+- **User management** — admins can promote/demote members and enable/disable
+  accounts from the console; disabling revokes live sessions immediately, an
+  admin cannot lock themselves out, and the last active administrator is
+  protected.
 - **Lark OAuth** — sign in with a Lark/Feishu app; server-side sessions, CSRF,
   admin/member roles, and an append-only auth/management audit trail.
 - **Lark bots** — register an app bot, bind it to one or more agents, receive
