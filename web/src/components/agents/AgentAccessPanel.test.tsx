@@ -1,0 +1,238 @@
+import { describe, expect, it, vi } from 'vitest'
+import { fireEvent, screen, waitFor } from '@testing-library/react'
+import { AgentAccessPanel } from './AgentAccessPanel'
+import AgentsPage from '../../pages/AgentsPage'
+import ChatPage from '../../pages/ChatPage'
+import { agentSchema, conversationSchema } from '../../lib/schemas'
+import { jsonResponse, renderWithProviders, urlOf } from '../../test/harness'
+
+const ZHANG = {
+  id: 'u_1',
+  open_id: 'ou_zhang',
+  name: '张三',
+  email: 'zhangsan@example.com',
+  avatar_url: '',
+  role: 'member',
+  source: 'lark',
+  status: 'active',
+  created_at: '2026-12-01T00:00:00Z',
+  last_login_at: null,
+}
+const LI = {
+  id: 'u_2',
+  open_id: 'ou_li',
+  name: '李四',
+  email: 'lisi@example.com',
+  avatar_url: '',
+  role: 'member',
+  source: 'lark',
+  status: 'active',
+  created_at: '2026-12-01T00:00:00Z',
+  last_login_at: null,
+}
+const WANG = {
+  id: 'u_3',
+  open_id: 'ou_wang',
+  name: '王五',
+  email: 'wangwu@example.com',
+  avatar_url: '',
+  role: 'admin',
+  source: 'lark',
+  status: 'active',
+  created_at: '2026-12-01T00:00:00Z',
+  last_login_at: null,
+}
+
+function stubFetch(
+  handler: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response> | Response,
+) {
+  const mock = vi.fn(
+    async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => handler(input, init),
+  )
+  vi.stubGlobal('fetch', mock)
+  return mock
+}
+
+function bodyOf(mock: ReturnType<typeof stubFetch>, method: string): Record<string, unknown> {
+  const call = mock.mock.calls.find((entry) => (entry[1]?.method ?? 'GET') === method)
+  if (!call) throw new Error(`missing ${method} request`)
+  return JSON.parse(String(call[1]?.body)) as Record<string, unknown>
+}
+
+function stubAccess(initial: {
+  mode: string
+  allow?: unknown[]
+  deny?: unknown[]
+}): ReturnType<typeof stubFetch> {
+  return stubFetch((input, init) => {
+    const url = urlOf(input)
+    const method = init?.method ?? 'GET'
+    if (method === 'GET' && url.includes('/api/agents/ag_1/access')) {
+      return jsonResponse({ mode: initial.mode, allow: initial.allow ?? [], deny: initial.deny ?? [] })
+    }
+    if (method === 'GET' && url.includes('/api/users')) {
+      return jsonResponse({ items: [ZHANG, LI, WANG], total: 3 })
+    }
+    if (method === 'PUT' && url.includes('/api/agents/ag_1/access')) {
+      const body = JSON.parse(String(init?.body)) as { mode: string }
+      return jsonResponse({ mode: body.mode, allow: [], deny: [] })
+    }
+    throw new Error(`unhandled ${method} ${url}`)
+  })
+}
+
+describe('AgentAccessPanel', () => {
+  it('saves the selected mode and both user lists', async () => {
+    const mock = stubAccess({ mode: 'open' })
+    renderWithProviders(<AgentAccessPanel agentId="ag_1" />)
+
+    fireEvent.click(await screen.findByRole('radio', { name: /受限/ }))
+
+    fireEvent.change(screen.getByLabelText('搜索用户加入白名单'), {
+      target: { value: '张' },
+    })
+    fireEvent.click(await screen.findByRole('button', { name: '添加 张三 到白名单' }))
+
+    fireEvent.change(screen.getByLabelText('搜索用户加入黑名单'), {
+      target: { value: '李' },
+    })
+    fireEvent.click(await screen.findByRole('button', { name: '添加 李四 到黑名单' }))
+
+    fireEvent.click(screen.getByRole('button', { name: '保存访问控制' }))
+
+    await waitFor(() => expect(mock.mock.calls.some((call) => call[1]?.method === 'PUT')).toBe(true))
+    expect(bodyOf(mock, 'PUT')).toEqual({
+      mode: 'restricted',
+      allow_user_ids: ['u_1'],
+      deny_user_ids: ['u_2'],
+    })
+  })
+
+  it('moves a user between the allow and deny lists instead of duplicating them', async () => {
+    const mock = stubAccess({ mode: 'restricted', allow: [ZHANG], deny: [LI] })
+    renderWithProviders(<AgentAccessPanel agentId="ag_1" />)
+
+    expect(
+      await screen.findByRole('button', { name: '移出黑名单 李四' }),
+    ).toBeInTheDocument()
+
+    fireEvent.change(screen.getByLabelText('搜索用户加入白名单'), {
+      target: { value: '李' },
+    })
+    fireEvent.click(await screen.findByRole('button', { name: '添加 李四 到白名单' }))
+    expect(screen.queryByRole('button', { name: '移出黑名单 李四' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '移出白名单 李四' })).toBeInTheDocument()
+
+    fireEvent.change(screen.getByLabelText('搜索用户加入黑名单'), {
+      target: { value: '张' },
+    })
+    fireEvent.click(await screen.findByRole('button', { name: '添加 张三 到黑名单' }))
+    expect(screen.queryByRole('button', { name: '移出白名单 张三' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '移出黑名单 张三' })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '保存访问控制' }))
+    await waitFor(() => expect(mock.mock.calls.some((call) => call[1]?.method === 'PUT')).toBe(true))
+    expect(bodyOf(mock, 'PUT')).toEqual({
+      mode: 'restricted',
+      allow_user_ids: ['u_2'],
+      deny_user_ids: ['u_1'],
+    })
+  })
+
+  it('explains admin bypass, deny precedence and the empty allow list', async () => {
+    stubAccess({ mode: 'restricted' })
+    renderWithProviders(<AgentAccessPanel agentId="ag_1" />)
+
+    expect(await screen.findByText('管理员始终放行，不受白名单和黑名单限制。')).toBeInTheDocument()
+    expect(screen.getByText('黑名单优先：加入黑名单会覆盖白名单。')).toBeInTheDocument()
+    expect(
+      screen.getByText('受限模式下白名单为空时，除管理员外无人可用。'),
+    ).toBeInTheDocument()
+  })
+})
+
+describe('AgentsPage access badge', () => {
+  it('marks restricted agents with a 受限 badge', async () => {
+    const restricted = agentSchema.parse({
+      id: 'ag_restricted',
+      name: '受限 Agent',
+      status: 'online',
+      access_mode: 'restricted',
+    })
+    const open = agentSchema.parse({
+      id: 'ag_open',
+      name: '开放 Agent',
+      status: 'online',
+      access_mode: 'open',
+    })
+    stubFetch((input) => {
+      const url = urlOf(input)
+      if (url.includes('/api/me')) {
+        return jsonResponse({
+          user: {
+            id: 'u_admin',
+            open_id: 'ou_admin',
+            name: '管理员',
+            avatar_url: '',
+            email: 'admin@example.com',
+            role: 'admin',
+          },
+          csrf_token: 'csrf',
+          features: { dev_login: false, oauth_enabled: true },
+          version: 'test',
+        })
+      }
+      if (url.includes('/api/agents')) return jsonResponse([restricted, open])
+      return jsonResponse(null)
+    })
+
+    renderWithProviders(<AgentsPage />)
+
+    expect(await screen.findByRole('heading', { name: 'Agents' })).toBeInTheDocument()
+    expect(await screen.findByText('受限 Agent')).toBeInTheDocument()
+    expect(screen.getAllByText('受限')).toHaveLength(1)
+  })
+})
+
+describe('ChatPage access denials', () => {
+  it('warns and disables the composer for a conversation whose agent was revoked', async () => {
+    const allowed = agentSchema.parse({ id: 'ag_allowed', name: '可用 Agent', status: 'online' })
+    const revokedConversation = conversationSchema.parse({
+      id: 'conv_1',
+      agent_id: 'ag_revoked',
+      agent_name: '被撤销 Agent',
+      title: '旧会话',
+      last_message: '你好',
+    })
+    stubFetch((input) => {
+      const url = urlOf(input)
+      if (url.includes('/api/conversations/conv_1')) {
+        return jsonResponse({ ...revokedConversation, messages: [] })
+      }
+      if (url.includes('/api/conversations')) return jsonResponse([revokedConversation])
+      if (url.includes('/api/agents')) return jsonResponse([allowed])
+      return jsonResponse(null)
+    })
+
+    renderWithProviders(<ChatPage />, { route: '/?c=conv_1&agent=ag_revoked' })
+
+    expect(await screen.findByText(/已被撤销访问权限/)).toBeInTheDocument()
+    expect(screen.getByLabelText('输入消息')).toBeDisabled()
+  })
+
+  it('explains that no agent is available when the user has no access', async () => {
+    stubFetch((input) => {
+      const url = urlOf(input)
+      if (url.includes('/api/conversations')) return jsonResponse([])
+      if (url.includes('/api/agents')) return jsonResponse([])
+      return jsonResponse(null)
+    })
+
+    renderWithProviders(<ChatPage />)
+
+    expect(
+      await screen.findByText('没有可用的 Agent；请联系管理员授权或添加 Agent'),
+    ).toBeInTheDocument()
+    expect(screen.getByLabelText('输入消息')).toBeDisabled()
+  })
+})

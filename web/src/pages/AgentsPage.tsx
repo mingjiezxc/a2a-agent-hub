@@ -18,7 +18,7 @@ import { formatRelativeTime } from '../lib/format'
 import { agentStatus, authTypeLabel } from '../lib/labels'
 import { useCurrentUser } from '../hooks/use-me'
 import { AgentDialog } from '../components/agents/AgentDialog'
-import { StatusBadge } from '../components/ui/Badge'
+import { Badge, StatusBadge } from '../components/ui/Badge'
 import { Button } from '../components/ui/Button'
 import { ConfirmDialog } from '../components/ui/Dialog'
 import { EmptyState, ErrorState, InlineAlert, Skeleton } from '../components/ui/Feedback'
@@ -271,7 +271,14 @@ export default function AgentsPage() {
                         </a>
                       </td>
                       <td>
-                        <StatusBadge label={statusInfo.label} variant={statusInfo.variant} />
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <StatusBadge label={statusInfo.label} variant={statusInfo.variant} />
+                          {agent.access_mode === 'restricted' ? (
+                            <Badge variant="warning" title="仅白名单用户可用">
+                              受限
+                            </Badge>
+                          ) : null}
+                        </div>
                         {agent.status === 'error' && agent.status_detail ? (
                           <p className="mt-1 hidden max-w-40 truncate text-xs text-danger sm:block" title={agent.status_detail}>
                             {agent.status_detail}

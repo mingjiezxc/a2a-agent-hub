@@ -103,6 +103,7 @@ export const agentSchema = z.object({
   transport: z.string().default(''),
   status: z.string().default('unknown'),
   status_detail: z.string().default(''),
+  access_mode: z.enum(['open', 'restricted']).catch('open'),
   auth_type: z.string().default('none'),
   auth_header_name: z.string().default(''),
   has_auth: boolField,
@@ -129,6 +130,29 @@ export const agentDetailSchema = agentSchema.extend({
 })
 
 export type AgentDetail = z.infer<typeof agentDetailSchema>
+
+export const userSummarySchema = z.object({
+  id: z.string(),
+  open_id: z.string().default(''),
+  name: z.string().default(''),
+  email: z.string().default(''),
+  avatar_url: z.string().default(''),
+  role: z.string().default('member'),
+  source: z.string().default(''),
+  status: z.string().default('active'),
+  created_at: timestamp,
+  last_login_at: timestamp,
+})
+
+export type UserSummary = z.infer<typeof userSummarySchema>
+
+export const agentAccessSchema = z.object({
+  mode: z.enum(['open', 'restricted']).catch('open'),
+  allow: z.preprocess(jsonValue, z.array(userSummarySchema).default([])),
+  deny: z.preprocess(jsonValue, z.array(userSummarySchema).default([])),
+})
+
+export type AgentAccess = z.infer<typeof agentAccessSchema>
 
 export const mcpServerSchema = z.object({
   id: z.string(),
@@ -393,6 +417,12 @@ export const agentListSchema = z.union([
   z.array(agentSchema),
   z.object({ items: z.array(agentSchema) }).transform((value) => value.items),
   z.object({ agents: z.array(agentSchema) }).transform((value) => value.agents),
+])
+
+export const userListSchema = z.union([
+  z.array(userSummarySchema),
+  z.object({ items: z.array(userSummarySchema) }).transform((value) => value.items),
+  z.object({ users: z.array(userSummarySchema) }).transform((value) => value.users),
 ])
 
 export const mcpServerListSchema = z.union([

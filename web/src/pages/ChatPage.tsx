@@ -124,6 +124,13 @@ export default function ChatPage() {
     ''
   const effectiveAgent = agents.find((agent) => agent.id === effectiveAgentId)
   const agentName = activeConversation?.agent_name || effectiveAgent?.name || ''
+  // The agent list is already ACL-filtered by the server: a conversation whose
+  // agent is missing was revoked (or deleted) for this user.
+  const agentRevoked = Boolean(
+    activeConversation?.agent_id &&
+      !agentsQuery.isPending &&
+      !agents.some((agent) => agent.id === activeConversation.agent_id),
+  )
 
   const refetchConversations = conversationsQuery.refetch
   const refetchConversation = conversationQuery.refetch
@@ -234,6 +241,14 @@ export default function ChatPage() {
   async function handleSend() {
     const text = draft.trim()
     if (!text || submitting || streamIsActive) return
+    if (agentRevoked) {
+      notify({
+        title: '无法继续该会话',
+        description: '该会话所属的 Agent 已被撤销访问权限，请联系管理员恢复授权。',
+        variant: 'error',
+      })
+      return
+    }
     if (!effectiveAgentId) {
       notify({
         title: '请先选择 Agent',
@@ -360,7 +375,7 @@ export default function ChatPage() {
           ? effectiveAgent
             ? `当前将发送给 ${effectiveAgent.name}。描述你的任务，Hub 会实时展示回复、工具链与 Token 用量。`
             : '在顶部选择一个 Agent，然后开始对话。'
-          : '需要管理员先在 Agents 页面通过 URL 注册并解析 Agent Card，之后才能开始对话。'}
+          : '没有可用的 Agent；请联系管理员授权或添加 Agent'}
       </p>
 
       {effectiveAgent && effectiveAgent.skills.length ? (
@@ -572,6 +587,14 @@ export default function ChatPage() {
         </aside>
 
         <section className="flex min-w-0 flex-1 flex-col">
+          {agentRevoked ? (
+            <div className="mx-auto w-full max-w-3xl px-4 pt-3 sm:px-6">
+              <InlineAlert tone="danger" title="无法继续该会话">
+                该会话所属的 Agent 已被撤销访问权限，历史消息仍可查看，但无法继续发送。请联系管理员恢复授权。
+              </InlineAlert>
+            </div>
+          ) : null}
+
           {agentsQuery.isError ? (
             <PageScroll>
               <ErrorState
@@ -638,7 +661,7 @@ export default function ChatPage() {
                 onChange={setDraft}
                 onSend={() => void handleSend()}
                 onCancel={() => void handleCancel()}
-                disabled={!effectiveAgentId || submitting}
+                disabled={!effectiveAgentId || submitting || agentRevoked}
                 streaming={streamIsActive}
                 canCancel={Boolean(stream.state.turnId)}
                 cancelling={cancelling}

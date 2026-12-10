@@ -19,6 +19,7 @@ import { agentDetailSchema, agentSchema, type AgentDetail } from '../lib/schemas
 import { formatDateTime } from '../lib/format'
 import { agentStatus, authTypeLabel, toolSource } from '../lib/labels'
 import { useCurrentUser } from '../hooks/use-me'
+import { AgentAccessPanel } from '../components/agents/AgentAccessPanel'
 import { AgentDialog } from '../components/agents/AgentDialog'
 import { McpServersPanel } from '../components/agents/McpServersPanel'
 import { Badge, StatusBadge } from '../components/ui/Badge'
@@ -256,6 +257,7 @@ export default function AgentDetailPage() {
               {agent.mcp_server_count ? ` · ${agent.mcp_server_count}` : ''}
             </TabsTrigger>
           ) : null}
+          {isAdmin ? <TabsTrigger value="access">访问控制</TabsTrigger> : null}
         </TabsList>
 
         <TabsContent value="overview" className="mt-4">
@@ -416,6 +418,12 @@ export default function AgentDetailPage() {
         {isAdmin ? (
           <TabsContent value="mcp" className="mt-4">
             <McpServersPanel agentId={agentId} />
+          </TabsContent>
+        ) : null}
+
+        {isAdmin ? (
+          <TabsContent value="access" className="mt-4">
+            <AgentAccessPanel agentId={agentId} />
           </TabsContent>
         ) : null}
       </Tabs>
