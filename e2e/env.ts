@@ -8,6 +8,12 @@ export const repoRoot = resolve(e2eDir, '..')
 
 export const e2eDisabled = process.env.E2E === '0'
 
+/**
+ * PostgreSQL DSN used by the E2E hub (TimescaleDB required). Decrypt
+ * `.deploy/pg_e2e_dsn.genc` with genc and export it as E2E_DATABASE_URL.
+ */
+export const e2eDatabaseURL = (process.env.E2E_DATABASE_URL ?? '').trim()
+
 export const hubPort = Number(process.env.E2E_HUB_PORT ?? 18789)
 export const hubURL = process.env.E2E_HUB_URL ?? `http://127.0.0.1:${hubPort}`
 

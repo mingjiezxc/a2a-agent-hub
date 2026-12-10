@@ -28,6 +28,8 @@ RUN apk add --no-cache ca-certificates tzdata \
     && mkdir -p /data && chown hub:hub /data
 COPY --from=gobuild /out/a2a-agent-hub /usr/local/bin/a2a-agent-hub
 USER 10001
+# DATABASE_URL (PostgreSQL DSN) is supplied through the env file; DB_PATH stays
+# as the SQLite path used by the migration tool and the rollback image.
 ENV APP_ADDR=:8788 \
     DB_PATH=/data/a2a.db
 EXPOSE 8788

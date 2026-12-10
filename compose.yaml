@@ -7,6 +7,9 @@ services:
     image: a2a-agent-hub:local
     container_name: a2a-agent-hub
     restart: unless-stopped
+    # DATABASE_URL (PostgreSQL/TimescaleDB, rendered from genc) comes from the
+    # env file and is the default store; /data keeps the SQLite file for the
+    # migration tool and the rollback path.
     env_file:
       - ${ENV_FILE:-.env}
     ports:

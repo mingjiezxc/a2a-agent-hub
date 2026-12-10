@@ -1,12 +1,27 @@
 #!/usr/bin/env bash
 # Render the local deployment env file from genc-encrypted secrets.
 # Never prints secret values. Output: .deploy/env (0600).
+#
+# Usage: render-env.sh [app_key.genc] [lark_secret.genc] [out] [pg_dsn.genc]
+# When the PostgreSQL DSN file exists, DATABASE_URL is written (the default
+# store); otherwise DB_PATH is kept for the SQLite rollback path.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 key_file="${1:-.deploy/app_encryption_key.genc}"
 secret_file="${2:-.deploy/lark_app_secret.genc}"
 out="${3:-.deploy/env}"
+pg_dsn_file="${4:-.deploy/pg_dsn.genc}"
+
+db_env="DB_PATH=/data/a2a.db"
+if [[ -f "$pg_dsn_file" ]]; then
+  pg_dsn="$(genc dec < "$pg_dsn_file")"
+  if [[ -z "$pg_dsn" ]]; then
+    echo "failed to decrypt $pg_dsn_file" >&2
+    exit 1
+  fi
+  db_env="DATABASE_URL=${pg_dsn}"
+fi
 
 app_key="$(genc dec < "$key_file")"
 lark_secret="$(genc dec < "$secret_file")"
@@ -20,7 +35,7 @@ cat > "$out" <<ENV
 APP_ENV=production
 APP_ADDR=:8788
 PUBLIC_BASE_URL=https://a2a.majorc.eu.org
-DB_PATH=/data/a2a.db
+${db_env}
 LOG_LEVEL=info
 TRUST_PROXY=true
 AUTH_DEV_LOGIN=0

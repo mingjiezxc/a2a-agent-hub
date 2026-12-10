@@ -1,7 +1,4 @@
 import { randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
 import { defineConfig, devices } from '@playwright/test'
 
 import {
@@ -9,26 +6,32 @@ import {
   devAgentURL,
   devMCPPort,
   devMCPURL,
+  e2eDatabaseURL,
   e2eDisabled,
   hubPort,
   hubURL,
   repoRoot,
 } from './env'
 
-// Each run gets a throwaway SQLite database and a fresh encryption key unless
-// the caller pins them. The hub derives MCP_PUBLIC_URL from PUBLIC_BASE_URL but
-// we set it explicitly to keep the endpoint obvious in the MCP smoke output.
-const dataDir = process.env.E2E_DATA_DIR
-  ? resolve(process.env.E2E_DATA_DIR)
-  : mkdtempSync(join(tmpdir(), 'a2a-hub-e2e-'))
-if (!existsSync(dataDir)) {
-  mkdirSync(dataDir, { recursive: true })
+// The E2E hub runs against PostgreSQL/TimescaleDB like production. The DSN is
+// never the SQLite path: decrypt `.deploy/pg_e2e_dsn.genc` with genc and export
+// E2E_DATABASE_URL (E2E=0 disables the suite entirely).
+if (!e2eDisabled && !e2eDatabaseURL) {
+  throw new Error(
+    'E2E_DATABASE_URL is required: decrypt .deploy/pg_e2e_dsn.genc with genc and export it (use E2E=0 to disable the suite).',
+  )
 }
+
+// e2e/scripts/run.sh resets the schema when E2E_DB_RESET=1 before starting the
+// hub, so every run starts from an empty database with freshly applied
+// PostgreSQL migrations. The hub derives MCP_PUBLIC_URL from PUBLIC_BASE_URL but
+// we set it explicitly to keep the endpoint obvious in the MCP smoke output.
 const hubEnv: Record<string, string> = {
   APP_ENV: 'development',
   APP_ADDR: `127.0.0.1:${hubPort}`,
   PUBLIC_BASE_URL: hubURL,
-  DB_PATH: join(dataDir, 'e2e.db'),
+  DATABASE_URL: e2eDatabaseURL,
+  E2E_DB_RESET: '1',
   AUTH_DEV_LOGIN: '1',
   APP_ENCRYPTION_KEY:
     process.env.APP_ENCRYPTION_KEY ?? randomBytes(32).toString('base64'),
