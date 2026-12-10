@@ -1,7 +1,7 @@
 # 控制台页面核验矩阵
 
 > 范围：`web/` 控制台全部路由与主要交互。本文件记录**当前已实现能力、后端 API、权限、自动化覆盖**以及已知 P2 缺口。
-> 状态：T9a 前端先行部分（2026-12-10）。写作时后端 T3–T6 尚在开发中；成稿后 T3（Agent ACL API）、T4（Chat/MCP 强制门禁）、T5（飞书多 Agent 绑定）已合并，T6（飞书运行时 ACL）仍在进行。涉及这些能力的 e2e 断言仍以 TODO 保留，待 T6 与完整 e2e 运行补齐。
+> 状态：T9b（2026-12-10）。后端 ACL / 绑定链路已全部合并（T3 `f628285`、T4 `1a5236a`、T5 `716b9e1`、T6 `30af2a1`），console.spec 的 ACL / 绑定 / 测试消息断言已补齐并通过静态加载校验；**完整 e2e 尚未执行**（等后端 `hub.spec` 跑完、端口与 e2e 二进制空闲后再跑 `make web` + `E2E_UI=1 pnpm test`）。
 
 ## 1. 环境与命令
 
@@ -10,7 +10,7 @@
 | 组件/单元测试 | `cd web && pnpm test` | ✅ 10 文件 / 52 用例通过 |
 | 类型检查 | `cd web && pnpm typecheck` | ✅ `tsc -b` 无错误 |
 | 代码规范 | `cd web && pnpm lint` | ✅ ESLint 0 error / 0 warning |
-| 页面 e2e（需浏览器 + 后端） | `cd e2e && E2E_UI=1 pnpm test tests/console.spec.ts` | ⏳ 本阶段只做加载校验（`playwright test --list`，9 个用例可加载），不跑完整套件 |
+| 页面 e2e（需浏览器 + 后端） | `cd e2e && E2E_UI=1 pnpm test tests/console.spec.ts` | ⏳ 已补 ACL / 绑定 / 测试消息断言；本阶段仅做加载校验（`playwright test --list`，11 个用例可加载），完整套件待执行 |
 
 > e2e 说明：`console.spec.ts` 默认 `test.skip`，仅在 `E2E_UI=1` 且 Chromium 已安装时执行；所有写操作使用临时 SQLite（`e2e/playwright.config.ts`），不触碰生产数据。
 
@@ -19,10 +19,10 @@
 | 路由 | 页面能力 | 主要 API | 权限 | 自动化覆盖 | 缺口 / P2 |
 |---|---|---|---|---|---|
 | `/login` | 飞书 OAuth 启动、开发登录、错误/过期提示 | `GET /api/auth/config`、`POST /api/auth/dev-login`、`GET /api/auth/lark/start` | 公开 | `App.test`（未登录跳转/登录页）、`console.spec`（未登录守卫 + 无 console 错误） | — |
-| `/` 对话 | Agent 选择、发送/流式回复、停止/取消、会话新建/**重命名**/删除、撤销访问提示、空态文案 | `GET /api/agents`；`GET/POST /api/conversations`；`GET/PATCH/DELETE /api/conversations/{id}`；`POST /api/conversations/{id}/turns`；`POST /api/turns/{id}/cancel` | 成员（管理员额外看到受限 Agent） | `App.test`；`ConversationPanel.test`（重命名 5 例）；`AgentAccessPanel.test`（撤销提示/空态）；`console.spec`（发送/重命名/删除） | 重命名仅行内键盘（Enter 保存 / Esc 取消）；P2：双击标题、右键菜单、移动端长按 |
-| `/agents` | 列表、搜索、状态筛选、新增、编辑、刷新卡片、删除、**受限徽标** | `GET/POST /api/agents`；`PATCH/DELETE /api/agents/{id}`；`POST /api/agents/{id}/refresh` | 读取：成员；增删改：管理员 | `console.spec`（Agents 增删改）；受限徽标由 `AgentAccessPanel.test` 覆盖 | 受限徽标后端 `access_mode` 已合并（T3）；e2e 断言待完整运行补入 |
-| `/agents/:id` | 概览/技能/接口/原始 Card/能力；MCP Servers 增删改、刷新缓存；**访问控制 tab（管理员）** | `GET /api/agents/{id}`；`GET/POST /api/agents/{id}/mcp-servers`；`PATCH/DELETE /api/mcp-servers/{id}`；`POST /api/mcp-servers/{id}/refresh`；`GET/PUT /api/agents/{id}/access` | 详情读取：成员；MCP/访问控制：管理员 | `McpServersPanel.test`（编辑 2 例）；`AgentAccessPanel.test`（面板 3 例）；`console.spec` 路由矩阵 | 访问控制后端 T3/T4 已合并，e2e 断言待完整运行补入；MCP Headers 只能覆盖、不能显式清空（P2：新增“清除 Headers”动作） |
-| `/lark` | 应用列表/添加/编辑（多 Agent、默认 Agent、品牌、`app_id`）/测试连接/**发送测试消息**/启用/停用/重启/配置清单 | `GET/POST /api/lark/apps`；`PATCH/DELETE /api/lark/apps/{id}`；`POST /api/lark/apps/{id}/{test,test-message,enable,disable,restart}` | 管理员（`AdminGate`） | `LarkAppDialog.test`（9 例）；`console.spec` 假应用编辑保存（PATCH 200 + toast） | 多 Agent 绑定后端 T5 已合并，假应用编辑断言待完整运行验证；未绑定 enable 400、`/agents`/`/agent` 运行时断言待 T6 |
+| `/` 对话 | Agent 选择、发送/流式回复、停止/取消、会话新建/**重命名**/删除、撤销访问提示、空态文案 | `GET /api/agents`；`GET/POST /api/conversations`；`GET/PATCH/DELETE /api/conversations/{id}`；`POST /api/conversations/{id}/turns`；`POST /api/turns/{id}/cancel` | 成员（管理员额外看到受限 Agent） | `App.test`；`ConversationPanel.test`（重命名 5 例）；`AgentAccessPanel.test`（撤销提示/空态/无可用 Agent）；`console.spec`（发送/重命名/删除） | 重命名仅行内键盘（Enter 保存 / Esc 取消）；P2：双击标题、右键菜单、移动端长按。成员被撤销时的 banner/禁发是成员视角（管理员 ACL 放行），浏览器 e2e 不造 member 会话，由 `AgentAccessPanel.test` + Go chat 403 测试覆盖 |
+| `/agents` | 列表、搜索、状态筛选、新增、编辑、刷新卡片、删除、**受限徽标** | `GET/POST /api/agents`；`PATCH/DELETE /api/agents/{id}`；`POST /api/agents/{id}/refresh` | 读取：成员；增删改：管理员 | `console.spec`（Agents 增删改 + 受限徽标）；受限徽标另有 `AgentAccessPanel.test` 覆盖 | — |
+| `/agents/:id` | 概览/技能/接口/原始 Card/能力；MCP Servers 增删改、刷新缓存；**访问控制 tab（管理员）** | `GET /api/agents/{id}`；`GET/POST /api/agents/{id}/mcp-servers`；`PATCH/DELETE /api/mcp-servers/{id}`；`POST /api/mcp-servers/{id}/refresh`；`GET/PUT /api/agents/{id}/access` | 详情读取：成员；MCP/访问控制：管理员 | `McpServersPanel.test`（编辑 2 例）；`AgentAccessPanel.test`（面板 3 例）；`console.spec` 访问控制 tab（切 restricted → 加白名单 → `PUT …/access` 200 + toast → Agents 列表「受限」徽标） | MCP Headers 只能覆盖、不能显式清空（P2：新增“清除 Headers”动作） |
+| `/lark` | 应用列表/添加/编辑（多 Agent、默认 Agent、品牌、`app_id`）/测试连接/**发送测试消息**/启用/停用/重启/配置清单 | `GET/POST /api/lark/apps`；`PATCH/DELETE /api/lark/apps/{id}`；`POST /api/lark/apps/{id}/{test,test-message,enable,disable,restart}` | 管理员（`AdminGate`） | `LarkAppDialog.test`（9 例）；`console.spec` 假应用编辑 + 绑定 Agent（PATCH body 含 `app_id`/`agent_ids`/`default_agent_id`）+ `test-message` 502 桩错误提示 | `/agents`、`/agent` 运行时属于飞书消息侧，浏览器 e2e 无法触达，由 `internal/lark` Go handler 测试覆盖；未绑定 `enable` 400 同样由 Go 测试覆盖 |
 | `/credentials` | 创建令牌、一次性展示/复制、撤销、作用域说明 | `GET/POST /api/credentials`；`DELETE /api/credentials/{id}` | 成员（仅自己的令牌） | `TokenRevealDialog.test`（2 例）；`console.spec`（创建/一次性展示/撤销） | — |
 | `/audit` | 动作/结果/操作者/日期筛选、分页、详情展开、CSV 导出 | `GET /api/audit`；`GET /api/audit/export.csv` | 管理员（`AdminGate`） | `AuditFilterBar.test`（2 例）；`console.spec`（筛选 + CSV href 携带筛选） | 筛选/分页未写入 URL 深链接（P2） |
 | `/observability` | 时间范围预设、Agent/用户筛选、KPI、按 Agent/工具/用户聚合、事件表 | `GET /api/usage/summary`；`GET /api/usage/events` | 成员（服务端按权限过滤） | `console.spec`（预设切换 + 聚合区渲染） | 事件游标未写入 URL（P2） |
@@ -73,18 +73,21 @@
 | 未登录守卫 | `/login` 渲染、访问受保护路由跳转 `/login` |
 | Agents 增删改 | UI 创建 → 编辑名称 → 删除，均校验列表变化 |
 | Chat 发送/重命名/删除 | 发送消息收到 echo、行内重命名（PATCH）、删除会话 |
-| 飞书假应用编辑保存 | API 创建 `enabled:false` 假应用 → UI 编辑保存断言 PATCH 200 + toast + 请求体含 `app_id` |
+| 访问控制 | Agent 详情 →「访问控制」tab → 切 `restricted` → 搜索并加入当前管理员 → `PUT /api/agents/{id}/access` 200 + toast；后台恢复 `open` 保持夹具干净；返回 Agents 列表断言「受限」徽标 |
+| 飞书假应用编辑 + 绑定 | API 创建 `enabled:false` 假应用 → UI 编辑改名并勾选绑定 Agent → PATCH 200 + toast，请求体含 `app_id`、`agent_ids`、`default_agent_id` |
+| 飞书测试消息错误 | `page.route` 桩 `test-message` 返回 502 → 断言界面展示后端 `message` |
 | 凭证 | 创建令牌、一次性展示 `ahub_…`、撤销后消失 |
 | 审计 | 按 `agent.create` 过滤、CSV 链接携带筛选参数 |
 | 可观测 / 设置 | 时间范围预设切换、主题深色切换与健康区渲染 |
 
 ## 5. 已知缺口 / TODO（P2）
 
-1. **ACL e2e 断言（T3/T4 已合并，待 T9b 补用例）**：访问控制 tab 保存 `PUT /api/agents/{id}/access`、Agents 列表“受限”徽标、成员访问受限 Agent 的 403 空态、撤销后的 Chat 提示与发送禁用。
-2. **飞书多 Agent e2e（T5 已合并，运行时断言待 T6）**：PATCH `agent_ids` 往返、未绑定 `enable` 400、`/agents`、`/agent` 命令、测试消息错误桩。
-3. **MCP Headers 显式清空**：当前“留空 = 保留”，无法清空已配置 Headers；后续可加“清除 Headers”开关。
-4. **会话重命名交互**：仅行内 Enter/Esc；未提供双击/右键/移动端长按入口。
-5. **筛选状态不可分享**：`/audit` 与 `/observability` 的筛选/游标未写入 URL，刷新后丢失。
-6. **Grafana 基础地址**：仅浏览器本地存储，缺少服务端配置端点；`VITE_GRAFANA_BASE_URL` 需构建期注入。
-7. **用户管理页**：按实施计划第 7 节不做角色修改 UI，仅 ACL 用户选择器。
-8. **不做**：生产部署、域名/证书变更、A2A 入站 ACL、飞书 OAuth 登录/租户白名单改造。
+1. ~~ACL e2e 断言~~ **已补（T9b）**：访问控制 tab 保存 `PUT /api/agents/{id}/access` 200 + toast、Agents 列表「受限」徽标已加入 `console.spec`。成员访问受限 Agent 的 403 空态、撤销后 Chat 提示/禁发属成员视角（管理员放行），由 `AgentAccessPanel.test`（Vitest）+ Go chat/MCP 403 测试覆盖，不再造 member 浏览器会话。
+2. ~~飞书多 Agent e2e~~ **已补（T9b）**：`agent_ids` PATCH 往返、绑定 Agent、`test-message` 502 错误提示已加入 `console.spec`。`/agents`、`/agent` 命令与未绑定 `enable` 400 在飞书消息侧，由 `internal/lark` Go handler 测试覆盖，浏览器 E2E 不可达。
+3. **完整 e2e 待执行**：`make web` + `cd e2e && E2E_UI=1 pnpm test` 需在后端 `hub.spec` 运行结束、端口/二进制空闲后由 lead 统一触发；本文件届时补「实际执行结果」列。
+4. **MCP Headers 显式清空**：当前“留空 = 保留”，无法清空已配置 Headers；后续可加“清除 Headers”开关。
+5. **会话重命名交互**：仅行内 Enter/Esc；未提供双击/右键/移动端长按入口。
+6. **筛选状态不可分享**：`/audit` 与 `/observability` 的筛选/游标未写入 URL，刷新后丢失。
+7. **Grafana 基础地址**：仅浏览器本地存储，缺少服务端配置端点；`VITE_GRAFANA_BASE_URL` 需构建期注入。
+8. **用户管理页**：按实施计划第 7 节不做角色修改 UI，仅 ACL 用户选择器。
+9. **不做**：生产部署、域名/证书变更、A2A 入站 ACL、飞书 OAuth 登录/租户白名单改造。

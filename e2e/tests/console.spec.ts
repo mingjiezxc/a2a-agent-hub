@@ -18,14 +18,13 @@ import { devAgentURL, e2eDisabled, hubURL } from '../env'
  * Opt-in because it needs Chromium + the dev login secret used by the e2e
  * harness: `cd e2e && E2E_UI=1 pnpm test tests/console.spec.ts`.
  *
- * TODO(T9b): add ACL assertions — access-control tab save, “受限” badge, member
- * 403 empty states and revoked-conversation composer disabled. The T3/T4
- * endpoints are merged, but these cases still need a full e2e run (T6 lark
- * runtime ACL is the remaining backend task).
- * TODO(T6): cover `/agents` and `/agent` inside Lark once the runtime resolver is
- * merged; those tests need a real (fake-credentialed) app plus a chat fixture.
- * The fake Lark app edit below asserts the T5 `agent_ids` PATCH field; it is
- * written against the merged DTO and will be validated by the next full run.
+ * Access control is covered by the “restricts an agent…” test below (admin
+ * session, T3/T4). The revoked-conversation composer state is a member-only view
+ * (admins bypass ACL), so it is covered by Vitest (AgentAccessPanel.test) plus
+ * the Go chat 403 tests instead of a browser fixture. Lark `/agents` and
+ * `/agent` command handling happens on the Feishu event side and is covered by
+ * internal/lark handler tests; the browser tests cover bindings, the edit PATCH
+ * and test-message errors.
  */
 test.skip(e2eDisabled, 'E2E=0 disables the end-to-end suite')
 
@@ -91,6 +90,10 @@ test.describe.serial('console page audit', () => {
   let fakeLarkAppId = ''
   let fakeLarkAppName = ''
   let fakeLarkAppKey = ''
+  let fakeLarkMsgAppId = ''
+  let fakeLarkMsgAppName = ''
+  let adminUserId = ''
+  let adminName = ''
   let createdBaseAgent = false
 
   function mutate(path: string, payload: unknown) {
@@ -117,6 +120,11 @@ test.describe.serial('console page audit', () => {
       csrf = state.cookies.find((cookie) => cookie.name === 'a2a_csrf')?.value ?? ''
     }
     expect(csrf, 'GET /api/me must expose a CSRF token for mutating calls').not.toBe('')
+
+    adminUserId = me.user?.id ?? ''
+    adminName = me.user?.name ?? ''
+    expect(adminUserId, 'GET /api/me must expose the admin user id').not.toBe('')
+    expect(adminName, 'GET /api/me must expose the admin user name').not.toBe('')
 
     // `agents.url` is unique. hub.spec.ts may have registered the dev-agent
     // already (file order is not guaranteed), so reuse it when present and only
@@ -154,6 +162,20 @@ test.describe.serial('console page audit', () => {
       }),
     )
     fakeLarkAppId = app.id
+
+    // A second fake app keeps the test-message error path independent from the
+    // binding/PATCH test above.
+    fakeLarkMsgAppName = `Console Msg ${Date.now()}`
+    const msgApp = await readData<any>(
+      await mutate('/api/lark/apps', {
+        name: fakeLarkMsgAppName,
+        app_id: `cli_console_msg_${Date.now()}`,
+        app_secret: 'e2e-fake-secret',
+        mode: 'ws',
+        enabled: false,
+      }),
+    )
+    fakeLarkMsgAppId = msgApp.id
   })
 
   test.afterAll(async () => {
@@ -166,9 +188,9 @@ test.describe.serial('console page audit', () => {
         })
         .catch(() => undefined)
     }
-    if (fakeLarkAppId) {
+    for (const appId of [fakeLarkAppId, fakeLarkMsgAppId].filter(Boolean)) {
       await api
-        .delete(`/api/lark/apps/${fakeLarkAppId}`, {
+        .delete(`/api/lark/apps/${appId}`, {
           headers: { 'X-CSRF-Token': csrf },
         })
         .catch(() => undefined)
@@ -283,7 +305,52 @@ test.describe.serial('console page audit', () => {
     expect(errors).toEqual([])
   })
 
-  test('edits a fake lark app and saves through PATCH', async ({ page }) => {
+  test('restricts an agent from the access panel and shows the restricted badge', async ({
+    page,
+  }) => {
+    await authenticate(page)
+    const errors = collectPageErrors(page)
+
+    await page.goto(`/agents/${baseAgentId}`)
+    await expect(page.getByRole('heading', { name: baseAgentName })).toBeVisible()
+
+    await page.getByRole('tab', { name: '访问控制' }).click()
+    await page.getByRole('radio', { name: /受限/ }).check()
+    await page.getByLabel('搜索用户加入白名单').fill(adminName)
+    await page.getByRole('button', { name: `添加 ${adminName} 到白名单` }).click()
+
+    const putResponse = page.waitForResponse(
+      (response) =>
+        response.request().method() === 'PUT' &&
+        response.url().includes(`/api/agents/${baseAgentId}/access`),
+    )
+    await page.getByRole('button', { name: '保存访问控制' }).click()
+
+    const response = await putResponse
+    expect(response.status(), await response.text()).toBe(200)
+    expect(response.request().postDataJSON()).toEqual({
+      mode: 'restricted',
+      allow_user_ids: [adminUserId],
+      deny_user_ids: [],
+    })
+    await expect(page.getByText('访问控制已保存')).toBeVisible()
+
+    await page.goto('/agents')
+    await expect(page.getByRole('heading', { name: 'Agents' })).toBeVisible()
+    await expect(page.getByText('受限').first()).toBeVisible()
+
+    // Restore the fixture: admin bypasses ACL either way, but later specs must
+    // not inherit a restricted agent.
+    const restore = await api.put(`/api/agents/${baseAgentId}/access`, {
+      data: { mode: 'open', allow_user_ids: [], deny_user_ids: [] },
+      headers: { 'X-CSRF-Token': csrf },
+    })
+    expect(restore.status(), await restore.text()).toBe(200)
+
+    expect(errors).toEqual([])
+  })
+
+  test('edits a fake lark app, binds an agent and saves through PATCH', async ({ page }) => {
     await authenticate(page)
     const errors = collectPageErrors(page)
     const renamed = `${fakeLarkAppName} 改`
@@ -299,6 +366,9 @@ test.describe.serial('console page audit', () => {
     await page.getByRole('button', { name: `编辑 ${fakeLarkAppName}` }).click()
     const dialog = page.getByRole('dialog')
     await dialog.getByLabel('应用名称').fill(renamed)
+    await dialog.getByLabel('搜索 Agent').fill(baseAgentName)
+    await dialog.getByRole('checkbox', { name: baseAgentName }).click()
+    await expect(dialog.getByRole('button', { name: `移除 ${baseAgentName}` })).toBeVisible()
     await dialog.getByRole('button', { name: '保存修改' }).click()
 
     const response = await patchResponse
@@ -306,11 +376,48 @@ test.describe.serial('console page audit', () => {
     const body = response.request().postDataJSON()
     expect(body.app_id).toBe(fakeLarkAppKey)
     expect(body.brand).toBeTruthy()
-    // TODO(T5): this field only exists once the multi-agent DTO is merged.
-    expect(body.agent_ids).toEqual([])
+    expect(body.agent_ids).toEqual([baseAgentId])
+    expect(body.default_agent_id).toBe(baseAgentId)
 
     await expect(page.getByText('飞书应用已更新')).toBeVisible()
     await expect(page.getByRole('button', { name: `编辑 ${renamed}` })).toBeVisible()
+
+    expect(errors).toEqual([])
+  })
+
+  test('surfaces the backend error for a lark test message', async ({ page }) => {
+    await authenticate(page)
+    const errors = collectPageErrors(page)
+    const testMessageCalls: string[] = []
+
+    await page.route(`**/api/lark/apps/${fakeLarkMsgAppId}/test-message`, async (route) => {
+      testMessageCalls.push(route.request().method())
+      await route.fulfill({
+        status: 502,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          code: 1006,
+          data: null,
+          message: '发送测试卡片失败：模拟上游错误',
+          trace_id: 'e2e-test-message',
+        }),
+      })
+    })
+
+    await page.goto('/lark')
+    await expect(page.getByRole('heading', { name: '飞书应用' })).toBeVisible()
+
+    const card = page.locator('article').filter({ hasText: fakeLarkMsgAppName })
+    await expect(card).toBeVisible()
+    await card.getByText('配置清单与连接操作').click()
+    await card.getByRole('button', { name: '发送测试消息' }).click()
+
+    const dialog = page.getByRole('dialog')
+    await dialog.getByLabel('chat_id').fill('oc_console_e2e')
+    await dialog.getByRole('button', { name: '发送测试消息' }).click()
+
+    await expect(page.getByText('发送测试卡片失败：模拟上游错误')).toBeVisible()
+    expect(testMessageCalls).toEqual(['POST'])
 
     expect(errors).toEqual([])
   })
