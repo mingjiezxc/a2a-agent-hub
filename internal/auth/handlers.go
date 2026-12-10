@@ -36,6 +36,7 @@ func (s *Service) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/auth/logout", s.handleLogout)
 	mux.Handle("GET /api/me", RequireUser(http.HandlerFunc(s.handleMe)))
 	mux.Handle("GET /api/users", RequireAdmin(http.HandlerFunc(s.handleListUsers)))
+	mux.Handle("PATCH /api/users/{id}", RequireAdmin(http.HandlerFunc(s.handleUpdateUser)))
 }
 
 // userPickerResponse is the admin user picker payload.
@@ -58,6 +59,36 @@ func (s *Service) handleListUsers(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	httpx.WriteJSON(w, http.StatusOK, userPickerResponse{Items: items}, "ok", httpx.TraceID(r.Context()))
+}
+
+func (s *Service) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
+	p, ok := PrincipalFrom(r.Context())
+	if !ok {
+		httpx.WriteError(w, r, apperr.Unauthorized("请先登录"))
+		return
+	}
+	var in UpdateUserInput
+	if err := httpx.DecodeJSON(w, r, &in, 1<<20); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	ip, userAgent := s.requestMeta(r)
+	actorType := "user"
+	if p.Via == "token" {
+		actorType = "token"
+	}
+	brief, err := s.UpdateUser(r.Context(), p.User, r.PathValue("id"), in, UserUpdateMeta{
+		ActorType: actorType,
+		IP:        ip,
+		UserAgent: userAgent,
+		TraceID:   httpx.TraceID(r.Context()),
+	})
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	httpx.WriteJSON(w, http.StatusOK, brief, "ok", httpx.TraceID(r.Context()))
 }
 
 type userView struct {

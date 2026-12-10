@@ -14,6 +14,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/mingjiezxc/a2a-agent-hub/internal/apperr"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/audit"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/config"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/db"
@@ -400,6 +401,130 @@ func matchesUserQuery(user domain.User, query string) bool {
 		strings.Contains(strings.ToLower(user.LarkUnionID), query) ||
 		strings.Contains(strings.ToLower(user.LarkUserID), query) ||
 		strings.Contains(strings.ToLower(user.LarkOpenID), query)
+}
+
+// UpdateUserInput is the PATCH /api/users/{id} payload. Both fields are
+// optional and an empty payload is rejected.
+type UpdateUserInput struct {
+	Role   *string `json:"role"`
+	Status *string `json:"status"`
+}
+
+// UserUpdateMeta carries the audit context of an admin user update.
+type UserUpdateMeta struct {
+	ActorType string
+	IP        string
+	UserAgent string
+	TraceID   string
+}
+
+// UpdateUser changes a user's role and/or status. It refuses to demote or
+// disable the calling admin, refuses to remove the last active administrator,
+// revokes the target's sessions when it is disabled, and audits every changed
+// field. A request that changes nothing returns the current user unchanged and
+// writes no audit row.
+func (s *Service) UpdateUser(ctx context.Context, actor domain.User, id string,
+	in UpdateUserInput, meta UserUpdateMeta) (domain.UserBrief, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return domain.UserBrief{}, apperr.NotFound("用户不存在")
+	}
+	if in.Role == nil && in.Status == nil {
+		return domain.UserBrief{}, apperr.Invalid("没有需要更新的字段")
+	}
+
+	var requestedRole string
+	if in.Role != nil {
+		requestedRole = strings.ToLower(strings.TrimSpace(*in.Role))
+		if requestedRole != domain.RoleAdmin && requestedRole != domain.RoleMember {
+			return domain.UserBrief{}, apperr.Invalid("角色必须为 admin 或 member")
+		}
+	}
+	var requestedStatus string
+	if in.Status != nil {
+		requestedStatus = strings.ToLower(strings.TrimSpace(*in.Status))
+		if requestedStatus != userStatusActive && requestedStatus != userStatusDisabled {
+			return domain.UserBrief{}, apperr.Invalid("状态必须为 active 或 disabled")
+		}
+	}
+
+	current, err := db.GetUserByID(ctx, s.db, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return domain.UserBrief{}, apperr.NotFound("用户不存在")
+	}
+	if err != nil {
+		return domain.UserBrief{}, apperr.Internal(err)
+	}
+
+	if id == actor.ID {
+		// The caller administers the console; losing the role or the active
+		// status would revoke their own access mid-request.
+		if (in.Role != nil && requestedRole != domain.RoleAdmin) ||
+			(in.Status != nil && requestedStatus != userStatusActive) {
+			return domain.UserBrief{}, apperr.Invalid("不能取消自己的管理员权限或禁用自己")
+		}
+	}
+
+	nextRole := current.Role
+	if in.Role != nil {
+		nextRole = requestedRole
+	}
+	nextStatus := current.Status
+	if in.Status != nil {
+		nextStatus = requestedStatus
+	}
+	if nextRole == current.Role && nextStatus == current.Status {
+		return domain.Brief(current), nil
+	}
+
+	if err := db.SetUserRoleStatus(ctx, s.db, id, nextRole, nextStatus); err != nil {
+		if errors.Is(err, db.ErrLastAdmin) {
+			return domain.UserBrief{}, apperr.Invalid("至少保留一名启用状态的管理员")
+		}
+		if errors.Is(err, sql.ErrNoRows) {
+			return domain.UserBrief{}, apperr.NotFound("用户不存在")
+		}
+		return domain.UserBrief{}, apperr.Internal(err)
+	}
+
+	if nextStatus == userStatusDisabled && current.Status != userStatusDisabled {
+		if err := s.RevokeUserSessions(ctx, id); err != nil {
+			s.logger.WarnContext(ctx, "revoke disabled user sessions failed", "user_id", id, "err", err)
+		}
+	}
+
+	actorType := meta.ActorType
+	if actorType == "" {
+		actorType = "user"
+	}
+	auditBase := audit.Event{
+		ActorUserID: actor.ID,
+		ActorType:   actorType,
+		TargetType:  "user",
+		TargetID:    id,
+		Outcome:     domain.AuditOutcomeSuccess,
+		IP:          meta.IP,
+		UserAgent:   truncateBytes(meta.UserAgent, maxUserAgentBytes),
+		TraceID:     meta.TraceID,
+	}
+	if nextRole != current.Role {
+		event := auditBase
+		event.Action = audit.ActionUserRoleUpdate
+		event.DetailJSON = jsonDetail(map[string]string{"from": current.Role, "to": nextRole})
+		s.RecordEvent(ctx, event)
+	}
+	if nextStatus != current.Status {
+		event := auditBase
+		event.Action = audit.ActionUserStatusUpdate
+		event.DetailJSON = jsonDetail(map[string]string{"from": current.Status, "to": nextStatus})
+		s.RecordEvent(ctx, event)
+	}
+
+	refreshed, err := db.GetUserByID(ctx, s.db, id)
+	if err != nil {
+		return domain.UserBrief{}, apperr.Internal(err)
+	}
+	return domain.Brief(refreshed), nil
 }
 
 // UpsertOAuthUser creates or refreshes a user from a successful Lark OAuth

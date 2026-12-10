@@ -276,6 +276,59 @@ func TouchUserLogin(ctx context.Context, q DBTX, id string, at time.Time) error 
 	return nil
 }
 
+// ErrLastAdmin is returned when an update would leave the hub without an active
+// administrator.
+var ErrLastAdmin = errors.New("last active admin")
+
+// activeUserStatus is the users.status value that may administer the hub.
+const activeUserStatus = "active"
+
+// SetUserRoleStatus writes the final role and status of one user in one
+// transaction. It refuses to remove the last active administrator (ErrLastAdmin)
+// and reports a missing row with a wrapped sql.ErrNoRows. The count-then-update
+// window accepts a benign race: two admins demoting each other at the same
+// moment could still pass, which the single-administrator console tolerates.
+func SetUserRoleStatus(ctx context.Context, sqlDB *sql.DB, id, role, status string) error {
+	tx, err := sqlDB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("set user role status %s: %w", id, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var currentRole, currentStatus string
+	err = tx.QueryRowContext(ctx,
+		`SELECT role, status FROM users WHERE id = ?`, id).Scan(&currentRole, &currentStatus)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("set user role status %s: %w", id, sql.ErrNoRows)
+	}
+	if err != nil {
+		return fmt.Errorf("set user role status %s: %w", id, err)
+	}
+
+	losesActiveAdmin := currentRole == domain.RoleAdmin && currentStatus == activeUserStatus &&
+		(role != domain.RoleAdmin || status != activeUserStatus)
+	if losesActiveAdmin {
+		var remaining int
+		if err := tx.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM users WHERE role = 'admin' AND status = ? AND id <> ?`,
+			activeUserStatus, id).Scan(&remaining); err != nil {
+			return fmt.Errorf("set user role status %s: count admins: %w", id, err)
+		}
+		if remaining == 0 {
+			return ErrLastAdmin
+		}
+	}
+
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE users SET role = ?, status = ? WHERE id = ?`, role, status, id); err != nil {
+		return fmt.Errorf("set user role status %s: %w", id, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("set user role status %s: %w", id, err)
+	}
+	return nil
+}
+
 // SetUserStatus updates a user's status (active/disabled).
 func SetUserStatus(ctx context.Context, q DBTX, id, status string) error {
 	if _, err := q.ExecContext(ctx, `UPDATE users SET status = ? WHERE id = ?`, status, id); err != nil {
