@@ -1,7 +1,7 @@
 # 控制台页面核验矩阵
 
 > 范围：`web/` 控制台全部路由与主要交互。本文件记录**当前已实现能力、后端 API、权限、自动化覆盖**以及已知 P2 缺口。
-> 状态：T18（2026-12-10）。在 T10 全页面核验基础上，新增飞书 `union_id` 身份、通讯录名称解析，以及设置页 / 访问控制 / 可观测的名称优先展示（T13 `44c0383`、T14a `847998b`、T14b `0997830`、T15 `2689402`、T17 `74d70f4`）。完整 `E2E_UI=1 pnpm test` 为 **37 passed (38.9s)**（hub API 14 例、console 11 例）；Web 单测 **12 文件 / 60 用例**。
+> 状态：T18（2026-12-10）。在 T10 全页面核验基础上，新增飞书 `union_id` 身份、通讯录名称解析，以及设置页 / 访问控制 / 可观测的名称优先展示（T13 `44c0383`、T14a `847998b`、T14b `0997830`、T15 `2689402`、T17 `74d70f4`）。完整 `E2E_UI=1 pnpm test` 为 **37 passed (35.4s)**（hub API 14 例、console 11 例）；Web 单测 **12 文件 / 60 用例**。
 
 ## 1. 环境与命令
 
@@ -10,7 +10,7 @@
 | 组件/单元测试 | `cd web && pnpm test` | ✅ 12 文件 / 60 用例通过 |
 | 类型检查 | `cd web && pnpm typecheck` | ✅ `tsc -b` 无错误 |
 | 代码规范 | `cd web && pnpm lint` | ✅ ESLint 0 error / 0 warning |
-| 页面 e2e（需浏览器 + 后端） | `make web` + `cd e2e && E2E_UI=1 pnpm test` | ✅ 37 passed（38.9s）：console 11 例 + hub API 14 例 + dev-agent/dev-mcp/hub-ui 12 例；逐路由无 `pageerror`/`console.error` |
+| 页面 e2e（需浏览器 + 后端） | `make web` + `cd e2e && E2E_UI=1 pnpm test` | ✅ 37 passed（35.4s）：console 11 例 + hub API 14 例 + dev-agent/dev-mcp/hub-ui 12 例；逐路由无 `pageerror`/`console.error` |
 
 > e2e 说明：`console.spec.ts` 默认 `test.skip`，仅在 `E2E_UI=1` 且 Chromium 已安装时执行；所有写操作使用临时 SQLite（`e2e/playwright.config.ts`），不触碰生产数据。
 
@@ -84,7 +84,7 @@
 
 1. ~~ACL e2e 断言~~ **已补（T9b）**：访问控制 tab 保存 `PUT /api/agents/{id}/access` 200 + toast、Agents 列表「受限」徽标已加入 `console.spec`。成员访问受限 Agent 的 403 空态、撤销后 Chat 提示/禁发属成员视角（管理员放行），由 `AgentAccessPanel.test`（Vitest）+ Go chat/MCP 403 测试覆盖，不再造 member 浏览器会话。
 2. ~~飞书多 Agent e2e~~ **已补（T9b）**：`agent_ids` PATCH 往返、绑定 Agent、`test-message` 502 错误提示已加入 `console.spec`。`/agents`、`/agent` 命令与未绑定 `enable` 400 在飞书消息侧，由 `internal/lark` Go handler 测试覆盖，浏览器 E2E 不可达。
-3. ~~完整 e2e 待执行~~ **已完成**：`make web` + `cd e2e && E2E_UI=1 pnpm test` → **37 passed (38.9s)**。首跑捕获 CSP 内联脚本错误（已改为 `/theme-boot.js`），另修正 toast/审计标签定位歧义；全量结果见 `docs/verification.md` 的 T10 收尾节。
+3. ~~完整 e2e 待执行~~ **已完成**：`make web` + `cd e2e && E2E_UI=1 pnpm test` → **37 passed (35.4s)**。首跑捕获 CSP 内联脚本错误（已改为 `/theme-boot.js`），另修正 toast/审计标签定位歧义；全量结果见 `docs/verification.md` 的 T10 收尾节。
 4. **MCP Headers 显式清空**：当前“留空 = 保留”，无法清空已配置 Headers；后续可加“清除 Headers”开关。
 5. **会话重命名交互**：仅行内 Enter/Esc；未提供双击/右键/移动端长按入口。
 6. **筛选状态不可分享**：`/audit` 与 `/observability` 的筛选/游标未写入 URL，刷新后丢失。

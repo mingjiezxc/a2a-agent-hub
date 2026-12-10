@@ -374,7 +374,7 @@ gate once it lands.
 | Go tests (T14a) | `go test -count=1 ./internal/lark` | ok (0.54s) |
 | Go race tests | `go test -race -count=1 ./internal/db ./internal/auth ./internal/usage ./internal/lark` | all ok (3.9s / 7.7s / 1.9s / 10.4s) |
 | Web (T15) | `make web-check` | lint + typecheck clean; 12 files / 60 tests passed |
-| Final E2E | `make web` + `cd e2e && E2E_UI=1 pnpm test` | **37 passed (38.9s)** — hub API 14 (incl. identity/name assertions), console 11, dev-agent 5, dev-mcp 5, hub-ui 2 |
+| Final E2E | `make web` + `cd e2e && E2E_UI=1 pnpm test` | **37 passed (35.4s)** — hub API 14 (incl. identity/name assertions), console 11, dev-agent 5, dev-mcp 5, hub-ui 2 |
 
 Behaviour covered by this change set:
 
@@ -422,9 +422,29 @@ Known gaps / pending:
 Update (T18 final gate, 2026-12-10): T14b `0997830`, T15 `2689402`,
 T16 `acede71`, T17 `74d70f4` all landed. Full `go test -race ./...` is green
 (all packages, lark 10.8s), `make web-check` is 12 files / **60 tests**, and
-`E2E_UI=1 pnpm test` is **37 passed (38.9s)** on the T14b backend with the new
+`E2E_UI=1 pnpm test` is **37 passed (35.4s)** on the T14b backend with the new
 identity assertions (14 hub cases). `make web` rebuilt the embedded bundle and
 `make build` produced the final binary. OCR findings for this change set were
 triaged separately; any accepted items are documented in the T10 OCR closure
 section (the environment's read-only `OCR_HOME` still prevents session
 finalization, while the review content is produced normally).
+
+
+### OCR identity review and fixes
+
+OCR reviewed `44c0383..HEAD` (3 files, ~1.5M tokens) and produced four findings
+before its session writer hit the same read-only `OCR_HOME` limitation. All
+were triaged; three required code changes and the fourth was resolved by the
+filter change:
+
+| finding | disposition |
+|---|---|
+| The resolved contact name was reset on the next message: `UpsertBotUser` passed the identity fallback as a non-empty name, so the empty-name upsert overwrote `张三` with `un_...` and the once-per-process cache prevented re-resolution. | **fixed** `bf3a624`: `UpsertBotUser` passes the name as given; `db.insertUser` applies the identity fallback only on insert while `refreshUserProfile` keeps the non-empty-only overwrite rule. Tests cover insert fallback, preservation across two empty upserts, and later non-empty updates. |
+| `ShouldHandle` accepted `user_id`-only senders, but auth/db provisioning requires open_id or union_id, so those messages got “无法识别你的账号”. | **fixed** `a2ee62b`: filter requires open_id or union_id; `user_id` is still parsed and stored, but is not a processing identity. Test flips user-only to filtered and keeps union-only/open-only accepted. |
+| `profileTried` was global per process, so one app missing the contact scope suppressed resolution through every other app; a failed name write also poisoned the identity permanently. | **fixed** `a2ee62b`: key is `appRecordID + "|" + identity`; the marker is deleted when the name write fails so the next message retries, while resolver failures stay cached to avoid API hammering. Tests cover per-app resolution and retry-after-write-failure. |
+| `Resolve` never queried `SenderUserID` although the filter accepted it. | **resolved by the filter change**: user_id-only events are no longer processed; the field remains stored for display/diagnostics. |
+
+The full gates were rerun after these fixes: `go test -race ./...` all green,
+`make web-check` 12 files / 60 tests, `make web` + `make build` (46 MB), and
+`E2E_UI=1 pnpm test` **37 passed (35.4s)**. The real-Lark manual checks remain
+as listed above.
