@@ -10,21 +10,9 @@
       content="A2A Agent Hub — 自托管的 A2A Agent 控制台：流式对话、Agent 目录、飞书机器人、MCP 令牌与可观测。"
     />
     <title>A2A Agent Hub</title>
-    <script>
-      ;(function () {
-        try {
-          var stored = window.localStorage.getItem('a2a.theme')
-          var dark =
-            stored === 'dark' ||
-            ((!stored || stored === 'system') &&
-              window.matchMedia('(prefers-color-scheme: dark)').matches)
-          document.documentElement.classList.toggle('dark', dark)
-          document.documentElement.dataset.theme = dark ? 'dark' : 'light'
-        } catch (error) {
-          /* theme is best-effort before the bundle loads */
-        }
-      })()
-    </script>
+    <!-- Same-origin external boot script: applies the stored theme before the
+         bundle paints without needing an inline-script CSP exception. -->
+    <script src="/theme-boot.js"></script>
   </head>
   <body>
     <div id="root"></div>
