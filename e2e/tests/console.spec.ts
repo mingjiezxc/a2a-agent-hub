@@ -457,7 +457,7 @@ test.describe.serial('console page audit', () => {
 
     await page.getByLabel('动作').selectOption('agent.create')
     await page.getByRole('button', { name: '查询' }).click()
-    await expect(page.getByText('新增 Agent').first()).toBeVisible()
+    await expect(page.locator('table').getByText('新增 Agent', { exact: true }).first()).toBeVisible()
 
     const csv = page.getByRole('link', { name: '导出 CSV' })
     await expect(csv).toHaveAttribute('href', /action=agent\.create/)
