@@ -16,7 +16,7 @@ import (
 var ErrNotFound = apperr.NotFound("Agent 不存在")
 
 const agentColumns = `id, name, description, url, card_url, card_json, protocol_version,
-	transport, status, status_detail, auth_type, auth_header_name, auth_secret_enc,
+	transport, status, status_detail, access_mode, auth_type, auth_header_name, auth_secret_enc,
 	created_by, created_at, updated_at, last_checked_at`
 
 type repo struct {
@@ -76,6 +76,8 @@ func (r *repo) getByName(ctx context.Context, name string) (*domain.Agent, error
 	return &a, nil
 }
 
+// insert creates an agent. access_mode is intentionally omitted so a new agent
+// starts at the migration default 'open'; the ACL service owns that column.
 func (r *repo) insert(ctx context.Context, a domain.Agent) error {
 	_, err := r.db.ExecContext(ctx, `INSERT INTO agents (
 		id, name, description, url, card_url, card_json, protocol_version, transport,
@@ -93,6 +95,8 @@ func (r *repo) insert(ctx context.Context, a domain.Agent) error {
 	return nil
 }
 
+// update writes the card/auth metadata of an agent. access_mode is not touched
+// here so editing an agent never resets its ACL; db.ReplaceAgentAccess owns it.
 func (r *repo) update(ctx context.Context, a domain.Agent) error {
 	res, err := r.db.ExecContext(ctx, `UPDATE agents SET
 		name = ?, description = ?, url = ?, card_url = ?, card_json = ?,
@@ -173,7 +177,7 @@ func scanAgent(row scanner) (domain.Agent, error) {
 	)
 	err := row.Scan(
 		&a.ID, &a.Name, &a.Description, &a.URL, &a.CardURL, &a.CardJSON, &a.ProtocolVersion,
-		&a.Transport, &a.Status, &a.StatusDetail, &a.AuthType, &a.AuthHeaderName, &a.AuthSecretEnc,
+		&a.Transport, &a.Status, &a.StatusDetail, &a.AccessMode, &a.AuthType, &a.AuthHeaderName, &a.AuthSecretEnc,
 		&createdBy, &createdAt, &updatedAt, &lastCheckedAt,
 	)
 	if err != nil {

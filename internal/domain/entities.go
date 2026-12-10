@@ -54,6 +54,14 @@ const (
 	AuthTypeBearer = "bearer"
 	AuthTypeHeader = "header"
 
+	// AgentAccessOpen lets every active user use an agent; a deny entry still
+	// wins. AgentAccessRestricted only lets users with an allow entry in.
+	AgentAccessOpen       = "open"
+	AgentAccessRestricted = "restricted"
+	// AgentAccessAllow / AgentAccessDeny are the two effects of an ACL entry.
+	AgentAccessAllow = "allow"
+	AgentAccessDeny  = "deny"
+
 	LarkAppModeWS      = "ws"
 	LarkAppModeWebhook = "webhook"
 
@@ -98,6 +106,38 @@ type User struct {
 
 func (u User) IsAdmin() bool { return u.Role == RoleAdmin }
 
+// UserBrief is the compact user projection used by ACL lists and the admin user
+// picker: enough to render a chip and label admins/members and Lark accounts,
+// without leaking tenant keys or union ids.
+type UserBrief struct {
+	ID          string     `json:"id"`
+	LarkOpenID  string     `json:"open_id"`
+	Name        string     `json:"name"`
+	Email       string     `json:"email"`
+	AvatarURL   string     `json:"avatar_url"`
+	Role        string     `json:"role"`
+	Source      string     `json:"source"`
+	Status      string     `json:"status"`
+	CreatedAt   time.Time  `json:"created_at"`
+	LastLoginAt *time.Time `json:"last_login_at,omitempty"`
+}
+
+// Brief projects a full user onto the compact ACL/admin representation.
+func Brief(u User) UserBrief {
+	return UserBrief{
+		ID:          u.ID,
+		LarkOpenID:  u.LarkOpenID,
+		Name:        u.Name,
+		Email:       u.Email,
+		AvatarURL:   u.AvatarURL,
+		Role:        u.Role,
+		Source:      u.Source,
+		Status:      u.Status,
+		CreatedAt:   u.CreatedAt,
+		LastLoginAt: u.LastLoginAt,
+	}
+}
+
 // Session is a browser session. TokenHash and CSRFHash are never serialized.
 type Session struct {
 	ID         string    `json:"id"`
@@ -134,6 +174,7 @@ type Agent struct {
 	Transport       string     `json:"transport"`
 	Status          string     `json:"status"`
 	StatusDetail    string     `json:"status_detail"`
+	AccessMode      string     `json:"access_mode"`
 	AuthType        string     `json:"auth_type"`
 	AuthHeaderName  string     `json:"auth_header_name"`
 	AuthSecretEnc   string     `json:"-"`
@@ -141,6 +182,18 @@ type Agent struct {
 	CreatedAt       time.Time  `json:"created_at"`
 	UpdatedAt       time.Time  `json:"updated_at"`
 	LastCheckedAt   *time.Time `json:"last_checked_at,omitempty"`
+}
+
+// AgentAccessEntry is one user rule of an agent ACL. Effect is
+// AgentAccessAllow or AgentAccessDeny; a deny entry always wins over an allow
+// entry and over the open mode. User is resolved on read.
+type AgentAccessEntry struct {
+	AgentID   string    `json:"agent_id"`
+	UserID    string    `json:"user_id"`
+	Effect    string    `json:"effect"`
+	CreatedBy string    `json:"created_by,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	User      UserBrief `json:"user"`
 }
 
 // LarkApp is a registered Lark/Feishu app bot. Secrets are never serialized.
@@ -155,6 +208,7 @@ type LarkApp struct {
 	Brand                string    `json:"brand"`
 	UseForLogin          bool      `json:"use_for_login"`
 	DefaultAgentID       string    `json:"default_agent_id,omitempty"`
+	AgentIDsJSON         string    `json:"-"`
 	BotOpenID            string    `json:"bot_open_id"`
 	BotName              string    `json:"bot_name"`
 	Status               string    `json:"status"`
