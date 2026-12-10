@@ -123,7 +123,7 @@ Automated gates rerun on this change:
 | Go vet | `go vet ./...` | clean |
 | Go race tests | `make test` | all packages ok |
 | Web lint/typecheck/tests | `pnpm lint && pnpm typecheck && pnpm test` | clean; 30 tests passed |
-| Docker image | `docker build -t a2a-agent-hub:local .` | ok (`5a4f9ee`) |
+| Docker image | `docker build -t a2a-agent-hub:local .` | ok (`9a00ceb`) |
 
 Live CardKit schema probe (no message sent; the card entity expires on its
 own): using the deployment app credentials, the production helpers were run
@@ -157,7 +157,7 @@ Deployment: container recreated from `a2a-agent-hub:local` with the same
 `--env-file .deploy/env`, `--volume /root/github/.a2a-agent-hub-data:/data` and
 `192.168.188.101:8788` binding; `/healthz` returns 200, the long connection
 logs `lark bot starting` (`cli_a8d2473d27b0d00c`, `mode=ws`) and the container
-is healthy (`version 5a4f9ee`). Previous image kept as
+is healthy (`version 9a00ceb`). Previous image kept as
 `a2a-agent-hub:pre-activity-panel` for rollback.
 
 The production composition (`chat.Service.Run` decorate the Lark sink with
