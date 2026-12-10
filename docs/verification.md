@@ -374,7 +374,7 @@ gate once it lands.
 | Go tests (T14a) | `go test -count=1 ./internal/lark` | ok (0.54s) |
 | Go race tests | `go test -race -count=1 ./internal/db ./internal/auth ./internal/usage ./internal/lark` | all ok (3.9s / 7.7s / 1.9s / 10.4s) |
 | Web (T15) | `make web-check` | lint + typecheck clean; 12 files / 60 tests passed |
-| Final E2E | `cd e2e && pnpm test` and `E2E_UI=1 pnpm test` | **placeholder** — rerun after T14b; the hub API/workflow suites must stay green and the console spec covers the identity panels |
+| Final E2E | `make web` + `cd e2e && E2E_UI=1 pnpm test` | **37 passed (38.9s)** — hub API 14 (incl. identity/name assertions), console 11, dev-agent 5, dev-mcp 5, hub-ui 2 |
 
 Behaviour covered by this change set:
 
@@ -414,10 +414,17 @@ passed 14/14 on the T14b backend.
 
 Known gaps / pending:
 
-- T14b's own package tests and the full gates belong to the final run after it
-  lands; `docs/lark-setup.md` documents the target behaviour.
 - The tenant contact permission can only be verified against a live Lark app:
   DM the bot as a fresh user and confirm `/whoami` shows the resolved name and
   Union ID/User ID.
-- Full `go test -race ./...`, `make web`, and the E2E placeholder above remain
-  for the final gate.
+- The full gates for this change set are recorded below.
+
+Update (T18 final gate, 2026-12-10): T14b `0997830`, T15 `2689402`,
+T16 `acede71`, T17 `74d70f4` all landed. Full `go test -race ./...` is green
+(all packages, lark 10.8s), `make web-check` is 12 files / **60 tests**, and
+`E2E_UI=1 pnpm test` is **37 passed (38.9s)** on the T14b backend with the new
+identity assertions (14 hub cases). `make web` rebuilt the embedded bundle and
+`make build` produced the final binary. OCR findings for this change set were
+triaged separately; any accepted items are documented in the T10 OCR closure
+section (the environment's read-only `OCR_HOME` still prevents session
+finalization, while the review content is produced normally).
