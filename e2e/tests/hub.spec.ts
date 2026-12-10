@@ -542,19 +542,30 @@ test.describe.serial('hub end-to-end workflow', () => {
     expect(managed, 'the group case creates the managed user').toBeTruthy()
     const outsider = managed!
     {
-      // Promote and demote.
-      const promote = await api.patch(`/api/users/${outsider.userId}`, {
-        data: { role: 'admin' },
-        headers: { 'X-CSRF-Token': csrf },
-      })
-      expect(promote.status(), await promote.text()).toBe(200)
-      expect((await data(promote)).role).toBe('admin')
+      // Demote first (dev-login accounts start as admin), then promote back; both
+      // are real changes and must be audited.
       const demote = await api.patch(`/api/users/${outsider.userId}`, {
         data: { role: 'member' },
         headers: { 'X-CSRF-Token': csrf },
       })
       expect(demote.status(), await demote.text()).toBe(200)
       expect((await data(demote)).role).toBe('member')
+      const promote = await api.patch(`/api/users/${outsider.userId}`, {
+        data: { role: 'admin' },
+        headers: { 'X-CSRF-Token': csrf },
+      })
+      expect(promote.status(), await promote.text()).toBe(200)
+      expect((await data(promote)).role).toBe('admin')
+
+      const roleAudit = await data(
+        await api.get('/api/audit', { params: { action: 'user.role.update', limit: 50 } }),
+      )
+      const roleRows = (roleAudit.items ?? []).filter(
+        (row: any) => row.target_id === outsider.userId,
+      )
+      expect(roleRows.length).toBeGreaterThanOrEqual(2)
+      expect(roleRows.some((row: any) => row.detail?.to === 'member')).toBe(true)
+      expect(roleRows.some((row: any) => row.detail?.to === 'admin')).toBe(true)
 
       // Disabling revokes the target's live session immediately.
       const disable = await api.patch(`/api/users/${outsider.userId}`, {
