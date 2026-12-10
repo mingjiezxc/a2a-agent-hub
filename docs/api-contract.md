@@ -28,13 +28,21 @@ All browser endpoints are same-origin. JSON responses use this envelope:
 - **Browser**: `a2a_session` cookie (HttpOnly, SameSite=Lax, Secure on HTTPS).
   Mutating requests must send `X-CSRF-Token`, equal to the `a2a_csrf` cookie.
 - **MCP**: `Authorization: Bearer ahub_<prefix>_<secret>` on `/mcp` only.
+- **Lark identity**: `union_id` is the tenant-wide identity of a person and is
+  what the hub keys accounts by; `open_id` is app-scoped (the same person has a
+  different one in every Lark app) and is only a fallback, used to complete
+  legacy rows. `user_id` is the tenant-scoped Lark user id when the profile
+  returns it. Hub ids remain `u_...` and are stable regardless of which app the
+  person logs in through, so web login and bot messages share one `users.id`
+  (and therefore one ACL).
 - Roles: `admin` (manage agents/apps/tokens/audit, see all usage) and `member`
   (chat, own conversations/tokens, own usage).
 - `GET /api/me`:
 
 ```json
 {
-  "user": { "id": "u_...", "open_id": "ou_...", "name": "张三", "avatar_url": "", "email": "", "role": "admin" },
+  "user": { "id": "u_...", "open_id": "ou_...", "union_id": "un_...", "user_id": "on_...",
+            "name": "张三", "avatar_url": "", "email": "", "role": "admin" },
   "csrf_token": "...",
   "features": { "dev_login": false, "oauth_enabled": true },
   "version": "0.1.0"
@@ -93,7 +101,7 @@ Agent object (never includes secrets):
 | GET | `/api/agents/{id}` | — | includes `card` raw object; a member without access gets 403 `无权访问该 Agent` |
 | GET | `/api/agents/{id}/access` | — | admin; returns `{ "mode", "allow": [UserBrief], "deny": [UserBrief] }` |
 | PUT | `/api/agents/{id}/access` | `{ "mode": "open\|restricted", "allow_user_ids": [...], "deny_user_ids": [...] }` | admin; replaces the whole policy in one transaction |
-| GET | `/api/users?q=&limit=` | — | admin user picker; `q` matches name/email/open_id; default 200, max 500; returns `{ "items": [UserBrief] }` |
+| GET | `/api/users?q=&limit=` | — | admin user picker; `q` matches name/email/open_id/union_id/lark_user_id; default 200, max 500; returns `{ "items": [UserBrief] }` |
 | PATCH | `/api/agents/{id}` | same as create, all optional; `auth.token` omitted = keep | admin |
 | DELETE | `/api/agents/{id}` | `?cascade=true` | admin; 409 unless `cascade=true` is explicit |
 | POST | `/api/agents/{id}/refresh` | — | admin; re-resolve card |
@@ -119,10 +127,15 @@ by the web console, the Lark bot and the MCP gateway.
 - `allow`/`deny` entries are returned as `UserBrief`:
 
 ```json
-{ "id": "u_...", "open_id": "ou_...", "name": "张三", "email": "", "avatar_url": "",
-  "role": "member", "source": "lark_oauth", "status": "active",
+{ "id": "u_...", "open_id": "ou_...", "union_id": "un_...", "lark_user_id": "on_...",
+  "name": "张三", "email": "", "avatar_url": "", "role": "member",
+  "source": "lark_oauth", "status": "active",
   "created_at": "...", "last_login_at": "..." }
 ```
+
+`union_id` is the cross-app identity; `lark_user_id` is the tenant Lark user id
+when known. `open_id` is retained for display/compatibility but is **not** an
+identity. `GET /api/users?q=` matches all three case-insensitively.
 
 - Denied web chat: `POST /api/conversations` and
   `POST /api/conversations/{id}/turns` return 403
@@ -306,7 +319,10 @@ Actions include `auth.login.start`, `auth.login.success`, `auth.login.failure`,
 ```
 
 `GET /api/usage/events?limit=&cursor=&user_id=&agent_id=` returns recent
-`usage_events` + `tool_calls` rows (member limited to self).
+`usage_events` + `tool_calls` rows (member limited to self). Each item carries
+its ids plus `user_name` / `agent_name` resolved from the directory, so the
+observability table labels rows by name and falls back to the id when the
+account or agent no longer exists (the fields are omitted when unknown).
 
 ## MCP endpoint
 

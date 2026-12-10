@@ -34,7 +34,10 @@ App ID used in this deployment: `cli_a8d2473d27b0d00c`.
    (开放平台 → 开发配置 → 安全设置 → 重定向 URL).
 2. **Capabilities** — enable **网页应用** and confirm **机器人** is enabled.
 3. **Permissions**
-   - User identity: `contact:user.base:readonly`
+   - User identity: `contact:user.base:readonly` — resolves a person's display
+     name on their first bot message (queried by `union_id`, falling back to
+     `open_id`). Without it the bot still replies, but users keep an empty name
+     until they sign in through Lark OAuth.
    - App identity: `im:message`, `im:message:send_as_bot`,
      `cardkit:card:write`, plus `application:app_slash_command:read` and
      `application:app_slash_command:write` for the native `/` command panel
@@ -47,12 +50,30 @@ App ID used in this deployment: `cli_a8d2473d27b0d00c`.
 6. **Bot availability** — DM the bot, or add it to a test group. Group replies
    require @mention.
 
+## Users, identity and names
+
+- The bot provisions users just in time, keyed by the tenant-wide `union_id`.
+  `open_id` is app-scoped (the same person has a different one in every Lark
+  app) and is only kept as a fallback/completion value. A person who signs in
+  to the console through Lark OAuth and also DMs the bot therefore lands on one
+  `users.id`, so the per-agent access control applies to both entry points.
+- On the first message of an identity the hub looks the profile up through
+  `GET /open-apis/contact/v3/users/{id}` with `user_id_type=union_id`
+  (falling back to `open_id`) and stores the name/avatar. Cards, `/whoami`, the
+  user picker and the observability tables then show a real name instead of an
+  id. Each identity is attempted at most once per process; a failed or
+  forbidden lookup is logged at debug level and never blocks the reply.
+- `/whoami` shows name, role, **Union ID** and **User ID**; the open id is no
+  longer presented as an identity. 控制台 → 设置 shows the same Union ID /
+  User ID fields.
+
 ## Native slash commands (`/` panel)
 
 The `/` autocomplete panel is **not configured in the console**; it is managed
 by the OpenAPI `application/v7/app_slash_commands`. After granting
 `application:app_slash_command:read` + `write` and publishing a version, the
-deployment registers `help`, `new`, `agents`, `agent`, `cancel`, `whoami`.
+deployment registers `help`, `new`, `agents`, `agent`, `cancel`, `whoami`
+(`/whoami` reports name, role, Union ID and User ID).
 PC Feishu >= 7.70 / mobile >= 7.71 is required; allow ~5-8 minutes (or restart
 the client) for server + client caches. Even without the panel, send `/help`
 as a normal message — the bot parses text commands.

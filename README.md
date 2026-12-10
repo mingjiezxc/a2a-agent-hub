@@ -33,7 +33,10 @@ MCP clients ──┘        │                  └─ upstream MCP tools
   events over long connection (or webhook), and stream the answer into a
   CardKit card with a typewriter effect. `/agents` lists only the app's bound
   agents and `/agent` switches within that set, so one app can serve several
-  agents. Agent reasoning and tool calls fold into a collapsed
+  agents. Bot users are keyed by the tenant-wide `union_id` (not the per-app
+  `open_id`) and the display name is resolved on first contact, so `/whoami`,
+  the user picker and observability show a real name. Agent reasoning and tool
+  calls fold into a collapsed
   **思考与工具** panel (expandable, with counts) so only the final answer is
   shown; command replies (`/new`, `/agents`, `/agent`, `/cancel`, `/whoami`,
   `/help`) are Markdown cards too.
@@ -81,7 +84,8 @@ DNS record, and health checks.
 Use one custom app for both web login and the bot. You need:
 
 - redirect URL `https://<host>/api/auth/lark/callback`;
-- user scope `contact:user.base:readonly`;
+- user scope `contact:user.base:readonly` (display-name resolution on a user's
+  first bot contact);
 - app scopes `im:message`, `im:message:send_as_bot`, `cardkit:card:write`;
 - event subscription `im.message.receive_v1` over **long connection**;
 - a published app version approved by a tenant admin;

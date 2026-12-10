@@ -358,3 +358,59 @@ items are intentional product semantics and are covered by tests.
   before rolling out this binary (`PATCH /api/lark/apps/{id}` with
   `{"default_agent_id":"ag_..."}` on the old API, or immediately in the new
   UI), otherwise the bot will not start until rebound.
+
+## User identity and name resolution (2026-12-10)
+
+Change set: T13 `44c0383` (union_id-keyed users, display names, observability
+names), T14a `847998b` (union/user ids on inbound events plus the contact
+`UserProfile` API), T15 `2689402` (console prefers names and union ids).
+T14b (bot profile-name resolution in `internal/lark/handler.go`) was still in
+flight when this section was written; add its package tests and the full E2E
+gate once it lands.
+
+| gate | command | result |
+|---|---|---|
+| Go tests (T13) | `go test -count=1 ./internal/db ./internal/auth ./internal/usage ./internal/agents` | all ok (0.15s / 0.37s / 0.05s / 0.38s) |
+| Go tests (T14a) | `go test -count=1 ./internal/lark` | ok (0.54s) |
+| Go race tests | `go test -race -count=1 ./internal/db ./internal/auth ./internal/usage ./internal/lark` | all ok (3.9s / 7.7s / 1.9s / 10.4s) |
+| Web (T15) | `make web-check` | lint + typecheck clean; 12 files / 60 tests passed |
+| Final E2E | `cd e2e && pnpm test` and `E2E_UI=1 pnpm test` | **placeholder** — rerun after T14b; the hub API/workflow suites must stay green and the console spec covers the identity panels |
+
+Behaviour covered by this change set:
+
+- Migration `0003`: adds `users.lark_user_id`; empty union ids become NULL;
+  duplicate non-empty union ids keep the earliest row (`MIN(id)`) and detach
+  the rest; `CREATE UNIQUE INDEX idx_users_lark_union`. The db test rebuilds a
+  pre-0003 database (0001+0002 applied, duplicate/empty union rows) and asserts
+  the clean-up, the unique-index behaviour (duplicates rejected, many NULLs
+  allowed) and that a second `Migrate` is a no-op.
+- Union-first `db.UpsertUser`: a union hit refreshes only the profile (the
+  stored open_id is kept because open_id is per-app), an open_id hit completes
+  the union/user ids of a legacy row, an empty union id is stored as NULL,
+  role/source/status are never overwritten, empty profile values never clear
+  stored data, and a unique conflict retries the resolution once.
+  `GetUserByUnionID` and `lark_user_id` on every user read complete the layer.
+- OAuth stores `user_id` from `authen/v1/user_info`; bot upserts take
+  `(openID, unionID, userID, name)`. The display-name fallback is
+  `union_id > user_id > open_id` and is tested for a named bot, union-only,
+  user-id-only and open-id-only identities. A second OAuth login from another
+  app's open_id with the same union id reuses the same `users.id` (one row, the
+  stored open_id unchanged).
+- `/api/me` exposes `union_id` and `user_id`; `GET /api/users?q=` matches
+  union_id/lark_user_id in addition to name/email/open_id; `UserBrief` carries
+  `union_id` and `lark_user_id` while `open_id` stays display-only.
+- `/api/usage/events` items carry `user_name`/`agent_name` resolved in one
+  batch query per dimension; rows whose account/agent no longer exists stay
+  empty and are labelled by id in the console.
+
+Known gaps / pending:
+
+- T14b (profile lookup through `contact:user.base:readonly`, at most once per
+  identity per process, `/whoami` showing name + Union ID/User ID) is not part
+  of this change set yet; `docs/lark-setup.md` documents the target behaviour
+  and the handler tests land with T14b.
+- The tenant contact permission can only be verified against a live Lark app:
+  DM the bot as a fresh user and confirm `/whoami` shows the resolved name and
+  Union ID/User ID.
+- Full `go test -race ./...`, `make web`, and the E2E placeholder above remain
+  for the final gate.
