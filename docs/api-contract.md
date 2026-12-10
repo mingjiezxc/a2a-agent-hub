@@ -129,9 +129,10 @@ by the web console, the Lark bot and the MCP gateway.
   evaluated by expanding the caller's memberships: a user allowed by **any**
   group entry (or a direct entry) is allowed, and a deny entry on **either** the
   user or a group they belong to rejects. The same group in both lists is
-  rejected (400 `同一用户组不能同时出现在白名单和黑名单中`); a user being in an
-  allow group while being denied directly is a legitimate override, not an error.
-  A user who is later added to an allow group gains access immediately.
+  rejected (400 `同一用户组不能同时出现在白名单和黑名单中`). A user in an allow
+  group who is denied directly is simply denied: that is the documented
+  precedence, not a configuration error. A user later added to an allow group
+  gains access immediately.
 - `PUT` replaces the whole policy: omitting a list stores it as empty. Publish the
   console and the server together — an older console would clear the group lists.
 - `allow`/`deny` entries are returned as `UserBrief`:
@@ -168,6 +169,13 @@ identity. `GET /api/users?q=` matches all three case-insensitively.
 - Every policy change writes an `agent.access.update` audit entry with the
   mode, both counts and the user ids.
 
+MCP server object:
+
+```json
+{ "id": "mcps_...", "agent_id": "ag_...", "name": "search", "url": "https://mcp.example.com/mcp",
+  "enabled": true, "tools": [{ "name": "search", "description": "" }], "tools_refreshed_at": "..." }
+```
+
 ## Users (admin)
 
 `PATCH /api/users/{id}` changes a user's role and/or status and returns the
@@ -179,7 +187,9 @@ updated `UserBrief`. Rules:
 - an admin cannot demote or disable themselves (400
   `不能取消自己的管理员权限或禁用自己`);
 - the last active administrator cannot be demoted or disabled (400
-  `至少保留一名启用状态的管理员`);
+  `至少保留一名启用状态的管理员`). The check and the write share one transaction;
+  two admins demoting each other at the same instant can still both pass (a
+  benign race accepted for the single-administrator console);
 - disabling a user revokes their live sessions immediately; their next request
   with an old cookie is `401`;
 - a request that changes nothing returns the current user and writes no audit row;
@@ -209,25 +219,24 @@ user removed from a default group is not re-added by a later login.
 ```
 
 - `name` is required, at most 64 characters; names are unique case-insensitively
-  (409 `已存在同名用户组`). `description` is at most 200 characters.
+  (409 `已存在同名用户组`). The comparison runs in Go (`strings.EqualFold`) on top
+  of the database index, so SQLite (ASCII-only `NOCASE`) and PostgreSQL
+  (`lower()`) reject the same names. `description` is at most 200 characters.
+- `members` is always present in a `GroupView` — an empty array, never omitted —
+  and lists only the ids/names of the group (never tenant keys or open ids).
 - `member_ids` is capped at 500, trimmed and de-duplicated; every id must exist
   (400 `所选用户不存在或已被删除: ...`).
 - Deleting a group cascades: its entries disappear from every agent ACL and its
   memberships are removed. `agents_affected` reports how many ACL entries went
   with it, so the console can warn before the click.
 - Automatic memberships (default groups) carry no `created_by`; that is the
-  marker distinguishing them from admin-added members. They are not audited
-  separately — the user's `auth.login.success` row is the trail.
+  marker distinguishing them from admin-added members. Editing the member set
+  keeps the marker on rows that stay (the update is a diff, not a rewrite) and
+  records the acting admin only on newly added rows. Automatic joins are not
+  audited separately — the user's `auth.login.success` row is the trail.
 - Every management call writes `group.create` / `group.update` / `group.delete`
   with `{ "name", "is_default", "member_count", "member_ids" }` (delete adds
   `agent_count`).
-
-MCP server object:
-
-```json
-{ "id": "mcps_...", "agent_id": "ag_...", "name": "search", "url": "https://mcp.example.com/mcp",
-  "enabled": true, "tools": [{ "name": "search", "description": "" }], "tools_refreshed_at": "..." }
-```
 
 ## Conversations and chat
 

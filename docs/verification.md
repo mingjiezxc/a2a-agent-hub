@@ -537,3 +537,112 @@ Known remaining gaps:
 - `E2E_DATABASE_URL` is mandatory for Playwright runs (`E2E=0` disables the
   suite); the local E2E DB was prepared with the TimescaleDB extension.
 - CI has the Timescale service and runs Go tests, but still has no E2E job.
+
+## User groups, default groups and user management (2026-12-10)
+
+Feature range `fb5f91a..HEAD` (18 commits). Plan:
+`docs/superpowers/plans/2026-12-10-user-groups-and-default-groups.md`; contract:
+`docs/api-contract.md` sections *Users (admin)* and *User groups (admin)*.
+
+### Schema
+
+- SQLite `migrations/0004_user_groups.sql` and PostgreSQL
+  `migrations/postgres/0002_user_groups.sql`: `user_groups` (with `is_default`),
+  `user_group_members`, `agent_group_access_entries`. Applied exactly once on
+  both backends (`TestMigration0004GroupSchema` over the PG catalogs,
+  `TestMigration0004GroupSchemaSQLite` for version 4 + NOCASE behaviour,
+  `TestMigration0003UserIdentity`-style upgrade path untouched).
+- `cmd/migrate-sqlite-to-pg` copies the three tables, records 0 rows for the
+  legacy snapshot that predates them, and now refuses a source without the
+  `users` table (`TestMigrationToolCopiesGroupTables`,
+  `TestMigrationToolRejectsSourceWithoutUsers`).
+
+### Automated gates
+
+| gate | command | result |
+|---|---|---|
+| Go format | `gofmt -l` over tracked `*.go` | clean |
+| Go vet | `go vet ./...` | clean |
+| Go tests | `TEST_DATABASE_URL="$(genc dec - < .deploy/pg_test_dsn.genc)" go test -race ./...` | every package ok (`internal/agents` 49 s, `internal/db` 53 s, `internal/lark` 56 s, `internal/groups` 12 s) |
+| Web lint | `pnpm -C web lint` | clean |
+| Web typecheck | `pnpm -C web typecheck` | clean |
+| Web tests | `pnpm -C web test` | 15 files / 79 tests pass |
+| Web build | `make web` | ok (chunk-size warning only) |
+| Playwright | `E2E_DATABASE_URL=… E2E_UI=1 pnpm test` (in `e2e/`) | 40 passed (hub API 16, console UI 12, fixtures 12) |
+
+### Behaviour pinned by tests
+
+- ACL: `TestCanUseAgentWithGroups` (open + deny group, restricted + allow group,
+  direct deny beats group allow, group deny beats direct allow, admin in deny
+  group, disabled user in allow group, empty allow group), `TestFilterAllowedWithGroups`,
+  `TestSetAccessWithGroups` (round-trip, unknown group, same-group conflict,
+  >500 groups, audit detail, reset clears), `TestListAgentAccessEffects*`,
+  `TestReplaceAgentAccessWithGroups` (single transaction, duplicate collapse,
+  invalid/unknown group rollback), `TestGroupListCounts`, e2e
+  `user groups drive the agent ACL and receive new users`.
+- Default groups: `TestNewUsersJoinDefaultGroups` (OAuth / bot / dev creation,
+  removal is final, every default joined), `TestNewUsersJoinNoGroupWithoutDefaults`,
+  `TestUpsertUserReportsCreated`, `TestJoinDefaultGroups` (PG) and
+  `TestJoinDefaultGroupsSQLite`, `TestUpdateUserGroupPreservesAutomaticMembership`
+  (diff rewrite keeps the NULL marker, new rows record the actor).
+- User management: `TestUpdateUserRole`, `TestUpdateUserValidation`,
+  `TestUpdateUserRejectsSelfDemotionAndDisable`, `TestUpdateUserKeepsLastActiveAdmin`,
+  `TestUpdateUserDisableRevokesSessions`, `TestUpdateUserHandler`,
+  `TestSetUserRoleStatusOnlyWritesGivenColumns`, plus e2e role/status + audit.
+- Group management: `TestCreateGroupValidation`, `TestUpdateGroupReplacesMembersOnlyWhenGiven`,
+  `TestGroupNameUniquenessAcrossDialects` (Unicode case variant 409),
+  `TestGroupViewAlwaysCarriesMembersArray`, `TestDeleteGroupReturnsAgentsAffectedAndAudits`,
+  `TestGroupHandlersAuthz` (401/403/CRUD), `TestGroupListCounts`.
+- Cascades: `TestAgentGroupAccessCascades`, `TestDeleteUserGroupCascades`, and the
+  extended `TestAgentAccessCascades` user-delete case (memberships removed, group
+  entry survives with `created_by` NULL).
+
+### Independent reviews and closures
+
+**OCR** (`/usr/local/bin/ocr review --from fb5f91a`): 6 findings, all closed —
+`displayName`/`identityHint` extracted to `web/src/lib/user.ts`; group member and
+ACL subject validation now uses `MissingUserIDs`/`MissingGroupIDs`
+(id-only, bounded by the request instead of a full directory scan); the users
+page got a keyword search plus a truncation notice; the migration tool refuses a
+source without `users`; `SetUserRoleStatus` writes only the requested column; the
+group picker shows loading / no-match states. The OCR session could not be
+persisted (`/root/workspace/.ocr-home` is read-only in this sandbox) — the
+findings are quoted from the run output; the launcher's 4 GB cap held and the run
+finished in 6 m 27 s.
+
+**Reviewer subagent** (read-only, `fb5f91a..e376b45`): verdict *Ready with
+fixes* — 0 Critical, 2 Important, 10 Minor, all addressed:
+
+| id | finding | closure |
+|---|---|---|
+| I1 | Editing a >500-member group 400s because every save resends `member_ids` | dialog omits `member_ids` unless the set changed (`GroupsPage.test` rename case) |
+| I2 | User-delete cascade (memberships) untested | extended `TestAgentAccessCascades` |
+| M1 | Auto-membership `created_by` marker lost on rewrite | membership update is a diff (`replaceGroupMembers`) |
+| M2 | `group.update` audit wrote `member_ids: null` | audit records the stored member ids |
+| M3 | empty `members` omitted instead of `[]` | `members` always an array; test asserts the JSON |
+| M4 | NOCASE vs `lower()` uniqueness divergence | Go `strings.EqualFold` pre-check + test |
+| M5 | rename-to-duplicate 409 untested | `TestGroupNameUniquenessAcrossDialects` |
+| M6 | e2e "promote" was a no-op for dev admins | demote → promote + `user.role.update` audit assertions |
+| M7 | last-admin race documented but not in the contract | documented in `## Users (admin)` |
+| M8 | page-audit counts stale | panel row 6 → 10 cases |
+| M9 | verification log not extended | this section |
+| M10 | `make fmt` still walked the e2e module cache | same exclusions as `lint` |
+
+The reviewer also observed a transient uncompilable working tree mid-refactor
+(`validateAccessGroups` removed while the call site remained); that was
+uncommitted work in progress — the function was reinstated on the targeted
+`MissingGroupIDs` lookup (overlap check preserved) and the full suite re-ran
+green before these commits.
+
+### Known windows / rollback
+
+- Last-admin protection reads and writes in one transaction; two admins demoting
+  each other at the same instant can still both pass (documented in the contract).
+- A failed default-group join is logged and never blocks a login.
+- Rollback to a pre-feature binary: group deny entries disappear (deny→allow) and
+  restricted group allow lists disappear (allow→admins only); set affected agents
+  to `open` and clear group entries first. Old binaries also stop auto-joining
+  default groups, so new users arrive unauthorized until an admin adds them.
+- Real Feishu tenant checks (a fresh OAuth/bot user landing in the default group)
+  still need a human; the dev-login e2e and the Go service tests cover the code
+  paths.

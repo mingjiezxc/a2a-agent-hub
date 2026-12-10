@@ -30,7 +30,7 @@ lint:
 	@bash -c 'source scripts/goenv.sh && out=$$(gofmt -l $$(find . -name "*.go" -not -path "./.gomodcache/*" -not -path "./.gocache/*" -not -path "./.gopath/*" -not -path "./e2e/.gomodcache/*" -not -path "./e2e/.gocache/*" -not -path "./e2e/.gopath/*")); if [ -n "$$out" ]; then echo "$$out"; exit 1; fi; go vet ./...'
 
 fmt:
-	@bash -c 'source scripts/goenv.sh && gofmt -w $$(find . -name "*.go" -not -path "./.gomodcache/*" -not -path "./.gocache/*")'
+	@bash -c 'source scripts/goenv.sh && gofmt -w $$(find . -name "*.go" -not -path "./.gomodcache/*" -not -path "./.gocache/*" -not -path "./.gopath/*" -not -path "./e2e/.gomodcache/*" -not -path "./e2e/.gocache/*" -not -path "./e2e/.gopath/*")'
 
 tidy:
 	@bash -c 'source scripts/goenv.sh && go mod tidy'
