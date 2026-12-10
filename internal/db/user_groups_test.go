@@ -2,6 +2,8 @@ package db_test
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"strings"
 	"testing"
 
@@ -202,5 +204,305 @@ func TestMigration0004GroupSchemaSQLite(t *testing.T) {
 		`INSERT INTO user_groups (id, name, is_default, created_at, updated_at) VALUES (?,?,?,?,?)`,
 		"grp_c", "Other", 2, now, now); err == nil {
 		t.Fatal("CHECK accepted is_default = 2 on SQLite")
+	}
+}
+
+func seedGroup(t *testing.T, sqlDB *sql.DB, id, name string, isDefault bool, members ...string) domain.UserGroup {
+	t.Helper()
+	now := domain.Now()
+	group, err := db.CreateUserGroup(context.Background(), sqlDB, domain.UserGroup{
+		ID: id, Name: name, Description: "描述 " + name, IsDefault: isDefault,
+		CreatedAt: now, UpdatedAt: now,
+	}, members)
+	if err != nil {
+		t.Fatalf("create group %s: %v", id, err)
+	}
+	return group
+}
+
+func TestUserGroupCRUD(t *testing.T) {
+	sqlDB := testutil.NewDB(t)
+	ctx := context.Background()
+
+	u1 := testutil.SeedUser(t, sqlDB, domain.RoleMember)
+	u2 := testutil.SeedUser(t, sqlDB, domain.RoleMember)
+
+	zeta := seedGroup(t, sqlDB, "grp_zeta", "zeta", false, u1.ID)
+	alpha := seedGroup(t, sqlDB, "grp_alpha", "Alpha", true, u1.ID, u2.ID)
+
+	if zeta.MemberCount != 1 || zeta.IsDefault {
+		t.Fatalf("zeta = %+v, want 1 member and not default", zeta)
+	}
+	if alpha.MemberCount != 2 || !alpha.IsDefault || alpha.AgentCount != 0 {
+		t.Fatalf("alpha = %+v, want 2 members, default, 0 agents", alpha)
+	}
+
+	groups, err := db.ListUserGroups(ctx, sqlDB)
+	if err != nil {
+		t.Fatalf("list groups: %v", err)
+	}
+	if len(groups) != 2 {
+		t.Fatalf("groups = %d, want 2", len(groups))
+	}
+	// ORDER BY name: ASCII "Alpha" sorts before lowercase "zeta".
+	if groups[0].ID != alpha.ID || groups[1].ID != zeta.ID {
+		t.Fatalf("order = [%s %s], want [%s %s]", groups[0].Name, groups[1].Name, alpha.Name, zeta.Name)
+	}
+
+	got, err := db.GetUserGroup(ctx, sqlDB, alpha.ID)
+	if err != nil {
+		t.Fatalf("get group: %v", err)
+	}
+	if got.Name != "Alpha" || !got.IsDefault || got.MemberCount != 2 {
+		t.Fatalf("get group = %+v", got)
+	}
+
+	members, err := db.ListUserGroupMembers(ctx, sqlDB, alpha.ID)
+	if err != nil {
+		t.Fatalf("list members: %v", err)
+	}
+	if len(members) != 2 {
+		t.Fatalf("members = %d, want 2", len(members))
+	}
+	if members[0].ID == "" || members[0].Status != "active" {
+		t.Fatalf("member brief = %+v", members[0])
+	}
+
+	if _, err := db.GetUserGroup(ctx, sqlDB, "grp_missing"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("missing group error = %v, want sql.ErrNoRows", err)
+	}
+}
+
+func TestUpdateUserGroupMembers(t *testing.T) {
+	sqlDB := testutil.NewDB(t)
+	ctx := context.Background()
+
+	u1 := testutil.SeedUser(t, sqlDB, domain.RoleMember)
+	u2 := testutil.SeedUser(t, sqlDB, domain.RoleMember)
+	group := seedGroup(t, sqlDB, "grp_update", "Update", false, u1.ID)
+
+	// nil keeps the stored members, while name/description/is_default change.
+	kept, err := db.UpdateUserGroup(ctx, sqlDB, group.ID, "Update Renamed", "新描述", true, nil, "")
+	if err != nil {
+		t.Fatalf("update without members: %v", err)
+	}
+	if kept.Name != "Update Renamed" || kept.Description != "新描述" || !kept.IsDefault {
+		t.Fatalf("updated group = %+v", kept)
+	}
+	if kept.MemberCount != 1 {
+		t.Fatalf("member count = %d, want 1 (nil keeps members)", kept.MemberCount)
+	}
+
+	// An explicit empty slice clears the members.
+	cleared, err := db.UpdateUserGroup(ctx, sqlDB, group.ID, "Update Renamed", "新描述", true, []string{}, "")
+	if err != nil {
+		t.Fatalf("clear members: %v", err)
+	}
+	if cleared.MemberCount != 0 {
+		t.Fatalf("member count = %d, want 0 after clear", cleared.MemberCount)
+	}
+
+	// A new set replaces the old one atomically.
+	replaced, err := db.UpdateUserGroup(ctx, sqlDB, group.ID, "Update Renamed", "新描述", true, []string{u2.ID}, u1.ID)
+	if err != nil {
+		t.Fatalf("replace members: %v", err)
+	}
+	if replaced.MemberCount != 1 {
+		t.Fatalf("member count = %d, want 1 after replace", replaced.MemberCount)
+	}
+	members, err := db.ListUserGroupMembers(ctx, sqlDB, group.ID)
+	if err != nil {
+		t.Fatalf("list members: %v", err)
+	}
+	if len(members) != 1 || members[0].ID != u2.ID {
+		t.Fatalf("members = %+v, want only %s", members, u2.ID)
+	}
+
+	if _, err := db.UpdateUserGroup(ctx, sqlDB, "grp_missing", "X", "", false, nil, ""); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("missing group update error = %v, want sql.ErrNoRows", err)
+	}
+}
+
+func TestUserGroupNameUnique(t *testing.T) {
+	sqlDB := testutil.NewDB(t)
+	ctx := context.Background()
+	now := domain.Now()
+
+	if _, err := db.CreateUserGroup(ctx, sqlDB, domain.UserGroup{
+		ID: "grp_team", Name: "Team", CreatedAt: now, UpdatedAt: now,
+	}, nil); err != nil {
+		t.Fatalf("create first group: %v", err)
+	}
+	_, err := db.CreateUserGroup(ctx, sqlDB, domain.UserGroup{
+		ID: "grp_team_2", Name: "team", CreatedAt: now, UpdatedAt: now,
+	}, nil)
+	if !db.IsUniqueViolation(err) {
+		t.Fatalf("case-variant create error = %v, want a unique violation", err)
+	}
+}
+
+func TestDeleteUserGroupCascades(t *testing.T) {
+	sqlDB := testutil.NewDB(t)
+	ctx := context.Background()
+
+	user := testutil.SeedUser(t, sqlDB, domain.RoleMember)
+	agent := testutil.SeedAgent(t, sqlDB, "group delete agent")
+	group := seedGroup(t, sqlDB, "grp_delete", "Delete Me", false, user.ID)
+	if _, err := sqlDB.ExecContext(ctx,
+		`INSERT INTO agent_group_access_entries (agent_id, group_id, effect, created_at) VALUES (?,?,?,?)`,
+		agent.ID, group.ID, domain.AgentAccessAllow, domain.MS(domain.Now())); err != nil {
+		t.Fatalf("store group entry: %v", err)
+	}
+
+	affected, err := db.DeleteUserGroup(ctx, sqlDB, group.ID)
+	if err != nil {
+		t.Fatalf("delete group: %v", err)
+	}
+	if affected != 1 {
+		t.Fatalf("agents affected = %d, want 1", affected)
+	}
+
+	if _, err := db.GetUserGroup(ctx, sqlDB, group.ID); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("deleted group error = %v, want sql.ErrNoRows", err)
+	}
+	var members int
+	if err := sqlDB.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM user_group_members WHERE group_id = ?`, group.ID).Scan(&members); err != nil {
+		t.Fatalf("count members: %v", err)
+	}
+	if members != 0 {
+		t.Fatalf("members = %d, want 0 after cascade", members)
+	}
+	var entries int
+	if err := sqlDB.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM agent_group_access_entries WHERE group_id = ?`, group.ID).Scan(&entries); err != nil {
+		t.Fatalf("count ACL entries: %v", err)
+	}
+	if entries != 0 {
+		t.Fatalf("ACL entries = %d, want 0 after cascade", entries)
+	}
+	if _, err := db.DeleteUserGroup(ctx, sqlDB, group.ID); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("second delete error = %v, want sql.ErrNoRows", err)
+	}
+}
+
+func TestListUserGroupIDs(t *testing.T) {
+	sqlDB := testutil.NewDB(t)
+	ctx := context.Background()
+
+	user := testutil.SeedUser(t, sqlDB, domain.RoleMember)
+	other := testutil.SeedUser(t, sqlDB, domain.RoleMember)
+	g1 := seedGroup(t, sqlDB, "grp_ids_1", "ids one", false, user.ID)
+	g2 := seedGroup(t, sqlDB, "grp_ids_2", "ids two", false, user.ID)
+	seedGroup(t, sqlDB, "grp_ids_3", "ids three", false, other.ID)
+
+	ids, err := db.ListUserGroupIDs(ctx, sqlDB, user.ID)
+	if err != nil {
+		t.Fatalf("list group ids: %v", err)
+	}
+	if len(ids) != 2 {
+		t.Fatalf("group ids = %v, want 2", ids)
+	}
+	for _, want := range []string{g1.ID, g2.ID} {
+		if _, ok := ids[want]; !ok {
+			t.Fatalf("group ids = %v, missing %s", ids, want)
+		}
+	}
+
+	empty, err := db.ListUserGroupIDs(ctx, sqlDB, "u_nobody")
+	if err != nil {
+		t.Fatalf("list ids for unknown user: %v", err)
+	}
+	if len(empty) != 0 || empty == nil {
+		t.Fatalf("unknown user group ids = %v, want an empty non-nil map", empty)
+	}
+}
+
+func TestJoinDefaultGroups(t *testing.T) {
+	sqlDB := testutil.NewDB(t)
+	ctx := context.Background()
+
+	user := testutil.SeedUser(t, sqlDB, domain.RoleMember)
+	seedGroup(t, sqlDB, "grp_default_1", "默认一", true)
+	seedGroup(t, sqlDB, "grp_default_2", "默认二", true)
+	seedGroup(t, sqlDB, "grp_plain", "普通组", false)
+
+	inserted, err := db.JoinDefaultGroups(ctx, sqlDB, user.ID, domain.Now())
+	if err != nil {
+		t.Fatalf("join default groups: %v", err)
+	}
+	if inserted != 2 {
+		t.Fatalf("inserted = %d, want 2", inserted)
+	}
+	ids, err := db.ListUserGroupIDs(ctx, sqlDB, user.ID)
+	if err != nil {
+		t.Fatalf("list group ids: %v", err)
+	}
+	if len(ids) != 2 {
+		t.Fatalf("groups = %v, want the two default groups", ids)
+	}
+	if _, ok := ids["grp_plain"]; ok {
+		t.Fatal("a non-default group must not be joined")
+	}
+	var createdBy sql.NullString
+	if err := sqlDB.QueryRowContext(ctx,
+		`SELECT created_by FROM user_group_members WHERE user_id = ? LIMIT 1`, user.ID).Scan(&createdBy); err != nil {
+		t.Fatalf("read created_by: %v", err)
+	}
+	if createdBy.Valid {
+		t.Fatalf("auto join created_by = %q, want NULL", createdBy.String)
+	}
+
+	again, err := db.JoinDefaultGroups(ctx, sqlDB, user.ID, domain.Now())
+	if err != nil {
+		t.Fatalf("second join: %v", err)
+	}
+	if again != 0 {
+		t.Fatalf("second join inserted = %d, want 0 (idempotent)", again)
+	}
+}
+
+func TestJoinDefaultGroupsSQLite(t *testing.T) {
+	sqlDB, err := db.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	ctx := context.Background()
+	if err := db.Migrate(ctx, sqlDB); err != nil {
+		t.Fatalf("migrate sqlite: %v", err)
+	}
+
+	now := domain.MS(domain.Now())
+	if _, err := sqlDB.ExecContext(ctx,
+		`INSERT INTO users (id, lark_open_id, name, created_at) VALUES (?,?,?,?)`,
+		"u_sqlite", "ou_sqlite", "SQLite User", now); err != nil {
+		t.Fatalf("seed user: %v", err)
+	}
+	for _, row := range []struct {
+		id        string
+		name      string
+		isDefault int
+	}{{"grp_sql_1", "默认", 1}, {"grp_sql_2", "普通", 0}} {
+		if _, err := sqlDB.ExecContext(ctx,
+			`INSERT INTO user_groups (id, name, is_default, created_at, updated_at) VALUES (?,?,?,?,?)`,
+			row.id, row.name, row.isDefault, now, now); err != nil {
+			t.Fatalf("seed group %s: %v", row.id, err)
+		}
+	}
+
+	inserted, err := db.JoinDefaultGroups(ctx, sqlDB, "u_sqlite", domain.Now())
+	if err != nil {
+		t.Fatalf("join default groups on sqlite: %v", err)
+	}
+	if inserted != 1 {
+		t.Fatalf("sqlite inserted = %d, want 1", inserted)
+	}
+	ids, err := db.ListUserGroupIDs(ctx, sqlDB, "u_sqlite")
+	if err != nil {
+		t.Fatalf("list group ids: %v", err)
+	}
+	if len(ids) != 1 {
+		t.Fatalf("sqlite groups = %v, want only the default group", ids)
 	}
 }
