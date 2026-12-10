@@ -23,6 +23,10 @@ MCP clients ──┘        │                  └─ upstream MCP tools
   Bearer key when the gateway requires one.
 - **Streaming chat** — web SSE chat with status, deltas, artifacts, tool calls,
   token usage, cancellation, history, and `INPUT_REQUIRED` continuation.
+- **Per-agent access control** — each agent is `open` (everyone, deny list
+  wins) or `restricted` (allow list only), configured from the agent detail
+  page. Admins always pass; the same policy gates the web console, Lark bot
+  and MCP gateway, and every change is audited.
 - **Lark OAuth** — sign in with a Lark/Feishu app; server-side sessions, CSRF,
   admin/member roles, and an append-only auth/management audit trail.
 - **Lark bots** — register an app bot, bind it to one or more agents, receive

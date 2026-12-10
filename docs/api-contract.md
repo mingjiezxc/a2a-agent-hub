@@ -72,6 +72,7 @@ Agent object (never includes secrets):
   "transport": "JSONRPC",
   "status": "online",
   "status_detail": "",
+  "access_mode": "open",
   "auth_type": "none",
   "auth_header_name": "",
   "has_auth": false,
@@ -87,9 +88,12 @@ Agent object (never includes secrets):
 
 | Method | Path | Body | Notes |
 |---|---|---|---|
-| GET | `/api/agents` | — | all authenticated users |
+| GET | `/api/agents` | — | admin sees all; members see only agents their ACL allows |
 | POST | `/api/agents` | `{ "name"?, "description"?, "url", "auth": { "type": "none\|bearer\|header", "header_name"?, "token"? } }` | admin; fetches card synchronously (15s), saves even on failure with `status=error` |
-| GET | `/api/agents/{id}` | — | includes `card` raw object |
+| GET | `/api/agents/{id}` | — | includes `card` raw object; a member without access gets 403 `无权访问该 Agent` |
+| GET | `/api/agents/{id}/access` | — | admin; returns `{ "mode", "allow": [UserBrief], "deny": [UserBrief] }` |
+| PUT | `/api/agents/{id}/access` | `{ "mode": "open\|restricted", "allow_user_ids": [...], "deny_user_ids": [...] }` | admin; replaces the whole policy in one transaction |
+| GET | `/api/users?q=&limit=` | — | admin user picker; `q` matches name/email/open_id; default 200, max 500; returns `{ "items": [UserBrief] }` |
 | PATCH | `/api/agents/{id}` | same as create, all optional; `auth.token` omitted = keep | admin |
 | DELETE | `/api/agents/{id}` | `?cascade=true` | admin; 409 unless `cascade=true` is explicit |
 | POST | `/api/agents/{id}/refresh` | — | admin; re-resolve card |
@@ -98,6 +102,42 @@ Agent object (never includes secrets):
 | PATCH | `/api/mcp-servers/{id}` | same | admin |
 | DELETE | `/api/mcp-servers/{id}` | — | admin |
 | POST | `/api/mcp-servers/{id}/refresh` | — | admin; refresh tool cache |
+
+### Agent access control
+
+`access_mode` is `open` (default) or `restricted`. The same policy is enforced
+by the web console, the Lark bot and the MCP gateway.
+
+- A user with `role=admin` **and** `status=active` is always allowed.
+- A missing or non-active user is denied.
+- `open`: members are allowed unless they have a `deny` entry.
+- `restricted`: a member needs an `allow` entry; `deny` always wins over
+  `allow` and over the mode.
+- `allow_user_ids` and `deny_user_ids` are each capped at 500, trimmed and
+  de-duplicated; every id must exist (400 on unknown users). The same user in
+  both lists is rejected (400 `同一用户不能同时出现在白名单和黑名单中`).
+- `allow`/`deny` entries are returned as `UserBrief`:
+
+```json
+{ "id": "u_...", "open_id": "ou_...", "name": "张三", "email": "", "avatar_url": "",
+  "role": "member", "source": "lark_oauth", "status": "active",
+  "created_at": "...", "last_login_at": "..." }
+```
+
+- Denied web chat: `POST /api/conversations` and
+  `POST /api/conversations/{id}/turns` return 403
+  `无权使用该 Agent，请联系管理员授权` **before** persisting a conversation,
+  message or turn. Existing conversations stay readable, but new turns are
+  rejected.
+- Denied MCP tools (`get_agent_card`, `send_message`, `get_task`,
+  `cancel_task`) return an `IsError` result
+  `无权访问该 Agent（用户未被授权）`; `list_agents` and the upstream tool
+  catalogue are filtered to the intersection of the token allowlist and the
+  user ACL.
+- Denied Lark senders get
+  `你没有权限使用该飞书应用绑定的 Agent，请联系管理员授权` and no turn starts.
+- Every policy change writes an `agent.access.update` audit entry with the
+  mode, both counts and the user ids.
 
 MCP server object:
 
@@ -138,6 +178,8 @@ Message:
 SSE events use `event:` names and one JSON object per `data:`. See plan §5.3.
 The stream always ends with `done` or `error`; heartbeat comments `: ping`
 every 15s.
+A turn for an agent the caller may not use is rejected with 403 and persists
+nothing (see [Agent access control](#agent-access-control)).
 
 ## Lark apps (admin)
 
