@@ -368,3 +368,24 @@ func TestMigrationToolRejectsNonPostgresTarget(t *testing.T) {
 		t.Fatalf("error = %v", err)
 	}
 }
+
+func TestMigrationToolRejectsSourceWithoutUsers(t *testing.T) {
+	target := requireTestPostgres(t)
+	// A brand-new SQLite file has no schema: silently copying zero rows would
+	// look like a successful migration.
+	source, err := db.Open(filepath.Join(t.TempDir(), "empty.db"))
+	if err != nil {
+		t.Fatalf("open empty sqlite: %v", err)
+	}
+	t.Cleanup(func() { _ = source.Close() })
+
+	_, err = migrate_tool.Copy(context.Background(), source, target, migrate_tool.Options{
+		Logger: testutil.NewLogger(),
+	})
+	if err == nil {
+		t.Fatal("Copy accepted a source without a users table")
+	}
+	if !strings.Contains(err.Error(), "users table") {
+		t.Fatalf("error = %v, want a users-table refusal", err)
+	}
+}

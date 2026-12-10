@@ -433,3 +433,78 @@ func TestUpsertUserReportsCreated(t *testing.T) {
 		t.Fatalf("union refresh id = %s, want %s", byUnion.ID, unionUser.ID)
 	}
 }
+
+func TestMissingUserIDs(t *testing.T) {
+	sqlDB := testutil.NewDB(t)
+	ctx := context.Background()
+	first := testutil.SeedUser(t, sqlDB, domain.RoleMember)
+	second := testutil.SeedUser(t, sqlDB, domain.RoleAdmin)
+
+	missing, err := db.MissingUserIDs(ctx, sqlDB,
+		[]string{first.ID, "u_missing", second.ID, " ", first.ID, "u_absent"})
+	if err != nil {
+		t.Fatalf("missing user ids: %v", err)
+	}
+	if len(missing) != 2 || missing[0] != "u_missing" || missing[1] != "u_absent" {
+		t.Fatalf("missing = %v, want [u_missing u_absent] in input order", missing)
+	}
+
+	none, err := db.MissingUserIDs(ctx, sqlDB, []string{first.ID, second.ID})
+	if err != nil {
+		t.Fatalf("known ids: %v", err)
+	}
+	if none == nil || len(none) != 0 {
+		t.Fatalf("known ids = %v, want an empty non-nil slice", none)
+	}
+
+	empty, err := db.MissingUserIDs(ctx, sqlDB, nil)
+	if err != nil {
+		t.Fatalf("empty input: %v", err)
+	}
+	if empty == nil || len(empty) != 0 {
+		t.Fatalf("empty input = %v, want an empty non-nil slice", empty)
+	}
+}
+
+func TestSetUserRoleStatusOnlyWritesGivenColumns(t *testing.T) {
+	sqlDB := testutil.NewDB(t)
+	ctx := context.Background()
+	user := testutil.SeedUser(t, sqlDB, domain.RoleMember)
+
+	// A concurrent change the caller never saw: a role-only update must keep it.
+	if _, err := sqlDB.ExecContext(ctx,
+		`UPDATE users SET status = 'disabled' WHERE id = ?`, user.ID); err != nil {
+		t.Fatalf("disable user: %v", err)
+	}
+	role := domain.RoleAdmin
+	if err := db.SetUserRoleStatus(ctx, sqlDB, user.ID, &role, nil); err != nil {
+		t.Fatalf("role-only update: %v", err)
+	}
+	stored, err := db.GetUserByID(ctx, sqlDB, user.ID)
+	if err != nil {
+		t.Fatalf("read user: %v", err)
+	}
+	if stored.Role != domain.RoleAdmin {
+		t.Fatalf("role = %q, want admin", stored.Role)
+	}
+	if stored.Status != "disabled" {
+		t.Fatalf("status = %q, want the concurrent disabled value preserved", stored.Status)
+	}
+
+	// A status-only update keeps the role that was just written.
+	status := "active"
+	if err := db.SetUserRoleStatus(ctx, sqlDB, user.ID, nil, &status); err != nil {
+		t.Fatalf("status-only update: %v", err)
+	}
+	stored, err = db.GetUserByID(ctx, sqlDB, user.ID)
+	if err != nil {
+		t.Fatalf("read user: %v", err)
+	}
+	if stored.Role != domain.RoleAdmin || stored.Status != "active" {
+		t.Fatalf("user = %+v, want admin/active", stored)
+	}
+
+	if err := db.SetUserRoleStatus(ctx, sqlDB, user.ID, nil, nil); err == nil {
+		t.Fatal("an update without columns must fail")
+	}
+}

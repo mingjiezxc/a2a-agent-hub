@@ -239,6 +239,10 @@ func Copy(ctx context.Context, source, target *sql.DB, opts Options) ([]TableCou
 	counts := make([]TableCount, 0, len(tables))
 	for _, spec := range tables {
 		if !sourceHasTable(ctx, source, spec.name) {
+			if spec.name == "users" {
+				return counts, fmt.Errorf(
+					"source snapshot has no users table; refusing to copy an empty or wrong schema")
+			}
 			opts.Logger.Warn("source table missing; copying 0 rows", "table", spec.name)
 			counts = append(counts, TableCount{Table: spec.name, Rows: 0})
 			continue

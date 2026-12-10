@@ -138,10 +138,7 @@ func UpdateUserGroup(ctx context.Context, sqlDB *sql.DB, id, name, description s
 		return domain.UserGroup{}, fmt.Errorf("update user group %s: %w", id, err)
 	}
 	if memberIDs != nil {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM user_group_members WHERE group_id = ?`, id); err != nil {
-			return domain.UserGroup{}, fmt.Errorf("update user group %s: clear members: %w", id, err)
-		}
-		if err := insertGroupMembers(ctx, tx, id, memberIDs, actorID, now); err != nil {
+		if err := replaceGroupMembers(ctx, tx, id, memberIDs, actorID, now); err != nil {
 			return domain.UserGroup{}, err
 		}
 	}
@@ -149,6 +146,55 @@ func UpdateUserGroup(ctx context.Context, sqlDB *sql.DB, id, name, description s
 		return domain.UserGroup{}, fmt.Errorf("update user group %s: %w", id, err)
 	}
 	return GetUserGroup(ctx, sqlDB, id)
+}
+
+// replaceGroupMembers makes the membership set exactly memberIDs while keeping
+// the rows that stay: an automatic membership keeps its NULL created_by marker
+// instead of being rewritten with the acting admin. New rows record the actor.
+func replaceGroupMembers(ctx context.Context, tx *sql.Tx, groupID string, memberIDs []string,
+	createdBy string, at int64) error {
+	keep := make([]string, 0, len(memberIDs))
+	seen := make(map[string]struct{}, len(memberIDs))
+	for _, raw := range memberIDs {
+		userID := strings.TrimSpace(raw)
+		if userID == "" {
+			continue
+		}
+		if _, dupe := seen[userID]; dupe {
+			continue
+		}
+		seen[userID] = struct{}{}
+		keep = append(keep, userID)
+	}
+	if len(keep) == 0 {
+		if _, err := tx.ExecContext(ctx,
+			`DELETE FROM user_group_members WHERE group_id = ?`, groupID); err != nil {
+			return fmt.Errorf("replace group members %s: clear: %w", groupID, err)
+		}
+		return nil
+	}
+
+	placeholders := make([]string, len(keep))
+	args := make([]any, 0, len(keep)+1)
+	args = append(args, groupID)
+	for i, userID := range keep {
+		placeholders[i] = "?"
+		args = append(args, userID)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM user_group_members
+		WHERE group_id = ? AND user_id NOT IN (`+strings.Join(placeholders, ",")+`)`,
+		args...); err != nil {
+		return fmt.Errorf("replace group members %s: prune: %w", groupID, err)
+	}
+	for _, userID := range keep {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO user_group_members
+			(group_id, user_id, created_by, created_at) VALUES (?,?,?,?)
+			ON CONFLICT DO NOTHING`,
+			groupID, userID, nullableAccessString(createdBy), at); err != nil {
+			return fmt.Errorf("replace group members %s: add %s: %w", groupID, userID, err)
+		}
+	}
+	return nil
 }
 
 // DeleteUserGroup removes the group and reports how many agent ACL entries the
@@ -208,6 +254,45 @@ func ListUserGroupMembers(ctx context.Context, q DBTX, groupID string) ([]domain
 		return nil, fmt.Errorf("list user group members %s: %w", groupID, err)
 	}
 	return members, nil
+}
+
+// MissingGroupIDs returns the ids from groupIDs that do not exist, preserving the
+// caller's order. It reads only the id column, bounded by the request size.
+func MissingGroupIDs(ctx context.Context, q DBTX, groupIDs []string) ([]string, error) {
+	ids := uniqueNonEmpty(groupIDs)
+	if len(ids) == 0 {
+		return []string{}, nil
+	}
+	placeholders := make([]string, len(ids))
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		placeholders[i] = "?"
+		args[i] = id
+	}
+	rows, err := q.QueryContext(ctx,
+		`SELECT id FROM user_groups WHERE id IN (`+strings.Join(placeholders, ",")+`)`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("missing group ids: %w", err)
+	}
+	defer rows.Close()
+	found := make(map[string]struct{}, len(ids))
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan group id: %w", err)
+		}
+		found[id] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("missing group ids: %w", err)
+	}
+	missing := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if _, ok := found[id]; !ok {
+			missing = append(missing, id)
+		}
+	}
+	return missing, nil
 }
 
 // ListUserGroupIDs returns the ids of the groups one user belongs to. It feeds

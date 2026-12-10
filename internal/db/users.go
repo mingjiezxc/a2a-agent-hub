@@ -91,6 +91,9 @@ const upsertAttempts = 2
 // the row is looked up by lark_open_id, which completes the union/user ids of a
 // legacy row; otherwise a new row is inserted. Role, source and status are never
 // changed here, and empty profile fields never clear stored values.
+//
+// The second result reports whether the row was created, so the caller can run
+// first-login side effects such as joining the user to the default groups.
 func UpsertUser(ctx context.Context, q DBTX, u domain.User) (domain.User, bool, error) {
 	u.LarkOpenID = strings.TrimSpace(u.LarkOpenID)
 	u.LarkUnionID = strings.TrimSpace(u.LarkUnionID)
@@ -283,12 +286,16 @@ var ErrLastAdmin = errors.New("last active admin")
 // activeUserStatus is the users.status value that may administer the hub.
 const activeUserStatus = "active"
 
-// SetUserRoleStatus writes the final role and status of one user in one
-// transaction. It refuses to remove the last active administrator (ErrLastAdmin)
-// and reports a missing row with a wrapped sql.ErrNoRows. The count-then-update
-// window accepts a benign race: two admins demoting each other at the same
-// moment could still pass, which the single-administrator console tolerates.
-func SetUserRoleStatus(ctx context.Context, sqlDB *sql.DB, id, role, status string) error {
+// SetUserRoleStatus writes only the columns the caller asked to change (nil
+// means "keep"), so a concurrent update to the other column is never reverted.
+// It refuses to remove the last active administrator (ErrLastAdmin) and reports a
+// missing row with a wrapped sql.ErrNoRows. The count-then-update window accepts
+// a benign race: two admins demoting each other at the same moment could still
+// pass, which the single-administrator console tolerates.
+func SetUserRoleStatus(ctx context.Context, sqlDB *sql.DB, id string, role, status *string) error {
+	if role == nil && status == nil {
+		return fmt.Errorf("set user role status %s: no column to update", id)
+	}
 	tx, err := sqlDB.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("set user role status %s: %w", id, err)
@@ -305,8 +312,15 @@ func SetUserRoleStatus(ctx context.Context, sqlDB *sql.DB, id, role, status stri
 		return fmt.Errorf("set user role status %s: %w", id, err)
 	}
 
+	nextRole, nextStatus := currentRole, currentStatus
+	if role != nil {
+		nextRole = *role
+	}
+	if status != nil {
+		nextStatus = *status
+	}
 	losesActiveAdmin := currentRole == domain.RoleAdmin && currentStatus == activeUserStatus &&
-		(role != domain.RoleAdmin || status != activeUserStatus)
+		(nextRole != domain.RoleAdmin || nextStatus != activeUserStatus)
 	if losesActiveAdmin {
 		var remaining int
 		if err := tx.QueryRowContext(ctx,
@@ -319,8 +333,16 @@ func SetUserRoleStatus(ctx context.Context, sqlDB *sql.DB, id, role, status stri
 		}
 	}
 
+	var roleArg, statusArg any
+	if role != nil {
+		roleArg = *role
+	}
+	if status != nil {
+		statusArg = *status
+	}
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE users SET role = ?, status = ? WHERE id = ?`, role, status, id); err != nil {
+		`UPDATE users SET role = COALESCE(?, role), status = COALESCE(?, status) WHERE id = ?`,
+		roleArg, statusArg, id); err != nil {
 		return fmt.Errorf("set user role status %s: %w", id, err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -335,6 +357,46 @@ func SetUserStatus(ctx context.Context, q DBTX, id, status string) error {
 		return fmt.Errorf("set user status: %w", err)
 	}
 	return nil
+}
+
+// MissingUserIDs returns the ids from userIDs that do not exist, preserving the
+// caller's order. It reads only the id column and is bounded by the request size,
+// so validating a large ACL does not scan the whole user directory.
+func MissingUserIDs(ctx context.Context, q DBTX, userIDs []string) ([]string, error) {
+	ids := uniqueNonEmpty(userIDs)
+	if len(ids) == 0 {
+		return []string{}, nil
+	}
+	placeholders := make([]string, len(ids))
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		placeholders[i] = "?"
+		args[i] = id
+	}
+	rows, err := q.QueryContext(ctx,
+		`SELECT id FROM users WHERE id IN (`+strings.Join(placeholders, ",")+`)`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("missing user ids: %w", err)
+	}
+	defer rows.Close()
+	found := make(map[string]struct{}, len(ids))
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan user id: %w", err)
+		}
+		found[id] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("missing user ids: %w", err)
+	}
+	missing := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if _, ok := found[id]; !ok {
+			missing = append(missing, id)
+		}
+	}
+	return missing, nil
 }
 
 // ListUsers returns all users ordered by creation time (oldest first).

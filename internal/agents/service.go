@@ -407,35 +407,27 @@ func (s *Service) activeUser(ctx context.Context, userID string) (*domain.User, 
 	return &user, nil
 }
 
-// validateAccessUsers rejects unknown users and a user that appears in both
-// lists, reading the user directory once for the whole request.
+// validateAccessUsers rejects a user that appears in both lists and any id that
+// no longer exists, reading only the requested rows.
 func (s *Service) validateAccessUsers(ctx context.Context, allow, deny []string) error {
 	if len(allow) == 0 && len(deny) == 0 {
 		return nil
 	}
-	users, err := db.ListUsers(ctx, s.db)
-	if err != nil {
-		return apperr.Internal(err)
-	}
-	known := make(map[string]struct{}, len(users))
-	for _, user := range users {
-		known[user.ID] = struct{}{}
-	}
 	allowSet := make(map[string]struct{}, len(allow))
-	missing := make([]string, 0, len(allow)+len(deny))
 	for _, id := range allow {
 		allowSet[id] = struct{}{}
-		if _, ok := known[id]; !ok {
-			missing = append(missing, id)
-		}
 	}
 	for _, id := range deny {
 		if _, ok := allowSet[id]; ok {
 			return apperr.Invalid("同一用户不能同时出现在白名单和黑名单中")
 		}
-		if _, ok := known[id]; !ok {
-			missing = append(missing, id)
-		}
+	}
+	combined := make([]string, 0, len(allow)+len(deny))
+	combined = append(combined, allow...)
+	combined = append(combined, deny...)
+	missing, err := db.MissingUserIDs(ctx, s.db, combined)
+	if err != nil {
+		return apperr.Internal(err)
 	}
 	if len(missing) > 0 {
 		return apperr.Invalid("所选用户不存在或已被删除: " + truncate(strings.Join(missing, ", "), 200))
@@ -443,35 +435,27 @@ func (s *Service) validateAccessUsers(ctx context.Context, allow, deny []string)
 	return nil
 }
 
-// validateAccessGroups rejects unknown groups and a group that appears in both
-// lists, reading the group directory once per request.
+// validateAccessGroups rejects a group that appears in both lists and any id
+// that no longer exists.
 func (s *Service) validateAccessGroups(ctx context.Context, allow, deny []string) error {
 	if len(allow) == 0 && len(deny) == 0 {
 		return nil
 	}
-	groups, err := db.ListUserGroups(ctx, s.db)
-	if err != nil {
-		return apperr.Internal(err)
-	}
-	known := make(map[string]struct{}, len(groups))
-	for _, group := range groups {
-		known[group.ID] = struct{}{}
-	}
 	allowSet := make(map[string]struct{}, len(allow))
-	missing := make([]string, 0, len(allow)+len(deny))
 	for _, id := range allow {
 		allowSet[id] = struct{}{}
-		if _, ok := known[id]; !ok {
-			missing = append(missing, id)
-		}
 	}
 	for _, id := range deny {
 		if _, ok := allowSet[id]; ok {
 			return apperr.Invalid("同一用户组不能同时出现在白名单和黑名单中")
 		}
-		if _, ok := known[id]; !ok {
-			missing = append(missing, id)
-		}
+	}
+	combined := make([]string, 0, len(allow)+len(deny))
+	combined = append(combined, allow...)
+	combined = append(combined, deny...)
+	missing, err := db.MissingGroupIDs(ctx, s.db, combined)
+	if err != nil {
+		return apperr.Internal(err)
 	}
 	if len(missing) > 0 {
 		return apperr.Invalid("所选用户组不存在或已被删除: " + truncate(strings.Join(missing, ", "), 200))

@@ -94,7 +94,7 @@ type View struct {
 	IsDefault   bool               `json:"is_default"`
 	MemberCount int                `json:"member_count"`
 	AgentCount  int                `json:"agent_count"`
-	Members     []domain.UserBrief `json:"members,omitempty"`
+	Members     []domain.UserBrief `json:"members"`
 	CreatedAt   time.Time          `json:"created_at"`
 	UpdatedAt   time.Time          `json:"updated_at"`
 }
@@ -139,6 +139,9 @@ func (s *Service) Create(ctx context.Context, actor Actor, in Input) (View, erro
 	}
 	description, err := validateDescription(in.Description)
 	if err != nil {
+		return View{}, err
+	}
+	if err := s.ensureNameAvailable(ctx, name, ""); err != nil {
 		return View{}, err
 	}
 	memberIDs, err := s.validateMembers(ctx, in.MemberIDs)
@@ -207,6 +210,9 @@ func (s *Service) Update(ctx context.Context, actor Actor, id string, in UpdateI
 	if in.IsDefault != nil {
 		isDefault = *in.IsDefault
 	}
+	if err := s.ensureNameAvailable(ctx, name, id); err != nil {
+		return View{}, err
+	}
 
 	var memberIDs []string
 	if in.MemberIDs != nil {
@@ -226,18 +232,24 @@ func (s *Service) Update(ctx context.Context, actor Actor, id string, in UpdateI
 		return View{}, apperr.Internal(err)
 	}
 
-	s.record(ctx, actor, audit.ActionGroupUpdate, id, map[string]any{
-		"name":         updated.Name,
-		"is_default":   updated.IsDefault,
-		"member_count": updated.MemberCount,
-		"member_ids":   memberIDs,
-	})
 	members, err := db.ListUserGroupMembers(ctx, s.db, id)
 	if err != nil {
 		return View{}, apperr.Internal(err)
 	}
 	view := viewOf(updated)
 	view.Members = members
+	// The audit records the stored member set, so a partial update still shows
+	// who the group contains instead of null.
+	storedIDs := make([]string, 0, len(members))
+	for _, member := range members {
+		storedIDs = append(storedIDs, member.ID)
+	}
+	s.record(ctx, actor, audit.ActionGroupUpdate, id, map[string]any{
+		"name":         updated.Name,
+		"is_default":   updated.IsDefault,
+		"member_count": updated.MemberCount,
+		"member_ids":   storedIDs,
+	})
 	return view, nil
 }
 
@@ -288,24 +300,33 @@ func (s *Service) validateMembers(ctx context.Context, memberIDs []string) ([]st
 	if len(ids) == 0 {
 		return ids, nil
 	}
-	users, err := db.ListUsers(ctx, s.db)
+	missing, err := db.MissingUserIDs(ctx, s.db, ids)
 	if err != nil {
 		return nil, apperr.Internal(err)
-	}
-	known := make(map[string]struct{}, len(users))
-	for _, user := range users {
-		known[user.ID] = struct{}{}
-	}
-	missing := make([]string, 0, len(ids))
-	for _, id := range ids {
-		if _, ok := known[id]; !ok {
-			missing = append(missing, id)
-		}
 	}
 	if len(missing) > 0 {
 		return nil, apperr.Invalid("所选用户不存在或已被删除: " + truncate(strings.Join(missing, ", "), 200))
 	}
 	return ids, nil
+}
+
+// ensureNameAvailable rejects a case-insensitive duplicate name in Go so the
+// behaviour is identical on SQLite (NOCASE folds ASCII only) and PostgreSQL
+// (lower() folds Unicode). The unique index remains the concurrency guard.
+func (s *Service) ensureNameAvailable(ctx context.Context, name, excludeID string) error {
+	groups, err := db.ListUserGroups(ctx, s.db)
+	if err != nil {
+		return apperr.Internal(err)
+	}
+	for _, group := range groups {
+		if group.ID == excludeID {
+			continue
+		}
+		if strings.EqualFold(group.Name, name) {
+			return apperr.Conflict("已存在同名用户组")
+		}
+	}
+	return nil
 }
 
 func validateName(raw string) (string, error) {
@@ -355,6 +376,7 @@ func viewOf(group domain.UserGroup) View {
 		IsDefault:   group.IsDefault,
 		MemberCount: group.MemberCount,
 		AgentCount:  group.AgentCount,
+		Members:     []domain.UserBrief{},
 		CreatedAt:   group.CreatedAt,
 		UpdatedAt:   group.UpdatedAt,
 	}

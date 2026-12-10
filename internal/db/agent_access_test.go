@@ -578,8 +578,42 @@ func TestAgentAccessCascades(t *testing.T) {
 		}, nil); err != nil {
 			t.Fatalf("replace access: %v", err)
 		}
+		// The user also belongs to a group whose ACL entry they created.
+		now := domain.Now()
+		group, err := db.CreateUserGroup(ctx, sqlDB, domain.UserGroup{
+			ID: "grp_cascade", Name: "级联组", CreatedAt: now, UpdatedAt: now,
+		}, []string{alice.ID, bob.ID})
+		if err != nil {
+			t.Fatalf("create group: %v", err)
+		}
+		if _, err := sqlDB.ExecContext(ctx,
+			`INSERT INTO agent_group_access_entries (agent_id, group_id, effect, created_by, created_at)
+			 VALUES (?,?,?,?,?)`,
+			agent.ID, group.ID, domain.AgentAccessAllow, bob.ID, domain.MS(now)); err != nil {
+			t.Fatalf("seed group entry: %v", err)
+		}
 		if _, err := sqlDB.ExecContext(ctx, `DELETE FROM users WHERE id = ?`, bob.ID); err != nil {
 			t.Fatalf("delete user: %v", err)
+		}
+
+		// The membership rows go with the user, the group entry survives with a
+		// NULL created_by.
+		var memberships int
+		if err := sqlDB.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM user_group_members WHERE user_id = ?`, bob.ID).Scan(&memberships); err != nil {
+			t.Fatalf("count memberships: %v", err)
+		}
+		if memberships != 0 {
+			t.Fatalf("memberships after user delete = %d, want 0", memberships)
+		}
+		var groupEntryBy string
+		if err := sqlDB.QueryRowContext(ctx,
+			`SELECT COALESCE(created_by, '') FROM agent_group_access_entries
+			 WHERE agent_id = ? AND group_id = ?`, agent.ID, group.ID).Scan(&groupEntryBy); err != nil {
+			t.Fatalf("read group entry: %v", err)
+		}
+		if groupEntryBy != "" {
+			t.Fatalf("group entry created_by after user delete = %q, want NULL", groupEntryBy)
 		}
 
 		rows, err := sqlDB.QueryContext(ctx,

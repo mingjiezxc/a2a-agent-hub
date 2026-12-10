@@ -506,3 +506,71 @@ func TestJoinDefaultGroupsSQLite(t *testing.T) {
 		t.Fatalf("sqlite groups = %v, want only the default group", ids)
 	}
 }
+
+func TestMissingGroupIDs(t *testing.T) {
+	sqlDB := testutil.NewDB(t)
+	ctx := context.Background()
+	first := seedGroup(t, sqlDB, "grp_present_1", "存在一", false)
+	second := seedGroup(t, sqlDB, "grp_present_2", "存在二", false)
+
+	missing, err := db.MissingGroupIDs(ctx, sqlDB,
+		[]string{first.ID, "grp_missing", second.ID, "", "grp_absent"})
+	if err != nil {
+		t.Fatalf("missing group ids: %v", err)
+	}
+	if len(missing) != 2 || missing[0] != "grp_missing" || missing[1] != "grp_absent" {
+		t.Fatalf("missing = %v, want [grp_missing grp_absent] in input order", missing)
+	}
+
+	none, err := db.MissingGroupIDs(ctx, sqlDB, []string{first.ID, second.ID})
+	if err != nil {
+		t.Fatalf("known ids: %v", err)
+	}
+	if none == nil || len(none) != 0 {
+		t.Fatalf("known ids = %v, want an empty non-nil slice", none)
+	}
+}
+
+func TestUpdateUserGroupPreservesAutomaticMembership(t *testing.T) {
+	sqlDB := testutil.NewDB(t)
+	ctx := context.Background()
+	user := testutil.SeedUser(t, sqlDB, domain.RoleMember)
+	admin := testutil.SeedUser(t, sqlDB, domain.RoleAdmin)
+	group := seedGroup(t, sqlDB, "grp_auto_marker", "默认组", true)
+
+	if _, err := db.JoinDefaultGroups(ctx, sqlDB, user.ID, domain.Now()); err != nil {
+		t.Fatalf("join default groups: %v", err)
+	}
+	// Rewriting the same member set keeps the automatic (NULL) marker.
+	if _, err := db.UpdateUserGroup(ctx, sqlDB, group.ID, group.Name, "", true,
+		[]string{user.ID}, admin.ID); err != nil {
+		t.Fatalf("rewrite members: %v", err)
+	}
+	createdBy := membershipCreatedBy(t, sqlDB, group.ID, user.ID)
+	if createdBy.Valid {
+		t.Fatalf("automatic membership created_by = %q after rewrite, want NULL", createdBy.String)
+	}
+
+	// A newly added member records the acting admin.
+	if _, err := db.UpdateUserGroup(ctx, sqlDB, group.ID, group.Name, "", true,
+		[]string{user.ID, admin.ID}, admin.ID); err != nil {
+		t.Fatalf("add member: %v", err)
+	}
+	if got := membershipCreatedBy(t, sqlDB, group.ID, user.ID); got.Valid {
+		t.Fatalf("automatic membership created_by = %q, want NULL", got.String)
+	}
+	if got := membershipCreatedBy(t, sqlDB, group.ID, admin.ID); !got.Valid || got.String != admin.ID {
+		t.Fatalf("added membership created_by = %+v, want %q", got, admin.ID)
+	}
+}
+
+func membershipCreatedBy(t *testing.T, sqlDB *sql.DB, groupID, userID string) sql.NullString {
+	t.Helper()
+	var createdBy sql.NullString
+	if err := sqlDB.QueryRowContext(context.Background(),
+		`SELECT created_by FROM user_group_members WHERE group_id = ? AND user_id = ?`,
+		groupID, userID).Scan(&createdBy); err != nil {
+		t.Fatalf("read created_by: %v", err)
+	}
+	return createdBy
+}

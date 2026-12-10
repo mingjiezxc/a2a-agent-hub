@@ -205,6 +205,18 @@ func TestUpdateGroupReplacesMembersOnlyWhenGiven(t *testing.T) {
 	if updated.Name != "运维组改" || updated.MemberCount != 2 {
 		t.Fatalf("renamed group = %+v, want 2 members kept", updated)
 	}
+	// A partial update still audits the stored member set instead of null.
+	renameEvent := lastEvent(t, env.recorder, audit.ActionGroupUpdate)
+	var renameDetail struct {
+		MemberIDs   []string `json:"member_ids"`
+		MemberCount int      `json:"member_count"`
+	}
+	if err := json.Unmarshal([]byte(renameEvent.DetailJSON), &renameDetail); err != nil {
+		t.Fatalf("decode rename detail %q: %v", renameEvent.DetailJSON, err)
+	}
+	if renameDetail.MemberCount != 2 || len(renameDetail.MemberIDs) != 2 {
+		t.Fatalf("rename audit detail = %+v, want the 2 stored members", renameDetail)
+	}
 
 	// An explicit empty list clears the members and the default flag flips.
 	empty := []string{}
@@ -417,5 +429,58 @@ func TestGroupListCounts(t *testing.T) {
 	}
 	if got := byID[empty.ID]; got.MemberCount != 0 || got.AgentCount != 0 {
 		t.Fatalf("empty group = %+v", got)
+	}
+}
+
+func TestGroupNameUniquenessAcrossDialects(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	first, err := env.svc.Create(ctx, env.actor(env.admin), Input{Name: "Dev-Ö"})
+	if err != nil {
+		t.Fatalf("create group: %v", err)
+	}
+	other, err := env.svc.Create(ctx, env.actor(env.admin), Input{Name: "Other"})
+	if err != nil {
+		t.Fatalf("create other group: %v", err)
+	}
+
+	// The Go-level check folds Unicode case, which SQLite's NOCASE would miss.
+	_, err = env.svc.Create(ctx, env.actor(env.admin), Input{Name: "dev-ö"})
+	requireConflict(t, err, "已存在同名用户组")
+
+	// Renaming onto another group's name is rejected too, including a case variant.
+	duplicate := first.Name
+	_, err = env.svc.Update(ctx, env.actor(env.admin), other.ID, UpdateInput{Name: &duplicate})
+	requireConflict(t, err, "已存在同名用户组")
+	variant := "dev-Ö"
+	_, err = env.svc.Update(ctx, env.actor(env.admin), other.ID, UpdateInput{Name: &variant})
+	requireConflict(t, err, "已存在同名用户组")
+
+	// Renaming a group to its own name is allowed (it is not a duplicate).
+	_, err = env.svc.Update(ctx, env.actor(env.admin), first.ID, UpdateInput{Name: &duplicate})
+	if err != nil {
+		t.Fatalf("self rename: %v", err)
+	}
+}
+
+func TestGroupViewAlwaysCarriesMembersArray(t *testing.T) {
+	env := newTestEnv(t)
+
+	rec := doJSON(t, env.mux, env.admin, http.MethodPost, "/api/groups", map[string]any{
+		"name": "空成员组",
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"members":[]`) {
+		t.Fatalf("create body = %s, want an empty members array", rec.Body.String())
+	}
+
+	rec = doJSON(t, env.mux, env.admin, http.MethodGet, "/api/groups", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list status = %d", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), `"members":[]`) {
+		t.Fatalf("list body = %s, want an empty members array", rec.Body.String())
 	}
 }
