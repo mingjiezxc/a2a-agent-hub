@@ -80,6 +80,14 @@ type Sink interface {
 	Usage(ctx context.Context, u Usage) error
 }
 
+// ThoughtSink is an optional Sink extension. When a sink implements it, agent
+// reasoning is delivered through Thought instead of Delta so it can be rendered
+// apart from the answer. Sinks that do not implement it keep the historical
+// behaviour: the text is streamed into the answer.
+type ThoughtSink interface {
+	Thought(ctx context.Context, text string) error
+}
+
 // Result is returned after a turn finishes.
 type Result struct {
 	ConversationID string

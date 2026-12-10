@@ -531,10 +531,27 @@ func (s *Service) handleTestMessage(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	messageID, err := NewOpenAPI(client).SendText(ctx, chatID, "", "", "A2A Agent Hub 测试消息：机器人连接正常 ✅")
+	api := NewOpenAPI(client)
+	cardJSON, err := BuildCard(CardSpec{
+		Title:   commandCardTitle(app),
+		Summary: "连接测试",
+		Answer: "机器人连接正常 ✅\n\n" +
+			"这条测试消息以交互卡片发送：如果你看到的是卡片（而不是纯文本），说明 `cardkit:card:write` 权限正常。",
+	})
+	if err != nil {
+		httpx.WriteError(w, r, apperr.Internal(err))
+		return
+	}
+	cardID, err := api.CreateCard(ctx, cardJSON)
 	if err != nil {
 		s.auditEvent(ctx, audit.ActionLarkAppTest, app.ID, domain.AuditOutcomeFailure, err.Error(), map[string]any{"chat_id": chatID})
-		httpx.WriteError(w, r, apperr.Wrap(apperr.CodeUpstream, http.StatusBadGateway, "发送测试消息失败，请检查 im:message:send_as_bot 权限与 chat_id", err))
+		httpx.WriteError(w, r, apperr.Wrap(apperr.CodeUpstream, http.StatusBadGateway, "发送测试卡片失败，请检查 cardkit:card:write 权限与应用版本发布", err))
+		return
+	}
+	messageID, err := api.SendCard(ctx, chatID, "", "", cardID)
+	if err != nil {
+		s.auditEvent(ctx, audit.ActionLarkAppTest, app.ID, domain.AuditOutcomeFailure, err.Error(), map[string]any{"chat_id": chatID})
+		httpx.WriteError(w, r, apperr.Wrap(apperr.CodeUpstream, http.StatusBadGateway, "发送测试卡片失败，请检查 im:message:send_as_bot 权限与 chat_id", err))
 		return
 	}
 	s.auditEvent(ctx, audit.ActionLarkAppTest, app.ID, domain.AuditOutcomeSuccess, "test-message", map[string]any{"chat_id": chatID})

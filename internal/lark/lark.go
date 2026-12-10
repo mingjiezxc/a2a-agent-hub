@@ -138,6 +138,9 @@ type CardAPI interface {
 	SendCard(ctx context.Context, chatID, replyTo, threadID, cardID string) (string, error)
 	// UpdateElement replaces one element's content with a new sequence.
 	UpdateElement(ctx context.Context, cardID, elementID, content string, seq int) error
+	// UpdateCardElement replaces a whole element (for example a collapsible
+	// panel) with new JSON.
+	UpdateCardElement(ctx context.Context, cardID, elementID, elementJSON string, seq int) error
 	// UpdateSettings patches card settings (streaming_mode, summary) with a new
 	// sequence.
 	UpdateSettings(ctx context.Context, cardID, settings string, seq int) error

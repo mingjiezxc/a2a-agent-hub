@@ -411,3 +411,171 @@ func TestAccumulatorAppendsIncrementalArtifactChunks(t *testing.T) {
 		t.Fatalf("text = %q, want ABC", res.Text)
 	}
 }
+
+// thoughtSink also implements turn.ThoughtSink so reasoning stays out of the
+// answer.
+type thoughtSink struct {
+	*recordingSink
+
+	mu       sync.Mutex
+	thoughts []string
+}
+
+func newThoughtSink() *thoughtSink {
+	return &thoughtSink{recordingSink: &recordingSink{}}
+}
+
+func (s *thoughtSink) Thought(_ context.Context, text string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.thoughts = append(s.thoughts, text)
+	return nil
+}
+
+func (s *thoughtSink) thoughtText() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return strings.Join(s.thoughts, "")
+}
+
+func thoughtPart(text string) *a2a.Part {
+	part := a2a.NewTextPart(text)
+	part.SetMeta(kagentThoughtKey, true)
+	return part
+}
+
+func functionPart(id, name, partType string) *a2a.Part {
+	part := a2a.NewDataPart(map[string]any{"id": id, "name": name})
+	part.SetMeta(kagentPartTypeKey, partType)
+	return part
+}
+
+func artifactEvent(id string, appendMode bool, parts ...*a2a.Part) *a2a.TaskArtifactUpdateEvent {
+	return &a2a.TaskArtifactUpdateEvent{
+		TaskID:    "task-1",
+		ContextID: "ctx-1",
+		Append:    appendMode,
+		Artifact:  &a2a.Artifact{ID: a2a.ArtifactID(id), Parts: parts},
+	}
+}
+
+func TestAccumulatorRoutesThoughtPartsToThoughtSink(t *testing.T) {
+	sink := newThoughtSink()
+	acc := newAccumulator(sink)
+	ctx := context.Background()
+	if err := acc.consume(ctx, artifactEvent("art-1", false, thoughtPart("先想一想"), a2a.NewTextPart("最终答案"))); err != nil {
+		t.Fatal(err)
+	}
+	res, err := acc.finish(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := sink.text(); got != "最终答案" {
+		t.Fatalf("answer deltas = %q", got)
+	}
+	if got := sink.thoughtText(); got != "先想一想" {
+		t.Fatalf("thought stream = %q", got)
+	}
+	if res.Text != "最终答案" {
+		t.Fatalf("result text = %q, want the answer only", res.Text)
+	}
+}
+
+func TestAccumulatorThoughtFallsBackToDeltasWithoutThoughtSink(t *testing.T) {
+	sink := &recordingSink{}
+	acc := newAccumulator(sink)
+	ctx := context.Background()
+	if err := acc.consume(ctx, artifactEvent("art-1", false, thoughtPart("思考"), a2a.NewTextPart("答案"))); err != nil {
+		t.Fatal(err)
+	}
+	if got := sink.text(); got != "思考答案" {
+		t.Fatalf("compat deltas = %q", got)
+	}
+}
+
+func TestAccumulatorRoutesReasoningNamedArtifact(t *testing.T) {
+	sink := newThoughtSink()
+	acc := newAccumulator(sink)
+	ctx := context.Background()
+	event := &a2a.TaskArtifactUpdateEvent{
+		TaskID: "task-1", ContextID: "ctx-1",
+		Artifact: &a2a.Artifact{ID: "art-1", Name: "thoughts", Parts: []*a2a.Part{a2a.NewTextPart("推理")}},
+	}
+	if err := acc.consume(ctx, event); err != nil {
+		t.Fatal(err)
+	}
+	if got := sink.text(); got != "" {
+		t.Fatalf("answer = %q, want empty", got)
+	}
+	if got := sink.thoughtText(); got != "推理" {
+		t.Fatalf("thought = %q", got)
+	}
+}
+
+func TestAccumulatorSeparatesChannelsPerArtifact(t *testing.T) {
+	sink := newThoughtSink()
+	acc := newAccumulator(sink)
+	ctx := context.Background()
+	// A non-final snapshot followed by the final snapshot of the same artifact.
+	if err := acc.consume(ctx, artifactEvent("art-1", false, thoughtPart("想"), a2a.NewTextPart("答"))); err != nil {
+		t.Fatal(err)
+	}
+	if err := acc.consume(ctx, artifactEvent("art-1", false, thoughtPart("想清楚"), a2a.NewTextPart("答案"))); err != nil {
+		t.Fatal(err)
+	}
+	if got := sink.text(); got != "答案" {
+		t.Fatalf("answer = %q, want the suffix only", got)
+	}
+	if got := sink.thoughtText(); got != "想清楚" {
+		t.Fatalf("thought = %q, want the suffix only", got)
+	}
+}
+
+func TestAccumulatorFunctionCallsBecomeTools(t *testing.T) {
+	sink := &recordingSink{}
+	acc := newAccumulator(sink)
+	ctx := context.Background()
+	if err := acc.consume(ctx, artifactEvent("art-1", false,
+		functionPart("call-1", "lookup", partTypeFunctionCall),
+		a2a.NewTextPart("查询结果"))); err != nil {
+		t.Fatal(err)
+	}
+	// A repeated call part must not double count.
+	if err := acc.consume(ctx, artifactEvent("art-1", false,
+		functionPart("call-1", "lookup", partTypeFunctionCall),
+		a2a.NewTextPart("查询结果"))); err != nil {
+		t.Fatal(err)
+	}
+	if err := acc.consume(ctx, artifactEvent("art-1", false,
+		functionPart("call-1", "lookup", partTypeFunctionResponse),
+		a2a.NewTextPart("查询结果"))); err != nil {
+		t.Fatal(err)
+	}
+	res, err := acc.finish(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sink.tools) != 1 || sink.tools[0].Name != "lookup" || sink.tools[0].Status != "ok" {
+		t.Fatalf("tools = %+v", sink.tools)
+	}
+	if len(res.Tools) != 1 || res.Tools[0].Name != "lookup" {
+		t.Fatalf("result tools = %+v", res.Tools)
+	}
+}
+
+func TestAccumulatorMarksUnansweredCallsAsCalled(t *testing.T) {
+	sink := &recordingSink{}
+	acc := newAccumulator(sink)
+	ctx := context.Background()
+	if err := acc.consume(ctx, artifactEvent("art-1", false,
+		functionPart("call-9", "fetch", partTypeFunctionCall))); err != nil {
+		t.Fatal(err)
+	}
+	res, err := acc.finish(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Tools) != 1 || res.Tools[0].Status != "called" {
+		t.Fatalf("tools = %+v", res.Tools)
+	}
+}

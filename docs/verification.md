@@ -110,6 +110,49 @@ exposure, or XSS/CSRF bypass. Findings fixed before the final commit:
   long connection is `active` and an outbound CardKit test card was delivered
   (`om_x100b7ebd66acd4a8c4c809236441959`).
 
+## Lark card redesign (2026-12-10)
+
+Turn cards now fold agent reasoning, progress notes and tool calls into a
+collapsed `思考与工具` panel, and every command reply is an interactive card.
+
+Automated gates rerun on this change:
+
+| gate | command | result |
+|---|---|---|
+| Go format | `gofmt -l` over the repo | clean |
+| Go vet | `go vet ./...` | clean |
+| Go race tests | `make test` | all packages ok |
+| Web lint/typecheck/tests | `pnpm lint && pnpm typecheck && pnpm test` | clean; 30 tests passed |
+| Docker image | `docker build -t a2a-agent-hub:local .` | ok (`bf570c3-dirty`) |
+
+Live CardKit schema probe (no message sent; the card entity expires on its
+own): using the deployment app credentials, the production helpers were run
+against `open.feishu.cn`:
+
+- `cardkit.create` with the streaming card JSON (collapsible panel + answer +
+  status) → card entity created;
+- `cardkit.element.update` (PUT) replacing the `activity` panel with the final
+  summary/body → ok;
+- `cardkit.content` streaming the answer into the `answer` element → ok;
+- `cardkit.settings` closing `streaming_mode` → ok.
+
+Deployment: container recreated from `a2a-agent-hub:local` with the same
+`--env-file .deploy/env`, `--volume /root/github/.a2a-agent-hub-data:/data` and
+`192.168.188.101:8788` binding; `/healthz` returns 200, the long connection
+logs `lark bot starting` (`cli_a8d2473d27b0d00c`, `mode=ws`) and the container
+is healthy. Previous image kept as `a2a-agent-hub:pre-activity-panel` for
+rollback.
+
+Pending human checks (need a Lark sender):
+
+1. DM `/help` → interactive card with rendered bold/inline code, no literal
+   `**`; repeat for `/agents`, `/whoami`, `/agent`, `/new`, `/cancel`.
+2. Ask a question that invokes tools → card shows a collapsed
+   `思考与工具 · 思考 N 段 · 进度 M 条 · 工具 K 次` panel; expanding it shows
+   reasoning, progress and tool calls; the answer contains only the final reply.
+3. `docker logs a2a-agent-hub` has no `lark card degraded`; the audit log has no
+   new `lark.card.error` rows. The admin **发送测试消息** button returns a card.
+
 ## OCR gate (2026-12-09)
 
 - Full `ocr review --commit 473561f` covered 136 files; 16 sub-reviews timed out

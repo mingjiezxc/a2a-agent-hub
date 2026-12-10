@@ -35,6 +35,23 @@ PC Feishu >= 7.70 / mobile >= 7.71 is required; allow ~5-8 minutes (or restart
 the client) for server + client caches. Even without the panel, send `/help`
 as a normal message — the bot parses text commands.
 
+## What the bot posts
+
+- Every reply is an interactive CardKit card. Turn cards keep the agent header,
+  a **collapsed** `思考与工具` panel above the streamed answer, and a footer with
+  state, duration, tokens, trace id and a web-console link.
+- The collapsed panel header carries the counts (`思考 N 段 · 进度 M 条 ·
+  工具 K 次`). Expanding it shows the reasoning summaries, progress notes and
+  tool calls (name, status, duration).
+- Command replies (`/help`, `/agents`, ...) are static Markdown cards, so bold,
+  inline code and lists render instead of literal `**`.
+- Agents that mark reasoning with `kagent.dev/a2a/thought` and tool data parts
+  with `kagent.dev/a2a/part-type` get the clean split; unmarked intermediate
+  narration still streams as part of the answer.
+- Without `cardkit:card:write` every reply degrades to plain text (Markdown is
+  not rendered) and `lark.card.error` is audited. The admin **发送测试消息**
+  button now sends a card, so it doubles as a permission probe.
+
 ## Troubleshooting
 
 - Authorize page shows `20029` / “重定向 URL 有误”: the exact redirect URL
@@ -44,8 +61,9 @@ as a normal message — the bot parses text commands.
 - The bot connects (long-connection status `active`) but never replies: confirm
   `im.message.receive_v1` is subscribed, the app version is published and
   approved, and the bot is in the chat (group messages require @mention).
-- Card replies degrade to plain text: grant `cardkit:card:write` and publish a
-  new app version.
+- Card replies (including `/help`) arrive as plain text: grant
+  `cardkit:card:write`, publish a new app version, and use the admin
+  **发送测试消息** button to confirm the card path.
 
 ## Notes
 

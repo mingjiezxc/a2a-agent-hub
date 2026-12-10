@@ -134,6 +134,10 @@ func TestWebhookEncryptedMessageRunsTurn(t *testing.T) {
 	if len(settings) != 1 || !strings.Contains(settings[0], `\"streaming_mode\":false`) && !strings.Contains(settings[0], `"streaming_mode":false`) {
 		t.Errorf("card settings = %+v", settings)
 	}
+	elements := f.server.elements()
+	if len(elements) != 1 || !strings.Contains(elements[0], "collapsible_panel") || !strings.Contains(elements[0], "activity") {
+		t.Errorf("card element updates = %+v", elements)
+	}
 
 	if len(f.audit.actions(audit.ActionLarkBotMessage)) != 1 {
 		t.Errorf("bot message audits = %d", len(f.audit.actions(audit.ActionLarkBotMessage)))

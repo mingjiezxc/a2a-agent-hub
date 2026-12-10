@@ -336,9 +336,9 @@ func TestHandlerCommands(t *testing.T) {
 		if len(f.runner.calls()) != 0 {
 			t.Error("/help must not start a turn")
 		}
-		texts := f.card.callsOf("send_text")
-		if len(texts) != 1 || !strings.Contains(texts[0].Text, "可用命令") {
-			t.Fatalf("help reply = %+v", texts)
+		assertCardReply(t, f, "help", "可用命令", "**A2A Agent Hub 助手**")
+		if raw := lastCardMarkdown(t, f); !strings.Contains(raw, `"streaming_mode":false`) {
+			t.Errorf("command card must not stream: %s", raw)
 		}
 	})
 
@@ -347,10 +347,7 @@ func TestHandlerCommands(t *testing.T) {
 		if err := f.h.HandleMessage(ctx, f.rt, p2pMessage("/whoami")); err != nil {
 			t.Fatal(err)
 		}
-		texts := f.card.callsOf("send_text")
-		if len(texts) != 1 || !strings.Contains(texts[0].Text, "ou_user_1") || !strings.Contains(texts[0].Text, "Open ID") {
-			t.Fatalf("whoami reply = %+v", texts)
-		}
+		assertCardReply(t, f, "whoami", "ou_user_1", "Open ID")
 	})
 
 	t.Run("agents", func(t *testing.T) {
@@ -358,15 +355,7 @@ func TestHandlerCommands(t *testing.T) {
 		if err := f.h.HandleMessage(ctx, f.rt, p2pMessage("/agents")); err != nil {
 			t.Fatal(err)
 		}
-		texts := f.card.callsOf("send_text")
-		if len(texts) != 1 {
-			t.Fatalf("agents reply = %+v", texts)
-		}
-		for _, want := range []string{"Research Agent", "Writer Bot", "← 当前"} {
-			if !strings.Contains(texts[0].Text, want) {
-				t.Errorf("agents reply missing %q: %s", want, texts[0].Text)
-			}
-		}
+		assertCardReply(t, f, "agents", "Research Agent", "Writer Bot", "← 当前")
 	})
 
 	t.Run("agent switch by name", func(t *testing.T) {
@@ -378,10 +367,7 @@ func TestHandlerCommands(t *testing.T) {
 		if err != nil || binding.AgentID != "ag_2" {
 			t.Fatalf("binding = %+v err=%v", binding, err)
 		}
-		texts := f.card.callsOf("send_text")
-		if len(texts) != 1 || !strings.Contains(texts[0].Text, "已切换") {
-			t.Fatalf("switch reply = %+v", texts)
-		}
+		assertCardReply(t, f, "switch", "已切换")
 		if err := f.h.HandleMessage(ctx, f.rt, f.msg("写首诗")); err != nil {
 			t.Fatal(err)
 		}
@@ -407,10 +393,7 @@ func TestHandlerCommands(t *testing.T) {
 		if err := f.h.HandleMessage(ctx, f.rt, p2pMessage("/agent 不存在的")); err != nil {
 			t.Fatal(err)
 		}
-		texts := f.card.callsOf("send_text")
-		if len(texts) != 1 || !strings.Contains(texts[0].Text, "未找到") {
-			t.Fatalf("not found reply = %+v", texts)
-		}
+		assertCardReply(t, f, "not found", "未找到")
 	})
 
 	t.Run("agent without argument", func(t *testing.T) {
@@ -418,10 +401,7 @@ func TestHandlerCommands(t *testing.T) {
 		if err := f.h.HandleMessage(ctx, f.rt, p2pMessage("/agent")); err != nil {
 			t.Fatal(err)
 		}
-		texts := f.card.callsOf("send_text")
-		if len(texts) != 1 || !strings.Contains(texts[0].Text, "用法") {
-			t.Fatalf("usage reply = %+v", texts)
-		}
+		assertCardReply(t, f, "usage", "用法")
 	})
 
 	t.Run("new archives conversation", func(t *testing.T) {
@@ -435,10 +415,7 @@ func TestHandlerCommands(t *testing.T) {
 		if len(f.convs.archived) != 1 || f.convs.archived[0] != "cv_old" {
 			t.Fatalf("archived = %+v", f.convs.archived)
 		}
-		texts := f.card.callsOf("send_text")
-		if len(texts) != 1 || !strings.Contains(texts[0].Text, "已开始新对话") {
-			t.Fatalf("new reply = %+v", texts)
-		}
+		assertCardReply(t, f, "new", "已开始新对话")
 	})
 
 	t.Run("new with no conversation", func(t *testing.T) {
@@ -446,10 +423,7 @@ func TestHandlerCommands(t *testing.T) {
 		if err := f.h.HandleMessage(ctx, f.rt, p2pMessage("/new")); err != nil {
 			t.Fatal(err)
 		}
-		texts := f.card.callsOf("send_text")
-		if len(texts) != 1 || !strings.Contains(texts[0].Text, "已经是新对话") {
-			t.Fatalf("new reply = %+v", texts)
-		}
+		assertCardReply(t, f, "new (no conversation)", "已经是新对话")
 	})
 
 	t.Run("cancel without running turn", func(t *testing.T) {
@@ -457,10 +431,7 @@ func TestHandlerCommands(t *testing.T) {
 		if err := f.h.HandleMessage(ctx, f.rt, p2pMessage("/cancel")); err != nil {
 			t.Fatal(err)
 		}
-		texts := f.card.callsOf("send_text")
-		if len(texts) != 1 || !strings.Contains(texts[0].Text, "没有正在进行") {
-			t.Fatalf("cancel reply = %+v", texts)
-		}
+		assertCardReply(t, f, "cancel", "没有正在进行")
 	})
 
 	t.Run("unknown command", func(t *testing.T) {
@@ -468,10 +439,7 @@ func TestHandlerCommands(t *testing.T) {
 		if err := f.h.HandleMessage(ctx, f.rt, p2pMessage("/wat")); err != nil {
 			t.Fatal(err)
 		}
-		texts := f.card.callsOf("send_text")
-		if len(texts) != 1 || !strings.Contains(texts[0].Text, "未知命令") {
-			t.Fatalf("unknown reply = %+v", texts)
-		}
+		assertCardReply(t, f, "unknown", "未知命令")
 	})
 }
 
@@ -497,15 +465,14 @@ func TestHandlerCancelStopsRunningTurn(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("blocked turn was not canceled")
 	}
-	texts := f.card.callsOf("send_text")
 	found := false
-	for _, c := range texts {
-		if strings.Contains(c.Text, "已取消正在进行的回复") {
+	for _, c := range f.card.callsOf("create") {
+		if strings.Contains(c.Content, "已取消正在进行的回复") {
 			found = true
 		}
 	}
 	if !found {
-		t.Errorf("cancel confirmation missing: %+v", texts)
+		t.Errorf("cancel confirmation card missing: %+v", f.card.snapshot())
 	}
 	waitFor(t, time.Second, func() bool { return f.h.Running() == 0 })
 }
@@ -523,10 +490,7 @@ func TestHandlerNoAgentsConfigured(t *testing.T) {
 	if len(f.runner.calls()) != 0 {
 		t.Error("no turn may start without an agent")
 	}
-	texts := f.card.callsOf("send_text")
-	if len(texts) != 1 || !strings.Contains(texts[0].Text, "尚未配置") {
-		t.Fatalf("no-agent reply = %+v", texts)
-	}
+	assertCardReply(t, f, "no agent", "尚未配置")
 }
 
 func TestHandlerUserUpsertFailure(t *testing.T) {
@@ -538,10 +502,7 @@ func TestHandlerUserUpsertFailure(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected an error when the user cannot be created")
 	}
-	texts := f.card.callsOf("send_text")
-	if len(texts) != 1 || !strings.Contains(texts[0].Text, "无法识别") {
-		t.Fatalf("reply = %+v", texts)
-	}
+	assertCardReply(t, f, "user failure", "无法识别")
 	if len(f.runner.calls()) != 0 {
 		t.Error("no turn may start without a user")
 	}
@@ -554,10 +515,7 @@ func TestHandlerConversationCreateFailure(t *testing.T) {
 	if err := f.h.HandleMessage(ctx, f.rt, p2pMessage("你好")); err == nil {
 		t.Fatal("expected an error when the conversation cannot be created")
 	}
-	texts := f.card.callsOf("send_text")
-	if len(texts) != 1 || !strings.Contains(texts[0].Text, "创建会话失败") {
-		t.Fatalf("reply = %+v", texts)
-	}
+	assertCardReply(t, f, "conversation failure", "创建会话失败")
 }
 
 func TestHandlerCardFailureFallsBackAndAudits(t *testing.T) {
@@ -621,5 +579,81 @@ func TestNewHandlerRequiresDependencies(t *testing.T) {
 				t.Fatalf("missing %s must fail", tc.name)
 			}
 		})
+	}
+}
+
+// assertCardReply checks that exactly one interactive card was sent and that
+// its JSON carries the expected Markdown.
+func assertCardReply(t *testing.T, f *handlerFixture, label string, wants ...string) {
+	t.Helper()
+	if sends := f.card.callsOf("send_card"); len(sends) != 1 {
+		t.Fatalf("%s: send_card calls = %+v", label, sends)
+	}
+	raw := lastCardMarkdown(t, f)
+	for _, want := range wants {
+		if !strings.Contains(raw, want) {
+			t.Errorf("%s: card missing %q: %s", label, want, raw)
+		}
+	}
+}
+
+func lastCardMarkdown(t *testing.T, f *handlerFixture) string {
+	t.Helper()
+	creates := f.card.callsOf("create")
+	if len(creates) == 0 {
+		t.Fatal("no card was created")
+	}
+	return creates[len(creates)-1].Content
+}
+
+func TestHandlerCommandCardFallsBackToText(t *testing.T) {
+	f := newHandlerFixture(t, nil)
+	f.card.createErr = errors.New("code=230099 permission denied: cardkit:card:write")
+	if err := f.h.HandleMessage(context.Background(), f.rt, p2pMessage("/help")); err != nil {
+		t.Fatalf("HandleMessage: %v", err)
+	}
+	texts := f.card.callsOf("send_text")
+	if len(texts) != 1 || !strings.Contains(texts[0].Text, "可用命令") {
+		t.Fatalf("fallback text = %+v", texts)
+	}
+	if len(f.audit.actions(audit.ActionLarkCardError)) != 1 {
+		t.Errorf("card errors = %d, want 1", len(f.audit.actions(audit.ActionLarkCardError)))
+	}
+}
+
+func TestHandlerTurnRendersThoughtsInActivityPanel(t *testing.T) {
+	f := newHandlerFixture(t, nil)
+	f.runner.emit = func(ctx context.Context, sink turn.Sink) {
+		if thoughtSink, ok := sink.(turn.ThoughtSink); ok {
+			_ = thoughtSink.Thought(ctx, "内部推理：先取服务列表")
+		}
+		_ = sink.Status(ctx, turn.StateWorking, "正在查询")
+		_ = sink.Tool(ctx, turn.ToolCall{Name: "list_services", Status: "ok", DurationMS: 30})
+		_ = sink.Delta(ctx, "最终回复")
+	}
+	f.runner.result = turn.Result{Text: "最终回复", State: turn.StateCompleted}
+	if err := f.h.HandleMessage(context.Background(), f.rt, p2pMessage("查一下服务")); err != nil {
+		t.Fatalf("HandleMessage: %v", err)
+	}
+	panels := f.card.callsOf("update_card_element")
+	if len(panels) != 1 {
+		t.Fatalf("panel updates = %+v", panels)
+	}
+	for _, want := range []string{"内部推理：先取服务列表", "正在查询", "list_services", "工具 1 次"} {
+		if !strings.Contains(panels[0].Content, want) {
+			t.Errorf("activity panel missing %q: %s", want, panels[0].Content)
+		}
+	}
+	var answer string
+	for _, update := range f.card.callsOf("update_element") {
+		if update.ElementID == CardElementAnswer {
+			answer = update.Content
+		}
+	}
+	if answer != "最终回复" {
+		t.Errorf("answer = %q, want the final reply only", answer)
+	}
+	if strings.Contains(answer, "内部推理") {
+		t.Error("reasoning leaked into the answer")
 	}
 }

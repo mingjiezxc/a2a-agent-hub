@@ -101,6 +101,14 @@ func TestSinkStreamsCardAndFinalizes(t *testing.T) {
 		t.Errorf("final answer = %q", finalAnswer)
 	}
 
+	panels := card.callsOf("update_card_element")
+	if len(panels) != 1 || panels[0].ElementID != CardElementActivity {
+		t.Fatalf("activity panel updates = %+v", panels)
+	}
+	if !strings.Contains(panels[0].Content, "工具 1 次") || !strings.Contains(panels[0].Content, "web_search") {
+		t.Errorf("activity panel = %q", panels[0].Content)
+	}
+
 	settings := card.callsOf("update_settings")
 	if len(settings) != 1 {
 		t.Fatalf("settings calls = %d", len(settings))
@@ -112,7 +120,7 @@ func TestSinkStreamsCardAndFinalizes(t *testing.T) {
 	// Sequences must strictly increase across every card operation.
 	prev := 0
 	for _, c := range card.snapshot() {
-		if c.Op != "update_element" && c.Op != "update_settings" {
+		if c.Op != "update_element" && c.Op != "update_card_element" && c.Op != "update_settings" {
 			continue
 		}
 		if c.Seq <= prev {
@@ -303,5 +311,80 @@ func TestSinkWithoutAPIStillCompletes(t *testing.T) {
 	}
 	if !sink.Degraded() {
 		t.Fatal("sink without an API must degrade")
+	}
+}
+
+func TestSinkActivityPanelContainsThoughtsProgressAndTools(t *testing.T) {
+	card := &fakeCard{}
+	sink := newTestSink(card)
+	ctx := context.Background()
+	if err := sink.Open(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := sink.Thought(ctx, "先确认口径，再查服务列表。"); err != nil {
+		t.Fatal(err)
+	}
+	_ = sink.Status(ctx, turn.StateSubmitted, "")
+	_ = sink.Status(ctx, turn.StateWorking, "正在查询 SigNoz 服务列表")
+	_ = sink.Tool(ctx, turn.ToolCall{Name: "list_services", Status: "ok", Source: "agent", DurationMS: 120})
+	if err := sink.Delta(ctx, "最终答案"); err != nil {
+		t.Fatal(err)
+	}
+	if err := sink.Finish(ctx, turn.Result{Text: "最终答案", State: turn.StateCompleted}); err != nil {
+		t.Fatal(err)
+	}
+
+	panels := card.callsOf("update_card_element")
+	if len(panels) != 1 {
+		t.Fatalf("panel updates = %+v", panels)
+	}
+	panel := panels[0].Content
+	for _, want := range []string{
+		"思考 1 段", "进度 2 条", "工具 1 次",
+		"先确认口径", "正在查询 SigNoz 服务列表", "list_services", "120ms",
+	} {
+		if !strings.Contains(panel, want) {
+			t.Errorf("activity panel missing %q:\n%s", want, panel)
+		}
+	}
+
+	// The reasoning must not leak into the streamed answer.
+	answer := ""
+	for _, update := range card.callsOf("update_element") {
+		if update.ElementID == CardElementAnswer {
+			answer = update.Content
+		}
+	}
+	if answer != "最终答案" {
+		t.Errorf("answer = %q, want the final answer only", answer)
+	}
+	if strings.Contains(answer, "先确认口径") {
+		t.Error("reasoning leaked into the answer")
+	}
+}
+
+func TestSinkActivityPanelFailureIsNonFatal(t *testing.T) {
+	card := &fakeCard{elementErr: errors.New("lark cardkit.element.update: code=230099 permission denied")}
+	sink := newTestSink(card)
+	ctx := context.Background()
+	if err := sink.Open(ctx); err != nil {
+		t.Fatal(err)
+	}
+	_ = sink.Delta(ctx, "答案")
+	if err := sink.Finish(ctx, turn.Result{Text: "答案", State: turn.StateCompleted}); err != nil {
+		t.Fatalf("Finish: %v", err)
+	}
+	if sink.Degraded() {
+		t.Fatal("a panel update failure must not degrade the whole card")
+	}
+	if len(card.callsOf("send_text")) != 0 {
+		t.Error("a panel update failure must not send a plain text fallback")
+	}
+	updates := card.callsOf("update_element")
+	if len(updates) == 0 || updates[len(updates)-1].ElementID != CardElementStatus {
+		t.Errorf("status footer must still update: %+v", updates)
+	}
+	if len(card.callsOf("update_settings")) != 1 {
+		t.Error("streaming mode must still be closed")
 	}
 }

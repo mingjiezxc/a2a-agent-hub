@@ -27,8 +27,10 @@ MCP clients ──┘        │                  └─ upstream MCP tools
   admin/member roles, and an append-only auth/management audit trail.
 - **Lark bots** — register an app bot, bind it to an agent, receive events over
   long connection (or webhook), and stream the answer into a CardKit card with
-  a typewriter effect. Commands: `/new`, `/agents`, `/agent`, `/cancel`,
-  `/whoami`, `/help`.
+  a typewriter effect. Agent reasoning and tool calls fold into a collapsed
+  **思考与工具** panel (expandable, with counts) so only the final answer is
+  shown; command replies (`/new`, `/agents`, `/agent`, `/cancel`, `/whoami`,
+  `/help`) are Markdown cards too.
 - **Personal tokens + MCP** — users issue scoped PATs and connect any MCP client
   to `/mcp`: core tools (`list_agents`, `get_agent_card`, `send_message`,
   `get_task`, `cancel_task`) plus agent-linked upstream MCP tools.

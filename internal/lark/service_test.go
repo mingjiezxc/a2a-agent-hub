@@ -430,11 +430,14 @@ func TestServiceTestMessage(t *testing.T) {
 	if len(sent) != 1 {
 		t.Fatalf("sent messages = %d", len(sent))
 	}
-	if sent[0].ReceiveID != "oc_test_chat" || sent[0].ReceiveIDType != "chat_id" || sent[0].MsgType != "text" {
+	if sent[0].ReceiveID != "oc_test_chat" || sent[0].ReceiveIDType != "chat_id" || sent[0].MsgType != "interactive" {
 		t.Errorf("sent = %+v", sent[0])
 	}
-	if !strings.Contains(sent[0].Content, "测试消息") {
+	if !strings.Contains(sent[0].Content, "card_fake_1") {
 		t.Errorf("content = %q", sent[0].Content)
+	}
+	if _, _, cards := f.server.counts(); cards != 1 {
+		t.Errorf("card creates = %d, want 1", cards)
 	}
 
 	rec = f.do(http.MethodPost, "/api/lark/apps/"+app.ID+"/test-message", map[string]any{})

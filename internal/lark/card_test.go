@@ -10,52 +10,55 @@ import (
 	"github.com/mingjiezxc/a2a-agent-hub/internal/turn"
 )
 
-func TestBuildCardStreamingMode(t *testing.T) {
+type decodedCard struct {
+	Schema string `json:"schema"`
+	Config struct {
+		UpdateMulti   bool `json:"update_multi"`
+		StreamingMode bool `json:"streaming_mode"`
+		Summary       struct {
+			Content string `json:"content"`
+		} `json:"summary"`
+	} `json:"config"`
+	Header struct {
+		Title struct {
+			Tag     string `json:"tag"`
+			Content string `json:"content"`
+		} `json:"title"`
+		Template string `json:"template"`
+	} `json:"header"`
+	Body struct {
+		Elements []map[string]any `json:"elements"`
+	} `json:"body"`
+}
+
+func decodeCard(t *testing.T, raw string) decodedCard {
+	t.Helper()
+	var doc decodedCard
+	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
+		t.Fatalf("unmarshal card: %v (%s)", err, raw)
+	}
+	return doc
+}
+
+func TestBuildCardStreamingModeWithActivity(t *testing.T) {
 	raw, err := BuildCard(CardSpec{
 		Title:     "Research Agent",
 		Subtitle:  "web search",
-		Status:    "正在思考…",
 		Streaming: true,
+		Activity: &ActivitySpec{
+			Summary: activityRunningSummary,
+			Body:    activityPlaceholder,
+		},
 	})
 	if err != nil {
 		t.Fatalf("BuildCard: %v", err)
 	}
-	var doc struct {
-		Schema string `json:"schema"`
-		Config struct {
-			UpdateMulti   bool `json:"update_multi"`
-			StreamingMode bool `json:"streaming_mode"`
-			Summary       struct {
-				Content string `json:"content"`
-			} `json:"summary"`
-		} `json:"config"`
-		Header struct {
-			Title struct {
-				Tag     string `json:"tag"`
-				Content string `json:"content"`
-			} `json:"title"`
-			Template string `json:"template"`
-		} `json:"header"`
-		Body struct {
-			Elements []struct {
-				Tag       string `json:"tag"`
-				ElementID string `json:"element_id"`
-				Content   string `json:"content"`
-				TextSize  string `json:"text_size"`
-			} `json:"elements"`
-		} `json:"body"`
-	}
-	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
-		t.Fatalf("unmarshal card: %v", err)
-	}
+	doc := decodeCard(t, raw)
 	if doc.Schema != "2.0" {
 		t.Errorf("schema = %q, want 2.0", doc.Schema)
 	}
-	if !doc.Config.StreamingMode {
-		t.Error("streaming_mode must be true for the initial card")
-	}
-	if !doc.Config.UpdateMulti {
-		t.Error("update_multi must be true for cardkit updates")
+	if !doc.Config.StreamingMode || !doc.Config.UpdateMulti {
+		t.Errorf("config = %+v", doc.Config)
 	}
 	if doc.Config.Summary.Content != "Research Agent" {
 		t.Errorf("summary = %q", doc.Config.Summary.Content)
@@ -63,17 +66,45 @@ func TestBuildCardStreamingMode(t *testing.T) {
 	if doc.Header.Title.Content != "Research Agent" || doc.Header.Title.Tag != "plain_text" {
 		t.Errorf("header title = %+v", doc.Header.Title)
 	}
-	if len(doc.Body.Elements) != 2 {
-		t.Fatalf("elements = %d, want 2", len(doc.Body.Elements))
+	if len(doc.Body.Elements) != 3 {
+		t.Fatalf("elements = %d, want 3", len(doc.Body.Elements))
 	}
-	if doc.Body.Elements[0].ElementID != CardElementAnswer || doc.Body.Elements[0].Tag != "markdown" {
-		t.Errorf("answer element = %+v", doc.Body.Elements[0])
+
+	panel := doc.Body.Elements[0]
+	if panel["tag"] != "collapsible_panel" || panel["element_id"] != CardElementActivity {
+		t.Errorf("activity element = %+v", panel)
 	}
-	if doc.Body.Elements[1].ElementID != CardElementStatus {
-		t.Errorf("status element = %+v", doc.Body.Elements[1])
+	if expanded, _ := panel["expanded"].(bool); expanded {
+		t.Error("activity panel must start collapsed")
 	}
-	if doc.Body.Elements[1].TextSize != "notation" {
-		t.Errorf("status text_size = %q", doc.Body.Elements[1].TextSize)
+	header, ok := panel["header"].(map[string]any)
+	if !ok {
+		t.Fatalf("activity header = %+v", panel["header"])
+	}
+	title, _ := header["title"].(map[string]any)
+	if title["tag"] != "markdown" || !strings.Contains(title["content"].(string), "思考与工具") {
+		t.Errorf("activity title = %+v", title)
+	}
+	border, _ := panel["border"].(map[string]any)
+	if border["color"] != "grey" {
+		t.Errorf("activity border = %+v", border)
+	}
+	children, _ := panel["elements"].([]any)
+	if len(children) != 1 {
+		t.Fatalf("activity children = %+v", children)
+	}
+	child, _ := children[0].(map[string]any)
+	if child["tag"] != "markdown" || !strings.Contains(child["content"].(string), "正在记录") {
+		t.Errorf("activity body = %+v", child)
+	}
+
+	answer := doc.Body.Elements[1]
+	if answer["element_id"] != CardElementAnswer || answer["tag"] != "markdown" {
+		t.Errorf("answer element = %+v", answer)
+	}
+	status := doc.Body.Elements[2]
+	if status["element_id"] != CardElementStatus || status["text_size"] != "notation" {
+		t.Errorf("status element = %+v", status)
 	}
 }
 
@@ -82,11 +113,27 @@ func TestBuildCardWithoutHeaderAndNonStreaming(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(raw, `"header"`) {
+	doc := decodeCard(t, raw)
+	if doc.Header.Title.Content != "" || doc.Header.Template != "" {
 		t.Errorf("card without a title must not render a header: %s", raw)
 	}
-	if !strings.Contains(raw, `"streaming_mode":false`) {
+	if doc.Config.StreamingMode {
 		t.Errorf("expected streaming_mode=false: %s", raw)
+	}
+	// A static reply has no status target and no activity panel.
+	if len(doc.Body.Elements) != 1 || doc.Body.Elements[0]["element_id"] != CardElementAnswer {
+		t.Errorf("static card elements = %+v", doc.Body.Elements)
+	}
+}
+
+func TestBuildCardSummaryOverride(t *testing.T) {
+	raw, err := BuildCard(CardSpec{Title: "Bot", Summary: "可用命令", Streaming: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := decodeCard(t, raw)
+	if doc.Config.Summary.Content != "可用命令" {
+		t.Errorf("summary = %q", doc.Config.Summary.Content)
 	}
 }
 
@@ -95,12 +142,106 @@ func TestBuildCardStaysUnderLimit(t *testing.T) {
 		Title:  strings.Repeat("标题", 200),
 		Answer: strings.Repeat("内容", 20000),
 		Status: strings.Repeat("状态", 2000),
+		Activity: &ActivitySpec{
+			Summary: strings.Repeat("摘要", 100),
+			Body:    strings.Repeat("过程", 5000),
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(raw) > MaxCardJSONBytes {
 		t.Errorf("card JSON is %d bytes, want <= %d", len(raw), MaxCardJSONBytes)
+	}
+}
+
+func TestBuildActivityPanel(t *testing.T) {
+	notes := []ActivityNote{
+		{At: 2 * time.Second, State: turn.StateSubmitted},
+		{At: 65 * time.Second, State: turn.StateWorking, Detail: "正在查询服务列表"},
+	}
+	tools := []turn.ToolCall{
+		{Name: "web_search", Status: "ok", DurationMS: 120},
+		{Name: "fetch", Status: "called"},
+	}
+	raw, err := BuildActivityPanel("先想一想", notes, tools)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var panel map[string]any
+	if err := json.Unmarshal([]byte(raw), &panel); err != nil {
+		t.Fatalf("panel must be valid JSON: %v (%s)", err, raw)
+	}
+	if panel["tag"] != "collapsible_panel" || panel["element_id"] != CardElementActivity {
+		t.Errorf("panel = %+v", panel)
+	}
+	if expanded, _ := panel["expanded"].(bool); expanded {
+		t.Error("panel must be collapsed")
+	}
+	header := panel["header"].(map[string]any)
+	title := header["title"].(map[string]any)
+	summary := title["content"].(string)
+	for _, want := range []string{"思考 1 段", "进度 2 条", "工具 2 次"} {
+		if !strings.Contains(summary, want) {
+			t.Errorf("activity summary missing %q: %s", want, summary)
+		}
+	}
+	children := panel["elements"].([]any)
+	body := children[0].(map[string]any)["content"].(string)
+	for _, want := range []string{
+		"**思考**", "先想一想", "**进度**", "00:02", "已提交",
+		"01:05", "处理中", "正在查询服务列表",
+		"**工具**", "`web_search` · 成功 · 120ms", "`fetch` · 已调用",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("activity body missing %q:\n%s", want, body)
+		}
+	}
+}
+
+func TestBuildActivityPanelEmptyAndTruncated(t *testing.T) {
+	raw, err := BuildActivityPanel("", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var panel map[string]any
+	if err := json.Unmarshal([]byte(raw), &panel); err != nil {
+		t.Fatal(err)
+	}
+	title := panel["header"].(map[string]any)["title"].(map[string]any)["content"].(string)
+	if !strings.Contains(title, "无过程记录") {
+		t.Errorf("empty summary = %q", title)
+	}
+	body := panel["elements"].([]any)[0].(map[string]any)["content"].(string)
+	if !strings.Contains(body, "没有记录到思考或工具调用") {
+		t.Errorf("empty body = %q", body)
+	}
+
+	raw, err = BuildActivityPanel(strings.Repeat("思考内容", 2000), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(raw), &panel); err != nil {
+		t.Fatal(err)
+	}
+	body = panel["elements"].([]any)[0].(map[string]any)["content"].(string)
+	if len(body) > ActivityMaxBodyBytes {
+		t.Errorf("activity body is %d bytes, want <= %d", len(body), ActivityMaxBodyBytes)
+	}
+	if !strings.Contains(body, "已截断") {
+		t.Errorf("expected a truncation notice in %q", body[maxInt(0, len(body)-40):])
+	}
+}
+
+func TestActivitySummaryCounts(t *testing.T) {
+	if got := ActivitySummary("", nil, nil); !strings.Contains(got, "无过程记录") {
+		t.Errorf("empty summary = %q", got)
+	}
+	got := ActivitySummary("想", []ActivityNote{{State: turn.StateWorking}}, []turn.ToolCall{{Name: "t"}})
+	for _, want := range []string{"思考 1 段", "进度 1 条", "工具 1 次"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("summary missing %q: %s", want, got)
+		}
 	}
 }
 
@@ -157,7 +298,7 @@ func TestCardSettings(t *testing.T) {
 }
 
 func TestStatusMarkdown(t *testing.T) {
-	got := StatusMarkdown(turn.StateCompleted, "", turn.Usage{InputTokens: 128, OutputTokens: 64, TotalTokens: 192},
+	got := StatusMarkdown(turn.StateCompleted, "过程细节", turn.Usage{InputTokens: 128, OutputTokens: 64, TotalTokens: 192},
 		[]turn.ToolCall{{Name: "web_search", Status: "ok"}, {Name: "fetch"}},
 		"trace-abc", "https://hub.example.com/?conversation=cv_1", 3200*time.Millisecond)
 	for _, want := range []string{
@@ -167,6 +308,9 @@ func TestStatusMarkdown(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Errorf("status markdown missing %q in:\n%s", want, got)
 		}
+	}
+	if strings.Contains(got, "过程细节") {
+		t.Errorf("completed turns keep progress details in the panel: %s", got)
 	}
 
 	failed := StatusMarkdown(turn.StateFailed, "上游超时", turn.Usage{}, nil, "", "", 0)

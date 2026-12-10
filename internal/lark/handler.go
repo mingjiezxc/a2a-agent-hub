@@ -184,8 +184,17 @@ func replyTarget(msg InboundMessage) string {
 	return ""
 }
 
+// reply sends a static Markdown reply as an interactive card so Feishu renders
+// formatting. Card creation failures degrade to plain text so the user still
+// gets the answer when cardkit:card:write is missing.
 func (h *Handler) reply(ctx context.Context, rt *AppRuntime, msg InboundMessage, text string) error {
 	if rt.Cards == nil {
+		return nil
+	}
+	if err := h.replyCard(ctx, rt, msg, text); err != nil {
+		h.opts.Logger.Warn("lark command card failed, falling back to text", "chat_id", msg.ChatID, "err", err)
+		h.recordCardError(ctx, rt, msg, "command.reply", err)
+	} else {
 		return nil
 	}
 	if _, err := rt.Cards.SendText(ctx, msg.ChatID, replyTarget(msg), msg.ThreadID, text); err != nil {
@@ -193,6 +202,63 @@ func (h *Handler) reply(ctx context.Context, rt *AppRuntime, msg InboundMessage,
 		return err
 	}
 	return nil
+}
+
+// replyCard creates and sends a non-streaming card carrying the reply Markdown.
+func (h *Handler) replyCard(ctx context.Context, rt *AppRuntime, msg InboundMessage, text string) error {
+	cardJSON, err := BuildCard(CardSpec{
+		Title:   commandCardTitle(rt.App),
+		Summary: summaryLine(text),
+		Answer:  text,
+	})
+	if err != nil {
+		return err
+	}
+	cardID, err := rt.Cards.CreateCard(ctx, cardJSON)
+	if err != nil {
+		return err
+	}
+	_, err = rt.Cards.SendCard(ctx, msg.ChatID, replyTarget(msg), msg.ThreadID, cardID)
+	return err
+}
+
+// recordCardError audits a degraded reply without changing the reply outcome.
+func (h *Handler) recordCardError(ctx context.Context, rt *AppRuntime, msg InboundMessage, op string, cardErr error) {
+	if h.opts.Audit == nil {
+		return
+	}
+	auditCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	_ = h.opts.Audit.Record(auditCtx, audit.Event{
+		ActorType:  "system",
+		Action:     audit.ActionLarkCardError,
+		TargetType: "lark_app",
+		TargetID:   rt.App.ID,
+		Outcome:    domain.AuditOutcomeFailure,
+		Reason:     truncateReason(cardErr.Error()),
+		DetailJSON: mustJSON(map[string]string{"op": op, "chat_id": msg.ChatID, "message_id": msg.MessageID}),
+	})
+}
+
+// commandCardTitle prefers the live bot name so command cards match the bot in
+// the chat header.
+func commandCardTitle(app domain.LarkApp) string {
+	for _, candidate := range []string{app.BotName, app.Name} {
+		if name := strings.TrimSpace(candidate); name != "" {
+			return name
+		}
+	}
+	return "A2A Agent Hub"
+}
+
+// summaryLine builds the chat-list preview from the first meaningful line.
+func summaryLine(text string) string {
+	line := strings.TrimSpace(strings.SplitN(strings.TrimSpace(text), "\n", 2)[0])
+	line = strings.TrimSpace(strings.Trim(line, "*#` "))
+	if r := []rune(line); len(r) > 60 {
+		return string(r[:60]) + "…"
+	}
+	return line
 }
 
 func whoamiText(user domain.User) string {

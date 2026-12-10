@@ -196,6 +196,31 @@ func (o *OpenAPI) UpdateElement(ctx context.Context, cardID, elementID, content 
 	return nil
 }
 
+// UpdateCardElement replaces a whole element (for example a collapsible panel).
+func (o *OpenAPI) UpdateCardElement(ctx context.Context, cardID, elementID, elementJSON string, seq int) error {
+	if o == nil || o.client == nil {
+		return fmt.Errorf("lark cardkit.element.update: no client")
+	}
+	req := larkcardkit.NewUpdateCardElementReqBuilder().
+		CardId(cardID).
+		ElementId(elementID).
+		Body(&larkcardkit.UpdateCardElementReqBody{
+			Element:  larkcore.StringPtr(elementJSON),
+			Sequence: larkcore.IntPtr(seq),
+		}).Build()
+	resp, err := o.client.Cardkit.V1.CardElement.Update(ctx, req)
+	if err != nil {
+		return fmt.Errorf("lark cardkit.element.update: %w", err)
+	}
+	if resp == nil || !resp.Success() {
+		if resp == nil {
+			return fmt.Errorf("lark cardkit.element.update: empty response")
+		}
+		return larkAPIError("cardkit.element.update", resp.Code, resp.Msg, "")
+	}
+	return nil
+}
+
 // UpdateSettings patches card settings such as streaming_mode and summary.
 func (o *OpenAPI) UpdateSettings(ctx context.Context, cardID, settings string, seq int) error {
 	if o == nil || o.client == nil {

@@ -5,11 +5,138 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/a2aproject/a2a-go/v2/a2a"
+
 	"github.com/mingjiezxc/a2a-agent-hub/internal/turn"
 )
 
 // hubMetadataKey is the metadata namespace defined in docs/api-contract.md.
 const hubMetadataKey = "a2a_hub"
+
+// Agent process metadata. kagent marks reasoning text parts with
+// kagent.dev/a2a/thought and gives data parts a semantic type through
+// kagent.dev/a2a/part-type. Older ADK adopters used the adk_/kagent_ prefixes.
+const (
+	kagentThoughtKey    = "kagent.dev/a2a/thought"
+	adkThoughtKey       = "adk_thought"
+	kagentPartTypeKey   = "kagent.dev/a2a/part-type"
+	adkPartTypeKey      = "adk_type"
+	kagentPartTypeAlias = "kagent_type"
+	genericPartTypeKey  = "type"
+
+	partTypeFunctionCall     = "function_call"
+	partTypeFunctionResponse = "function_response"
+)
+
+// reasoningArtifactNames lists artifact names that carry reasoning rather than
+// the answer (ACP executors, for example, emit an artifact named "thoughts").
+var reasoningArtifactNames = map[string]struct{}{
+	"thought":   {},
+	"thoughts":  {},
+	"thinking":  {},
+	"reasoning": {},
+}
+
+// IsThoughtPart reports whether a text part carries model reasoning instead of
+// answer text. It accepts the canonical kagent key and the legacy ADK flag.
+func IsThoughtPart(part *a2a.Part) bool {
+	if part == nil {
+		return false
+	}
+	return truthy(part.Metadata[kagentThoughtKey]) || truthy(part.Metadata[adkThoughtKey])
+}
+
+// IsReasoningArtifact reports whether an artifact name marks reasoning output.
+func IsReasoningArtifact(name string) bool {
+	_, ok := reasoningArtifactNames[strings.ToLower(strings.TrimSpace(name))]
+	return ok
+}
+
+// PartFunctionCall reports the function call carried by a data part, following
+// the kagent/ADK part-type metadata convention.
+func PartFunctionCall(part *a2a.Part) (id, name string, ok bool) {
+	if partType(part) != partTypeFunctionCall {
+		return "", "", false
+	}
+	data := partDataMap(part)
+	name = firstString(data, "name", "tool", "tool_name")
+	if name == "" {
+		return "", "", false
+	}
+	return firstString(data, "id", "call_id"), name, true
+}
+
+// PartFunctionResponse reports the function response carried by a data part.
+func PartFunctionResponse(part *a2a.Part) (id, name string, ok bool) {
+	if partType(part) != partTypeFunctionResponse {
+		return "", "", false
+	}
+	data := partDataMap(part)
+	name = firstString(data, "name", "tool", "tool_name")
+	if name == "" {
+		return "", "", false
+	}
+	return firstString(data, "id", "call_id"), name, true
+}
+
+// partType reads the semantic data-part type from metadata.
+func partType(part *a2a.Part) string {
+	if part == nil {
+		return ""
+	}
+	for _, key := range []string{kagentPartTypeKey, kagentPartTypeAlias, adkPartTypeKey, genericPartTypeKey} {
+		if value := strFromAny(part.Metadata[key]); value != "" {
+			return strings.ToLower(strings.TrimSpace(value))
+		}
+	}
+	return ""
+}
+
+// partDataMap returns the JSON object carried by a data part.
+func partDataMap(part *a2a.Part) map[string]any {
+	if part == nil {
+		return nil
+	}
+	switch data := part.Data().(type) {
+	case map[string]any:
+		return data
+	case json.RawMessage:
+		var out map[string]any
+		if err := json.Unmarshal(data, &out); err == nil {
+			return out
+		}
+	}
+	return nil
+}
+
+func firstString(data map[string]any, keys ...string) string {
+	for _, key := range keys {
+		if value := strings.TrimSpace(strFromAny(data[key])); value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+// truthy accepts the JSON representations metadata commonly uses for flags.
+func truthy(v any) bool {
+	switch value := v.(type) {
+	case bool:
+		return value
+	case string:
+		switch strings.ToLower(strings.TrimSpace(value)) {
+		case "true", "1", "yes":
+			return true
+		}
+	case float64:
+		return value != 0
+	case int:
+		return value != 0
+	case int64:
+		return value != 0
+	}
+	return false
+}
 
 // ExtractUsage finds reported token usage in event/message/task metadata.
 //

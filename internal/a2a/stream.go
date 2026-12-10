@@ -140,19 +140,39 @@ type accumulator struct {
 	lastNote  string
 
 	seenMessages map[string]struct{}
-	artifactText map[string]string
-	reported     bool
-	tools        []turn.ToolCall
-	seenTools    map[string]struct{}
-	events       int
+	// artifact text is de-duplicated per channel so one artifact can carry
+	// both reasoning and answer parts without polluting the other.
+	answerText  map[string]string
+	thoughtText map[string]string
+	reported    bool
+	tools       []turn.ToolCall
+	seenTools   map[string]struct{}
+	events      int
+
+	// Function-call data parts are correlated with their responses by id (or
+	// name when the agent omits ids) so each tool is counted once.
+	pendingTools map[string]*pendingTool
+	toolOrder    []string
+	seenCalls    map[string]struct{}
+	seenResults  map[string]struct{}
+}
+
+// pendingTool is a function call waiting for its response.
+type pendingTool struct {
+	name    string
+	started time.Time
 }
 
 func newAccumulator(sink turn.Sink) *accumulator {
 	return &accumulator{
 		sink:         sink,
 		seenMessages: make(map[string]struct{}),
-		artifactText: make(map[string]string),
+		answerText:   make(map[string]string),
+		thoughtText:  make(map[string]string),
 		seenTools:    make(map[string]struct{}),
+		pendingTools: make(map[string]*pendingTool),
+		seenCalls:    make(map[string]struct{}),
+		seenResults:  make(map[string]struct{}),
 	}
 }
 
@@ -282,11 +302,27 @@ func (a *accumulator) message(ctx context.Context, msg *a2a.Message, emit bool) 
 			continue
 		}
 		if text := part.Text(); text != "" {
+			if a.separatesThoughts() && IsThoughtPart(part) {
+				if err := a.thought(ctx, text); err != nil {
+					return err
+				}
+				continue
+			}
 			if !emit {
 				a.status.WriteString(text)
 				continue
 			}
 			if err := a.delta(ctx, text); err != nil {
+				return err
+			}
+			continue
+		}
+		if id, name, ok := PartFunctionCall(part); ok {
+			a.callTool(id, name)
+			continue
+		}
+		if id, name, ok := PartFunctionResponse(part); ok {
+			if err := a.resultTool(ctx, id, name); err != nil {
 				return err
 			}
 			continue
@@ -310,6 +346,9 @@ func (a *accumulator) artifact(ctx context.Context, artifact *a2a.Artifact) erro
 // second must not be appended again, so for a snapshot we emit only the suffix
 // beyond what was already shown. Non-prefix replacements cannot be retracted
 // through the append-only turn sink; they are ignored rather than duplicated.
+//
+// Text parts marked as reasoning (kagent.dev/a2a/thought) and artifacts whose
+// name marks reasoning are routed to the thought channel instead of the answer.
 func (a *accumulator) artifactUpdate(ctx context.Context, artifact *a2a.Artifact, appendMode bool) error {
 	if artifact == nil {
 		return nil
@@ -318,52 +357,40 @@ func (a *accumulator) artifactUpdate(ctx context.Context, artifact *a2a.Artifact
 	if key == "" {
 		key = artifact.Name
 	}
-	var full strings.Builder
+	separate := a.separatesThoughts()
+	reasoning := separate && IsReasoningArtifact(artifact.Name)
+	var answer, thought strings.Builder
 	parts := make([]*a2a.Part, 0, len(artifact.Parts))
 	for _, part := range artifact.Parts {
 		if part == nil {
 			continue
 		}
 		if text := part.Text(); text != "" {
-			full.WriteString(text)
+			if reasoning || (separate && IsThoughtPart(part)) {
+				thought.WriteString(text)
+			} else {
+				answer.WriteString(text)
+			}
+			continue
+		}
+		if id, name, ok := PartFunctionCall(part); ok {
+			a.callTool(id, name)
+			continue
+		}
+		if id, name, ok := PartFunctionResponse(part); ok {
+			if err := a.resultTool(ctx, id, name); err != nil {
+				return err
+			}
 			continue
 		}
 		parts = append(parts, part)
 	}
 
-	text := full.String()
-	if key != "" {
-		old := a.artifactText[key]
-		var emit string
-		switch {
-		case appendMode:
-			emit = text
-		case strings.HasPrefix(text, old):
-			emit = text[len(old):]
-		case old == "":
-			emit = text
-		default:
-			// The agent replaced the artifact with unrelated content. There is
-			// no retraction primitive in turn.Sink; keep the old text instead
-			// of duplicating both versions.
-			emit = ""
-		}
-		if appendMode {
-			a.artifactText[key] = old + text
-		} else {
-			a.artifactText[key] = text
-		}
-		if emit != "" {
-			if err := a.delta(ctx, emit); err != nil {
-				return err
-			}
-		}
-	} else if text != "" {
-		// No artifact id: cannot distinguish a snapshot from a chunk, so keep
-		// the historical append behavior.
-		if err := a.delta(ctx, text); err != nil {
-			return err
-		}
+	if err := a.emitArtifactText(ctx, key, a.answerText, answer.String(), appendMode, false); err != nil {
+		return err
+	}
+	if err := a.emitArtifactText(ctx, key, a.thoughtText, thought.String(), appendMode, true); err != nil {
+		return err
 	}
 
 	for _, part := range parts {
@@ -376,12 +403,129 @@ func (a *accumulator) artifactUpdate(ctx context.Context, artifact *a2a.Artifact
 	return a.usageAndTools(ctx, artifact.Metadata)
 }
 
+// emitArtifactText applies the snapshot/chunk de-duplication rules to one
+// channel (answer or thought) and forwards only the new suffix.
+func (a *accumulator) emitArtifactText(ctx context.Context, key string, seen map[string]string, full string, appendMode, thought bool) error {
+	if key == "" {
+		if full == "" {
+			return nil
+		}
+		// No artifact id: cannot distinguish a snapshot from a chunk, so keep
+		// the historical append behavior.
+		if thought {
+			return a.thought(ctx, full)
+		}
+		return a.delta(ctx, full)
+	}
+	old := seen[key]
+	var emit string
+	switch {
+	case appendMode:
+		emit = full
+	case strings.HasPrefix(full, old):
+		emit = full[len(old):]
+	case old == "":
+		emit = full
+	default:
+		// The agent replaced the artifact with unrelated content. There is no
+		// retraction primitive in turn.Sink; keep the old text instead of
+		// duplicating both versions.
+		emit = ""
+	}
+	if appendMode {
+		seen[key] = old + full
+	} else {
+		seen[key] = full
+	}
+	if emit == "" {
+		return nil
+	}
+	if thought {
+		return a.thought(ctx, emit)
+	}
+	return a.delta(ctx, emit)
+}
+
 func (a *accumulator) delta(ctx context.Context, text string) error {
 	if text == "" {
 		return nil
 	}
 	a.text.WriteString(text)
 	return a.sink.Delta(ctx, text)
+}
+
+// separatesThoughts reports whether the sink can render reasoning separately.
+// Sinks without ThoughtSink keep the historical behaviour: everything streams
+// into the answer in part order.
+func (a *accumulator) separatesThoughts() bool {
+	_, ok := a.sink.(turn.ThoughtSink)
+	return ok
+}
+
+// thought forwards reasoning text to a sink that can render it separately; the
+// answer buffer stays clean. Sinks without ThoughtSink keep the old behaviour
+// and receive the text as answer deltas.
+func (a *accumulator) thought(ctx context.Context, text string) error {
+	if text == "" {
+		return nil
+	}
+	if sink, ok := a.sink.(turn.ThoughtSink); ok {
+		return sink.Thought(ctx, text)
+	}
+	return a.delta(ctx, text)
+}
+
+// callTool records a function call until its response (or the end of the turn)
+// arrives, so repeated task snapshots do not double count it.
+func (a *accumulator) callTool(id, name string) {
+	key := id
+	if key == "" {
+		key = "name:" + name
+	}
+	if _, seen := a.seenCalls[key]; seen {
+		return
+	}
+	a.seenCalls[key] = struct{}{}
+	a.pendingTools[key] = &pendingTool{name: name, started: time.Now()}
+	a.toolOrder = append(a.toolOrder, key)
+}
+
+// resultTool emits a completed tool call, correlated with its pending call when
+// possible so the panel can show a duration.
+func (a *accumulator) resultTool(ctx context.Context, id, name string) error {
+	key := id
+	if key == "" {
+		key = "name:" + name
+	}
+	if _, seen := a.seenResults[key]; seen {
+		return nil
+	}
+	a.seenResults[key] = struct{}{}
+	tool := turn.ToolCall{Name: name, Status: "ok", Source: "agent"}
+	if pending, ok := a.pendingTools[key]; ok {
+		delete(a.pendingTools, key)
+		tool.Name = pending.name
+		tool.DurationMS = int(time.Since(pending.started).Milliseconds())
+	}
+	a.tools = append(a.tools, tool)
+	return a.sink.Tool(ctx, tool)
+}
+
+// flushPendingTools emits calls that never received a response as "called".
+func (a *accumulator) flushPendingTools(ctx context.Context) error {
+	for _, key := range a.toolOrder {
+		pending, ok := a.pendingTools[key]
+		if !ok {
+			continue
+		}
+		delete(a.pendingTools, key)
+		tool := turn.ToolCall{Name: pending.name, Status: "called", Source: "agent"}
+		a.tools = append(a.tools, tool)
+		if err := a.sink.Tool(ctx, tool); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (a *accumulator) setState(ctx context.Context, state turn.State, detail string) error {
@@ -429,6 +573,8 @@ func (a *accumulator) usageAndTools(ctx context.Context, metas ...map[string]any
 
 func (a *accumulator) finish(ctx context.Context, err error) (turn.Result, error) {
 	a.res.FinishedAt = time.Now().UTC()
+	// Calls that never got a response are still part of the turn's process log.
+	_ = a.flushPendingTools(ctx)
 	if a.text.Len() == 0 && a.status.Len() > 0 {
 		// Some agents only carry the answer in the final status message.
 		a.text.WriteString(a.status.String())

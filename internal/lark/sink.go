@@ -60,10 +60,16 @@ type Sink struct {
 	detail     string
 	usage      turn.Usage
 	tools      []turn.ToolCall
+	thoughts   strings.Builder
+	notes      []ActivityNote
 	traceID    string
 	elapsed    time.Duration
+	startedAt  time.Time
 	degradeOp  string
 }
+
+// Sink renders reasoning separately from the answer.
+var _ turn.ThoughtSink = (*Sink)(nil)
 
 // NewSink builds a sink for one reply.
 func NewSink(opts SinkOptions) *Sink {
@@ -73,7 +79,7 @@ func NewSink(opts SinkOptions) *Sink {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
-	return &Sink{opts: opts, traceID: opts.TraceID}
+	return &Sink{opts: opts, traceID: opts.TraceID, startedAt: opts.Now()}
 }
 
 // Open creates the card entity and sends it into the chat. Operational failures
@@ -85,6 +91,7 @@ func (s *Sink) Open(ctx context.Context) error {
 		return nil
 	}
 	s.opened = true
+	s.startedAt = s.opts.Now()
 	if s.opts.API == nil {
 		s.degradeLocked("open", fmt.Errorf("no card api"))
 		return nil
@@ -92,8 +99,11 @@ func (s *Sink) Open(ctx context.Context) error {
 	cardJSON, err := BuildCard(CardSpec{
 		Title:     s.opts.Title,
 		Subtitle:  s.opts.Subtitle,
-		Status:    "正在思考…",
 		Streaming: true,
+		Activity: &ActivitySpec{
+			Summary: activityRunningSummary,
+			Body:    activityPlaceholder,
+		},
 	})
 	if err != nil {
 		s.degradeLocked("build", err)
@@ -122,9 +132,51 @@ func (s *Sink) Status(_ context.Context, state turn.State, detail string) error 
 	if state != "" {
 		s.state = state
 	}
-	if strings.TrimSpace(detail) != "" {
+	detail = strings.TrimSpace(detail)
+	if detail != "" {
 		s.detail = detail
 	}
+	s.recordNoteLocked(state, detail)
+	return nil
+}
+
+// recordNoteLocked appends one progress line for the activity panel, skipping
+// consecutive duplicates so repeated state updates do not flood the panel.
+func (s *Sink) recordNoteLocked(state turn.State, detail string) {
+	if state == "" && detail == "" {
+		return
+	}
+	if n := len(s.notes); n > 0 {
+		last := s.notes[n-1]
+		if last.State == state && last.Detail == TruncateText(oneLine(detail), ActivityMaxNoteBytes) {
+			return
+		}
+	}
+	if len(s.notes) >= ActivityMaxNotes*2 {
+		return
+	}
+	s.notes = append(s.notes, ActivityNote{
+		At:     s.opts.Now().Sub(s.startedAt),
+		State:  state,
+		Detail: TruncateText(oneLine(detail), ActivityMaxNoteBytes),
+	})
+}
+
+// Thought implements turn.ThoughtSink: agent reasoning is rendered in the
+// activity panel instead of the answer.
+func (s *Sink) Thought(_ context.Context, text string) error {
+	if strings.TrimSpace(text) == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil
+	}
+	if s.thoughts.Len() >= ActivityMaxThoughtBytes {
+		return nil
+	}
+	s.thoughts.WriteString(text)
 	return nil
 }
 
@@ -336,8 +388,8 @@ func (s *Sink) finalizeCardLocked(ctx context.Context) error {
 
 func (s *Sink) pushFinalLocked(ctx context.Context) error {
 	content := TruncateText(s.text.String(), MaxAnswerBytes)
-	if content == "" {
-		content = " "
+	if strings.TrimSpace(content) == "" {
+		content = "（没有返回内容）"
 	}
 	if content != s.pushedText {
 		s.seq++
@@ -347,6 +399,8 @@ func (s *Sink) pushFinalLocked(ctx context.Context) error {
 		}
 		s.pushedText = content
 	}
+
+	s.pushActivityLocked(ctx)
 
 	status := StatusMarkdown(s.state, s.detail, s.usage, s.tools, s.traceID, s.opts.WebURL, s.elapsed)
 	status = TruncateText(status, 4000)
@@ -367,6 +421,25 @@ func (s *Sink) pushFinalLocked(ctx context.Context) error {
 		return s.sendPlainLocked(ctx)
 	}
 	return nil
+}
+
+// pushActivityLocked renders the final "thinking and tools" panel. Failures
+// are non-fatal: the turn keeps the streamed answer and footer, and the footer
+// still carries the tool count.
+func (s *Sink) pushActivityLocked(ctx context.Context) {
+	panel, err := BuildActivityPanel(s.thoughts.String(), s.notes, s.tools)
+	if err != nil {
+		if s.opts.Logger != nil {
+			s.opts.Logger.Warn("lark activity panel build failed", "err", err)
+		}
+		return
+	}
+	s.seq++
+	if err := s.opts.API.UpdateCardElement(ctx, s.cardID, CardElementActivity, panel, s.seq); err != nil {
+		if s.opts.Logger != nil {
+			s.opts.Logger.Warn("lark activity panel update failed", "err", err)
+		}
+	}
 }
 
 func (s *Sink) summary() string {

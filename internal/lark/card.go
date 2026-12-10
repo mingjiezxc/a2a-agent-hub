@@ -16,6 +16,9 @@ const (
 	CardElementAnswer = "answer"
 	// CardElementStatus is the element_id of the small status/metadata footer.
 	CardElementStatus = "status"
+	// CardElementActivity is the element_id of the collapsed "thinking and
+	// tools" panel above the answer.
+	CardElementActivity = "activity"
 
 	// MaxCardJSONBytes keeps the card entity below the platform's 30 KB limit
 	// for card messages.
@@ -23,7 +26,23 @@ const (
 	// MaxAnswerBytes bounds the streamed markdown so the card, its status
 	// element and the JSON envelope stay under MaxCardJSONBytes.
 	MaxAnswerBytes = 20 * 1024
-	// truncationNotice replaces the tail of over-long answers.
+
+	// ActivityMaxBodyBytes bounds the collapsed panel body.
+	ActivityMaxBodyBytes = 4 * 1024
+	// ActivityMaxThoughtBytes bounds the reasoning excerpt inside the panel.
+	ActivityMaxThoughtBytes = 3 * 1024
+	// ActivityMaxNotes and ActivityMaxTools bound the rendered lists.
+	ActivityMaxNotes = 40
+	ActivityMaxTools = 40
+	// ActivityMaxNoteBytes bounds one progress line.
+	ActivityMaxNoteBytes = 300
+
+	// activityPlaceholder is shown collapsed while the turn is still running.
+	activityPlaceholder = "正在记录思考与工具调用…"
+	// activityRunningSummary is the collapsed header before the turn ends.
+	activityRunningSummary = "**思考与工具** · 进行中…"
+
+	// truncationNotice replaces the tail of over-long content.
 	truncationNotice = "\n\n_…内容过长，已截断_"
 )
 
@@ -33,6 +52,8 @@ type CardSpec struct {
 	Title string
 	// Subtitle is the optional header subtitle.
 	Subtitle string
+	// Summary overrides the chat-list preview text (defaults to the title).
+	Summary string
 	// Answer is the initial answer markdown (usually empty).
 	Answer string
 	// Status is the initial footer markdown.
@@ -41,6 +62,26 @@ type CardSpec struct {
 	Streaming bool
 	// Template is the card header color (default "blue").
 	Template string
+	// Activity renders a collapsed process panel above the answer when set.
+	Activity *ActivitySpec
+}
+
+// ActivitySpec is the collapsed "thinking and tools" panel content.
+type ActivitySpec struct {
+	// Summary is the panel header markdown (counts).
+	Summary string
+	// Body is the expandable markdown.
+	Body string
+}
+
+// ActivityNote is one progress note observed during a turn.
+type ActivityNote struct {
+	// At is the time since the turn started.
+	At time.Duration
+	// State is the turn state that produced the note.
+	State turn.State
+	// Detail is the agent-reported status text (already truncated).
+	Detail string
 }
 
 type cardText struct {
@@ -64,25 +105,61 @@ type cardConfig struct {
 	Summary       *cardSummary `json:"summary,omitempty"`
 }
 
-type cardElement struct {
+type cardMarkdown struct {
 	Tag       string `json:"tag"`
 	ElementID string `json:"element_id,omitempty"`
 	Content   string `json:"content"`
 	TextSize  string `json:"text_size,omitempty"`
 }
 
-type cardBody struct {
-	Elements []cardElement `json:"elements"`
+type cardIcon struct {
+	Tag   string `json:"tag"`
+	Token string `json:"token"`
+	Color string `json:"color,omitempty"`
+	Size  string `json:"size,omitempty"`
+}
+
+type cardPanelHeader struct {
+	Title             cardText  `json:"title"`
+	BackgroundColor   string    `json:"background_color,omitempty"`
+	VerticalAlign     string    `json:"vertical_align,omitempty"`
+	Padding           string    `json:"padding,omitempty"`
+	Width             string    `json:"width,omitempty"`
+	Icon              *cardIcon `json:"icon,omitempty"`
+	IconPosition      string    `json:"icon_position,omitempty"`
+	IconExpandedAngle int       `json:"icon_expanded_angle,omitempty"`
+}
+
+type cardBorder struct {
+	Color        string `json:"color,omitempty"`
+	CornerRadius string `json:"corner_radius,omitempty"`
+}
+
+type cardPanel struct {
+	Tag             string          `json:"tag"`
+	ElementID       string          `json:"element_id,omitempty"`
+	Expanded        bool            `json:"expanded"`
+	VerticalSpacing string          `json:"vertical_spacing,omitempty"`
+	Padding         string          `json:"padding,omitempty"`
+	BackgroundColor string          `json:"background_color,omitempty"`
+	Header          cardPanelHeader `json:"header"`
+	Border          *cardBorder     `json:"border,omitempty"`
+	Elements        []cardMarkdown  `json:"elements"`
 }
 
 type cardDoc struct {
 	Schema string      `json:"schema"`
 	Config cardConfig  `json:"config"`
 	Header *cardHeader `json:"header,omitempty"`
-	Body   cardBody    `json:"body"`
+	Body   struct {
+		Elements []any `json:"elements"`
+	} `json:"body"`
 }
 
-// BuildCard renders the initial Card JSON 2.0 document.
+// BuildCard renders the initial Card JSON 2.0 document. The body order is:
+// collapsed activity panel (optional), streamed answer, status footer. The
+// status element is emitted for streaming cards even when empty so later
+// updates have a target.
 func BuildCard(spec CardSpec) (string, error) {
 	template := spec.Template
 	if template == "" {
@@ -92,6 +169,21 @@ func BuildCard(spec CardSpec) (string, error) {
 	if answer == "" {
 		answer = " "
 	}
+	status := spec.Status
+	if status == "" && spec.Streaming {
+		status = " "
+	}
+
+	elements := make([]any, 0, 3)
+	if spec.Activity != nil {
+		panel := buildActivityPanel(*spec.Activity)
+		elements = append(elements, panel)
+	}
+	elements = append(elements, cardMarkdown{Tag: "markdown", ElementID: CardElementAnswer, Content: answer})
+	if status != "" {
+		elements = append(elements, cardMarkdown{Tag: "markdown", ElementID: CardElementStatus, Content: status, TextSize: "notation"})
+	}
+
 	doc := cardDoc{
 		Schema: "2.0",
 		Config: cardConfig{
@@ -99,11 +191,8 @@ func BuildCard(spec CardSpec) (string, error) {
 			StreamingMode: spec.Streaming,
 			Summary:       &cardSummary{Content: summaryFor(spec)},
 		},
-		Body: cardBody{Elements: []cardElement{
-			{Tag: "markdown", ElementID: CardElementAnswer, Content: answer},
-			{Tag: "markdown", ElementID: CardElementStatus, Content: spec.Status, TextSize: "notation"},
-		}},
 	}
+	doc.Body.Elements = elements
 	if title := strings.TrimSpace(spec.Title); title != "" {
 		h := &cardHeader{Title: cardText{Tag: "plain_text", Content: title}, Template: template}
 		if sub := strings.TrimSpace(spec.Subtitle); sub != "" {
@@ -111,28 +200,232 @@ func BuildCard(spec CardSpec) (string, error) {
 		}
 		doc.Header = h
 	}
-	raw, err := json.Marshal(doc)
+
+	raw, err := marshalCard(doc)
 	if err != nil {
-		return "", fmt.Errorf("build card: %w", err)
+		return "", err
 	}
-	if len(raw) > MaxCardJSONBytes {
-		// Shrink the answer, then the status, until the document fits.
-		over := len(raw) - MaxCardJSONBytes
-		doc.Body.Elements[0].Content = TruncateText(spec.Answer, maxInt(0, MaxAnswerBytes-over))
-		raw, err = json.Marshal(doc)
-		if err != nil {
-			return "", fmt.Errorf("build card: %w", err)
+	if len(raw) <= MaxCardJSONBytes {
+		return string(raw), nil
+	}
+
+	// Shrink the answer first, then the activity body, until the document fits.
+	over := len(raw) - MaxCardJSONBytes
+	for i, element := range doc.Body.Elements {
+		if markdown, ok := element.(cardMarkdown); ok && markdown.ElementID == CardElementAnswer {
+			markdown.Content = TruncateText(markdown.Content, maxInt(0, MaxAnswerBytes-over))
+			doc.Body.Elements[i] = markdown
 		}
+		if panel, ok := element.(cardPanel); ok {
+			panel.Elements = []cardMarkdown{{
+				Tag:     "markdown",
+				Content: TruncateText(panel.Elements[0].Content, maxInt(0, ActivityMaxBodyBytes-over)),
+			}}
+			doc.Body.Elements[i] = panel
+		}
+	}
+	raw, err = marshalCard(doc)
+	if err != nil {
+		return "", err
 	}
 	return string(raw), nil
 }
 
-func summaryFor(spec CardSpec) string {
-	title := strings.TrimSpace(spec.Title)
-	if title == "" {
-		return "A2A Agent Hub"
+func marshalCard(doc cardDoc) ([]byte, error) {
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		return nil, fmt.Errorf("build card: %w", err)
 	}
-	return title
+	return raw, nil
+}
+
+func summaryFor(spec CardSpec) string {
+	if summary := strings.TrimSpace(spec.Summary); summary != "" {
+		return oneLineTruncate(summary, 60)
+	}
+	if title := strings.TrimSpace(spec.Title); title != "" {
+		return title
+	}
+	return "A2A Agent Hub"
+}
+
+// buildActivityPanel assembles the collapsed collapsible_panel element.
+func buildActivityPanel(spec ActivitySpec) cardPanel {
+	summary := strings.TrimSpace(spec.Summary)
+	if summary == "" {
+		summary = "**思考与工具**"
+	}
+	body := strings.TrimSpace(spec.Body)
+	if body == "" {
+		body = activityPlaceholder
+	}
+	return cardPanel{
+		Tag:             "collapsible_panel",
+		ElementID:       CardElementActivity,
+		Expanded:        false,
+		VerticalSpacing: "8px",
+		Padding:         "8px 8px 8px 8px",
+		Header: cardPanelHeader{
+			Title:             cardText{Tag: "markdown", Content: oneLineTruncate(summary, 200)},
+			VerticalAlign:     "center",
+			Icon:              &cardIcon{Tag: "standard_icon", Token: "down-small-ccm_outlined", Size: "16px 16px"},
+			IconPosition:      "right",
+			IconExpandedAngle: -180,
+		},
+		Border: &cardBorder{Color: "grey", CornerRadius: "5px"},
+		Elements: []cardMarkdown{{
+			Tag:     "markdown",
+			Content: TruncateText(body, ActivityMaxBodyBytes),
+		}},
+	}
+}
+
+// BuildActivityPanel renders the final activity panel element JSON for the
+// CardKit element update API, including the collapsed header counts.
+func BuildActivityPanel(thoughts string, notes []ActivityNote, tools []turn.ToolCall) (string, error) {
+	panel := buildActivityPanel(ActivitySpec{
+		Summary: ActivitySummary(thoughts, notes, tools),
+		Body:    activityBody(thoughts, notes, tools),
+	})
+	raw, err := json.Marshal(panel)
+	if err != nil {
+		return "", fmt.Errorf("build activity panel: %w", err)
+	}
+	return string(raw), nil
+}
+
+// ActivitySummary renders the collapsed header: one line of counts.
+func ActivitySummary(thoughts string, notes []ActivityNote, tools []turn.ToolCall) string {
+	parts := make([]string, 0, 3)
+	if strings.TrimSpace(thoughts) != "" {
+		parts = append(parts, "思考 1 段")
+	}
+	if len(notes) > 0 {
+		parts = append(parts, fmt.Sprintf("进度 %d 条", len(notes)))
+	}
+	if n := countTools(tools); n > 0 {
+		parts = append(parts, fmt.Sprintf("工具 %d 次", n))
+	}
+	if len(parts) == 0 {
+		return "**思考与工具** · 无过程记录"
+	}
+	return "**思考与工具** · " + strings.Join(parts, " · ")
+}
+
+func activityBody(thoughts string, notes []ActivityNote, tools []turn.ToolCall) string {
+	var b strings.Builder
+	if trimmed := strings.TrimSpace(thoughts); trimmed != "" {
+		b.WriteString("**思考**\n")
+		b.WriteString(TruncateText(trimmed, ActivityMaxThoughtBytes))
+		b.WriteString("\n\n")
+	}
+	if len(notes) > 0 {
+		b.WriteString("**进度**\n")
+		shown := notes
+		omitted := 0
+		if len(shown) > ActivityMaxNotes {
+			omitted = len(shown) - ActivityMaxNotes
+			shown = shown[:ActivityMaxNotes]
+		}
+		for _, note := range shown {
+			fmt.Fprintf(&b, "- %s **%s**", formatAt(note.At), stateLabel(note.State))
+			if detail := strings.TrimSpace(note.Detail); detail != "" {
+				b.WriteString(" ")
+				b.WriteString(TruncateText(oneLine(detail), ActivityMaxNoteBytes))
+			}
+			b.WriteString("\n")
+		}
+		if omitted > 0 {
+			fmt.Fprintf(&b, "- …还有 %d 条进度已省略\n", omitted)
+		}
+		b.WriteString("\n")
+	}
+	if countTools(tools) > 0 {
+		b.WriteString("**工具**\n")
+		shown := tools
+		omitted := 0
+		if len(shown) > ActivityMaxTools {
+			omitted = len(shown) - ActivityMaxTools
+			shown = shown[:ActivityMaxTools]
+		}
+		for _, tool := range shown {
+			if strings.TrimSpace(tool.Name) == "" {
+				continue
+			}
+			fmt.Fprintf(&b, "- `%s` · %s", tool.Name, toolLabel(tool.Status))
+			if tool.DurationMS > 0 {
+				fmt.Fprintf(&b, " · %s", formatDurationMS(tool.DurationMS))
+			}
+			b.WriteString("\n")
+		}
+		if omitted > 0 {
+			fmt.Fprintf(&b, "- …还有 %d 个工具已省略\n", omitted)
+		}
+		b.WriteString("\n")
+	}
+	out := strings.TrimSpace(b.String())
+	if out == "" {
+		return "（本次回复没有记录到思考或工具调用）"
+	}
+	if len(out) > ActivityMaxBodyBytes {
+		out = TruncateText(out, ActivityMaxBodyBytes)
+	}
+	return out
+}
+
+func stateLabel(state turn.State) string {
+	switch state {
+	case turn.StateSubmitted:
+		return "已提交"
+	case turn.StateWorking:
+		return "处理中"
+	case turn.StateInputRequired:
+		return "等待补充输入"
+	case turn.StateCompleted:
+		return "已完成"
+	case turn.StateFailed:
+		return "失败"
+	case turn.StateCanceled:
+		return "已取消"
+	default:
+		return "处理中"
+	}
+}
+
+func formatAt(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	seconds := int(d.Seconds())
+	return fmt.Sprintf("%02d:%02d", seconds/60, seconds%60)
+}
+
+func toolLabel(status string) string {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "ok", "success":
+		return "成功"
+	case "error", "failed", "failure":
+		return "失败"
+	case "running":
+		return "运行中"
+	case "called":
+		return "已调用"
+	case "":
+		return "已调用"
+	default:
+		return status
+	}
+}
+
+func formatDurationMS(ms int) string {
+	switch {
+	case ms < 1:
+		return "<1ms"
+	case ms < 1000:
+		return fmt.Sprintf("%dms", ms)
+	default:
+		return fmt.Sprintf("%.1fs", float64(ms)/1000.0)
+	}
 }
 
 // CardSettings renders the settings payload used to close streaming mode.
@@ -185,26 +478,11 @@ func trimToRuneBoundary(s string, maxBytes int) string {
 	})
 }
 
-// StatusMarkdown renders the footer line: state, duration, usage, tools, trace
-// id and a link back to the web console.
+// StatusMarkdown renders the footer: state, duration, usage, tool count, a
+// detail line for problem states, trace id and a link back to the web console.
 func StatusMarkdown(state turn.State, detail string, usage turn.Usage, tools []turn.ToolCall, traceID, webURL string, elapsed time.Duration) string {
 	var b strings.Builder
-	switch state {
-	case turn.StateCompleted:
-		b.WriteString("**已完成**")
-	case turn.StateFailed:
-		b.WriteString("**失败**")
-	case turn.StateCanceled:
-		b.WriteString("**已取消**")
-	case turn.StateInputRequired:
-		b.WriteString("**等待补充输入**")
-	default:
-		if state == "" {
-			b.WriteString("**处理中**")
-		} else {
-			fmt.Fprintf(&b, "**%s**", state)
-		}
-	}
+	fmt.Fprintf(&b, "**%s**", stateLabel(state))
 	if elapsed > 0 {
 		fmt.Fprintf(&b, " · %.1fs", elapsed.Seconds())
 	}
@@ -213,11 +491,16 @@ func StatusMarkdown(state turn.State, detail string, usage turn.Usage, tools []t
 	if usage.TotalTokens > 0 || usage.InputTokens > 0 || usage.OutputTokens > 0 {
 		parts = append(parts, fmt.Sprintf("Tokens %d / %d / %d", usage.InputTokens, usage.OutputTokens, usage.TotalTokens))
 	}
-	if ok := countTools(tools); ok > 0 {
-		parts = append(parts, fmt.Sprintf("工具 %d 次", ok))
+	if n := countTools(tools); n > 0 {
+		parts = append(parts, fmt.Sprintf("工具 %d 次", n))
 	}
-	if detail != "" {
-		parts = append(parts, oneLine(detail))
+	switch state {
+	case turn.StateFailed, turn.StateCanceled, turn.StateInputRequired:
+		// Progress details live in the activity panel; only problems are
+		// repeated in the always-visible footer.
+		if strings.TrimSpace(detail) != "" {
+			parts = append(parts, oneLine(detail))
+		}
 	}
 	if len(parts) > 0 {
 		b.WriteString("\n")
@@ -251,9 +534,13 @@ func countTools(tools []turn.ToolCall) int {
 func oneLine(s string) string {
 	s = strings.ReplaceAll(s, "\r", " ")
 	s = strings.ReplaceAll(s, "\n", " ")
-	s = strings.TrimSpace(s)
-	if r := []rune(s); len(r) > 120 {
-		return string(r[:120]) + "…"
+	return oneLineTruncate(strings.TrimSpace(s), 200)
+}
+
+func oneLineTruncate(s string, maxRunes int) string {
+	r := []rune(s)
+	if len(r) > maxRunes {
+		return string(r[:maxRunes]) + "…"
 	}
 	return s
 }

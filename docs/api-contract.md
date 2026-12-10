@@ -275,3 +275,15 @@ Agents may report usage/tools back on any Task/Status/Artifact event metadata:
 Top-level `usage` / `token_usage` / `prompt_tokens` / `completion_tokens` /
 `total_tokens` are also accepted. Unknown usage is recorded as `unknown`, never
 estimated.
+
+### Agent process metadata (consumed)
+
+The hub understands the kagent/ADK process markers:
+
+- `kagent.dev/a2a/thought: true` on a text part (legacy `adk_thought`) marks
+  model reasoning. The Lark card renders it inside the collapsed
+  `思考与工具` panel instead of the answer; sinks without that capability
+  (the web SSE stream) keep it in the answer for compatibility.
+- `kagent.dev/a2a/part-type` (aliases `kagent_type`, `adk_type`, `type`) on a
+  data part with value `function_call` / `function_response` is recorded as a
+  tool call. A call without a matching response ends the turn as `called`.

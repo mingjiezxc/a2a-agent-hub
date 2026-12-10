@@ -49,6 +49,7 @@ type fakeCard struct {
 	createErr    error
 	sendErr      error
 	updateErr    error
+	elementErr   error
 	settingsErr  error
 	textErr      error
 	failUpdateOn int // fail the nth (1-based) element update; 0 disables
@@ -103,6 +104,14 @@ func (f *fakeCard) UpdateElement(_ context.Context, cardID, elementID, content s
 	}
 	if f.failUpdateOn > 0 && len(f.callsOf("update_element")) >= f.failUpdateOn {
 		return errors.New("lark cardkit.content: code=403 msg=permission denied")
+	}
+	return nil
+}
+
+func (f *fakeCard) UpdateCardElement(_ context.Context, cardID, elementID, elementJSON string, seq int) error {
+	f.record(cardCall{Op: "update_card_element", CardID: cardID, ElementID: elementID, Content: elementJSON, Seq: seq})
+	if f.elementErr != nil {
+		return f.elementErr
 	}
 	return nil
 }
@@ -519,6 +528,7 @@ type fakeLarkServer struct {
 	messages     []sentMessage
 	cardCreates  int
 	cardContents []string
+	cardElements []string
 	cardSettings []string
 	failToken    bool
 	failBotInfo  bool
@@ -632,6 +642,23 @@ func newFakeLarkServer(t *testing.T) *fakeLarkServer {
 		}
 		writeJSONBody(w, map[string]any{"code": 0, "msg": "ok"})
 	})
+	mux.HandleFunc("PUT /open-apis/cardkit/v1/cards/{cardID}/elements/{elementID}", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Element  string `json:"element"`
+			Sequence int    `json:"sequence"`
+		}
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &body)
+		f.mu.Lock()
+		f.cardElements = append(f.cardElements, fmt.Sprintf("%d:%s:%s", body.Sequence, r.PathValue("elementID"), body.Element))
+		fail := f.failCard
+		f.mu.Unlock()
+		if fail {
+			writeJSONBody(w, map[string]any{"code": 230099, "msg": "permission denied"})
+			return
+		}
+		writeJSONBody(w, map[string]any{"code": 0, "msg": "ok"})
+	})
 	mux.HandleFunc("PATCH /open-apis/cardkit/v1/cards/{cardID}/settings", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Settings string `json:"settings"`
@@ -675,6 +702,12 @@ func (f *fakeLarkServer) contents() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]string(nil), f.cardContents...)
+}
+
+func (f *fakeLarkServer) elements() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.cardElements...)
 }
 
 func (f *fakeLarkServer) settings() []string {

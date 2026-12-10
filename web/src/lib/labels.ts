@@ -61,6 +61,8 @@ export function toolStatus(status: string): { label: string; variant: BadgeVaria
       return { label: '失败', variant: 'danger' }
     case 'running':
       return { label: '运行中', variant: 'accent' }
+    case 'called':
+      return { label: '已调用', variant: 'accent' }
     default:
       return { label: status || '未知', variant: 'neutral' }
   }

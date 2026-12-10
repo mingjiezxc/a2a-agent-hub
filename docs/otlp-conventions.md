@@ -82,5 +82,9 @@ The hub looks for usage on A2A `Task`, `TaskStatusUpdateEvent`,
 4. `gen_ai.usage.input_tokens` / `gen_ai.usage.output_tokens`
 
 Tools are read from `metadata.a2a_hub.tools`, `metadata.tools`, or
-`metadata.tool_calls` (`[{name,status,duration_ms}]`). Anything absent is
-recorded as unknown with zero tokens; the hub does not estimate.
+`metadata.tool_calls` (`[{name,status,duration_ms}]`), and from data parts
+marked `kagent.dev/a2a/part-type: function_call|function_response` (a response
+records `ok` with a duration; a call without one records `called`).
+
+Anything absent is recorded as unknown with zero tokens; the hub does not
+estimate.
