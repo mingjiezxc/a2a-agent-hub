@@ -477,7 +477,16 @@ func (s *Service) UpdateUser(ctx context.Context, actor domain.User, id string,
 		return domain.Brief(current), nil
 	}
 
-	if err := db.SetUserRoleStatus(ctx, s.db, id, nextRole, nextStatus); err != nil {
+	// Only the requested columns are written: a concurrent change to the other
+	// column must survive this request.
+	var roleArg, statusArg *string
+	if in.Role != nil {
+		roleArg = &nextRole
+	}
+	if in.Status != nil {
+		statusArg = &nextStatus
+	}
+	if err := db.SetUserRoleStatus(ctx, s.db, id, roleArg, statusArg); err != nil {
 		if errors.Is(err, db.ErrLastAdmin) {
 			return domain.UserBrief{}, apperr.Invalid("至少保留一名启用状态的管理员")
 		}
