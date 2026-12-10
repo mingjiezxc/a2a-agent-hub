@@ -61,6 +61,10 @@ const (
 	// AgentAccessAllow / AgentAccessDeny are the two effects of an ACL entry.
 	AgentAccessAllow = "allow"
 	AgentAccessDeny  = "deny"
+	// AccessSubjectUser / AccessSubjectGroup are the two kinds of ACL rule: a
+	// direct user entry or a group entry expanded to its members.
+	AccessSubjectUser  = "user"
+	AccessSubjectGroup = "group"
 
 	LarkAppModeWS      = "ws"
 	LarkAppModeWebhook = "webhook"
@@ -199,6 +203,40 @@ type AgentAccessEntry struct {
 	CreatedBy string    `json:"created_by,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 	User      UserBrief `json:"user"`
+}
+
+// UserGroup is an admin-managed set of hub users used by agent ACLs. A group
+// flagged IsDefault receives every newly created user automatically, which is
+// how a fresh Feishu user gets access to the agents that already allow the
+// group.
+type UserGroup struct {
+	ID          string    `json:"id"`
+	Name        string    `json:"name"`
+	Description string    `json:"description"`
+	IsDefault   bool      `json:"is_default"`
+	MemberCount int       `json:"member_count"`
+	AgentCount  int       `json:"agent_count"`
+	CreatedBy   string    `json:"created_by,omitempty"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
+}
+
+// UserGroupBrief is the compact group projection embedded in ACL responses.
+type UserGroupBrief struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	MemberCount int    `json:"member_count"`
+}
+
+// AgentGroupAccessEntry is one group rule of an agent ACL. A deny entry always
+// wins over an allow entry and over the open mode. Group is resolved on read.
+type AgentGroupAccessEntry struct {
+	AgentID   string         `json:"agent_id"`
+	GroupID   string         `json:"group_id"`
+	Effect    string         `json:"effect"`
+	CreatedBy string         `json:"created_by,omitempty"`
+	CreatedAt time.Time      `json:"created_at"`
+	Group     UserGroupBrief `json:"group"`
 }
 
 // LarkApp is a registered Lark/Feishu app bot. Secrets are never serialized.

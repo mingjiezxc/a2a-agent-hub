@@ -15,8 +15,9 @@ import (
 
 // migrationTables mirrors the copy order of the migration tool.
 var migrationTables = []string{
-	"users", "agents", "lark_apps", "conversations", "messages", "turns",
-	"sessions", "oauth_states", "api_tokens", "agent_access_entries",
+	"users", "user_groups", "user_group_members", "agents", "lark_apps",
+	"conversations", "messages", "turns", "sessions", "oauth_states",
+	"api_tokens", "agent_access_entries", "agent_group_access_entries",
 	"lark_chat_bindings", "lark_events", "mcp_servers", "tool_calls",
 	"usage_events", "audit_logs",
 }
@@ -68,6 +69,12 @@ func readCounts(t *testing.T, sqlDB *sql.DB, tables []string) map[string]int64 {
 	for _, table := range tables {
 		var n int64
 		if err := sqlDB.QueryRow("SELECT COUNT(*) FROM " + table).Scan(&n); err != nil {
+			// A legacy snapshot predates later migrations; the tool copies an
+			// absent table as zero rows, so the expectation is zero too.
+			if strings.Contains(strings.ToLower(err.Error()), "no such table") {
+				out[table] = 0
+				continue
+			}
 			t.Fatalf("count %s: %v", table, err)
 		}
 		out[table] = n
@@ -200,6 +207,66 @@ func TestMigrationToolCopiesLegacySnapshot(t *testing.T) {
 	}
 	if sourceSecret == "" || targetSecret != sourceSecret {
 		t.Errorf("encrypted app secret was not copied verbatim")
+	}
+}
+
+// TestMigrationToolCopiesGroupTables seeds the group tables in a fresh SQLite
+// schema (the legacy snapshot predates them) and verifies the copy.
+func TestMigrationToolCopiesGroupTables(t *testing.T) {
+	target := requireTestPostgres(t)
+	source := newSQLiteSource(t)
+	ctx := context.Background()
+
+	const now = int64(1765238400000)
+	seed := func(query string, args ...any) {
+		t.Helper()
+		if _, err := source.ExecContext(ctx, query, args...); err != nil {
+			t.Fatalf("seed source: %v", err)
+		}
+	}
+	seed(`INSERT INTO users (id, lark_open_id, name, created_at) VALUES (?,?,?,?)`,
+		"u_grp", "ou_grp", "Group User", now)
+	seed(`INSERT INTO agents (id, name, url, created_at, updated_at) VALUES (?,?,?,?,?)`,
+		"ag_grp", "Group Agent", "https://group-agent.test", now, now)
+	seed(`INSERT INTO user_groups (id, name, is_default, created_at, updated_at) VALUES (?,?,?,?,?)`,
+		"grp_1", "Default Group", 1, now, now)
+	seed(`INSERT INTO user_group_members (group_id, user_id, created_at) VALUES (?,?,?)`,
+		"grp_1", "u_grp", now)
+	seed(`INSERT INTO agent_group_access_entries (agent_id, group_id, effect, created_at) VALUES (?,?,?,?)`,
+		"ag_grp", "grp_1", "allow", now)
+
+	copySnapshot(t, target, source, migrate_tool.Options{BatchSize: 2})
+
+	for table, want := range map[string]int64{
+		"user_groups":                1,
+		"user_group_members":         1,
+		"agent_group_access_entries": 1,
+	} {
+		var got int64
+		if err := target.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+table).Scan(&got); err != nil {
+			t.Fatalf("count target %s: %v", table, err)
+		}
+		if got != want {
+			t.Fatalf("%s rows = %d, want %d", table, got, want)
+		}
+	}
+
+	var isDefault int
+	if err := target.QueryRowContext(ctx,
+		`SELECT is_default FROM user_groups WHERE id = ?`, "grp_1").Scan(&isDefault); err != nil {
+		t.Fatalf("read copied is_default: %v", err)
+	}
+	if isDefault != 1 {
+		t.Fatalf("copied is_default = %d, want 1", isDefault)
+	}
+	var effect string
+	if err := target.QueryRowContext(ctx,
+		`SELECT effect FROM agent_group_access_entries WHERE agent_id = ? AND group_id = ?`,
+		"ag_grp", "grp_1").Scan(&effect); err != nil {
+		t.Fatalf("read copied effect: %v", err)
+	}
+	if effect != "allow" {
+		t.Fatalf("copied effect = %q, want allow", effect)
 	}
 }
 

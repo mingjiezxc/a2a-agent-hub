@@ -48,8 +48,9 @@ type tableSpec struct {
 }
 
 // tables is ordered so every referenced parent row exists before its children:
-// users → agents → lark_apps → conversations → messages/turns → auth/session
-// tables → bindings/events/mcp → log tables (no foreign keys).
+// users → user_groups/members → agents → lark_apps → conversations →
+// messages/turns → auth/session tables → ACL/bindings/events/mcp → log tables
+// (no foreign keys).
 var tables = []tableSpec{
 	{
 		name: "users",
@@ -58,6 +59,16 @@ var tables = []tableSpec{
 			"email", "tenant_key", "role", "source", "status", "created_at", "last_login_at",
 		},
 		usersDedupe: true,
+	},
+	{
+		name: "user_groups",
+		columns: []string{
+			"id", "name", "description", "is_default", "created_by", "created_at", "updated_at",
+		},
+	},
+	{
+		name:    "user_group_members",
+		columns: []string{"group_id", "user_id", "created_by", "created_at"},
 	},
 	{
 		name: "agents",
@@ -119,6 +130,10 @@ var tables = []tableSpec{
 	{
 		name:    "agent_access_entries",
 		columns: []string{"agent_id", "user_id", "effect", "created_by", "created_at"},
+	},
+	{
+		name:    "agent_group_access_entries",
+		columns: []string{"agent_id", "group_id", "effect", "created_by", "created_at"},
 	},
 	{
 		name: "lark_chat_bindings",
@@ -223,6 +238,11 @@ func Copy(ctx context.Context, source, target *sql.DB, opts Options) ([]TableCou
 	}
 	counts := make([]TableCount, 0, len(tables))
 	for _, spec := range tables {
+		if !sourceHasTable(ctx, source, spec.name) {
+			opts.Logger.Warn("source table missing; copying 0 rows", "table", spec.name)
+			counts = append(counts, TableCount{Table: spec.name, Rows: 0})
+			continue
+		}
 		rows, err := copyTable(ctx, source, target, spec, opts)
 		if err != nil {
 			return counts, fmt.Errorf("copy %s: %w", spec.name, err)
@@ -283,6 +303,19 @@ func nonEmptyTables(ctx context.Context, target *sql.DB) ([]string, error) {
 		}
 	}
 	return out, nil
+}
+
+// sourceHasTable reports whether the SQLite snapshot carries a table. A legacy
+// snapshot predates later migrations, so an absent table is copied as zero rows
+// instead of failing the whole run; a real read error is left to copyTable so
+// it still surfaces with its own context.
+func sourceHasTable(ctx context.Context, source *sql.DB, table string) bool {
+	var one int
+	err := source.QueryRowContext(ctx, "SELECT 1 FROM "+table+" LIMIT 1").Scan(&one)
+	if err == nil || errors.Is(err, sql.ErrNoRows) {
+		return true
+	}
+	return !strings.Contains(strings.ToLower(err.Error()), "no such table")
 }
 
 // copyTable streams one table in INSERT batches and verifies its row count.

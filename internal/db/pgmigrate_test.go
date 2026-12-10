@@ -35,6 +35,14 @@ func TestMigrateSQLite(t *testing.T) {
 	if applied != 1 {
 		t.Fatalf("sqlite migration 3 recorded %d times, want 1", applied)
 	}
+	var groupsApplied int
+	if err := sqlDB.QueryRowContext(ctx,
+		`SELECT COUNT(1) FROM schema_migrations WHERE version = 4`).Scan(&groupsApplied); err != nil {
+		t.Fatalf("count sqlite group migration: %v", err)
+	}
+	if groupsApplied != 1 {
+		t.Fatalf("sqlite migration 4 recorded %d times, want 1", groupsApplied)
+	}
 	// A second run is a no-op.
 	if err := db.Migrate(ctx, sqlDB); err != nil {
 		t.Fatalf("second sqlite migrate: %v", err)
@@ -60,6 +68,14 @@ func TestMigratePostgres(t *testing.T) {
 	if applied != 1 {
 		t.Fatalf("pg migration 1 recorded %d times, want 1", applied)
 	}
+	var groupsApplied int
+	if err := sqlDB.QueryRowContext(ctx,
+		`SELECT COUNT(1) FROM schema_migrations WHERE version = 2`).Scan(&groupsApplied); err != nil {
+		t.Fatalf("count pg group migration: %v", err)
+	}
+	if groupsApplied != 1 {
+		t.Fatalf("pg migration 2 recorded %d times, want 1", groupsApplied)
+	}
 
 	// Core tables live in the private search_path schema.
 	for _, table := range []string{
@@ -67,6 +83,7 @@ func TestMigratePostgres(t *testing.T) {
 		"conversations", "messages", "turns", "api_tokens",
 		"agent_access_entries", "lark_chat_bindings", "lark_events", "mcp_servers",
 		"audit_logs", "usage_events", "tool_calls",
+		"user_groups", "user_group_members", "agent_group_access_entries",
 	} {
 		var exists bool
 		if err := sqlDB.QueryRowContext(ctx, `
