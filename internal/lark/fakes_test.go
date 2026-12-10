@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -183,40 +184,98 @@ func (f *fakeRunner) calls() []turn.Input {
 
 // ---------- user / agent / conversation / event fakes ----------
 
+// userUpsert records one UpsertBotUser call so tests can prove the three Lark
+// identities are passed through unchanged and the resolved name is persisted.
+type userUpsert struct {
+	OpenID  string
+	UnionID string
+	UserID  string
+	Name    string
+}
+
 type fakeUsers struct {
 	mu    sync.Mutex
 	users map[string]domain.User
 	err   error
-	calls []string
+	calls []userUpsert
 }
 
-func (f *fakeUsers) UpsertBotUser(_ context.Context, openID, _, _, name string) (domain.User, error) {
+func (f *fakeUsers) UpsertBotUser(_ context.Context, openID, unionID, userID, name string) (domain.User, error) {
+	openID = strings.TrimSpace(openID)
+	unionID = strings.TrimSpace(unionID)
+	userID = strings.TrimSpace(userID)
+	name = strings.TrimSpace(name)
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.calls = append(f.calls, openID)
+	f.calls = append(f.calls, userUpsert{OpenID: openID, UnionID: unionID, UserID: userID, Name: name})
 	if f.err != nil {
 		return domain.User{}, f.err
 	}
+	key := firstNonEmpty(unionID, openID, userID)
 	if f.users == nil {
 		f.users = make(map[string]domain.User)
 	}
-	if u, ok := f.users[openID]; ok {
+	if u, ok := f.users[key]; ok {
+		if name != "" {
+			u.Name = name
+		}
+		if openID != "" {
+			u.LarkOpenID = openID
+		}
+		if unionID != "" {
+			u.LarkUnionID = unionID
+		}
+		if userID != "" {
+			u.LarkUserID = userID
+		}
+		f.users[key] = u
 		return u, nil
+	}
+	if name == "" {
+		// Mirrors auth.UpsertBotUser: fall back to union id, then user id,
+		// then open id.
+		name = firstNonEmpty(unionID, userID, openID)
 	}
 	if name == "" {
 		name = "Lark 用户"
 	}
 	u := domain.User{
-		ID:         "u_" + openID,
-		LarkOpenID: openID,
-		Name:       name,
-		Role:       domain.RoleMember,
-		Source:     domain.SourceLark,
-		Status:     "active",
-		CreatedAt:  domain.Now(),
+		ID:          "u_" + firstNonEmpty(openID, unionID, userID),
+		LarkOpenID:  openID,
+		LarkUnionID: unionID,
+		LarkUserID:  userID,
+		Name:        name,
+		Role:        domain.RoleMember,
+		Source:      domain.SourceLark,
+		Status:      "active",
+		CreatedAt:   domain.Now(),
 	}
-	f.users[openID] = u
+	f.users[key] = u
 	return u, nil
+}
+
+// upserts returns every recorded UpsertBotUser call in order.
+func (f *fakeUsers) upserts() []userUpsert {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]userUpsert(nil), f.calls...)
+}
+
+// stored returns the user row last written for one identity.
+func (f *fakeUsers) stored(key string) (domain.User, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	u, ok := f.users[key]
+	return u, ok
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 type fakeAgents struct {

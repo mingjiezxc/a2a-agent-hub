@@ -175,7 +175,13 @@ func ShouldHandle(msg InboundMessage, botOpenID string) bool {
 	if msg.MessageType != MessageTypeText {
 		return false
 	}
-	if msg.ChatID == "" || msg.MessageID == "" || msg.SenderOpenID == "" {
+	if msg.ChatID == "" || msg.MessageID == "" {
+		return false
+	}
+	// Any tenant-scoped identity is enough; open_id is no longer mandatory.
+	if strings.TrimSpace(msg.SenderOpenID) == "" &&
+		strings.TrimSpace(msg.SenderUnionID) == "" &&
+		strings.TrimSpace(msg.SenderUserID) == "" {
 		return false
 	}
 	if IsGroup(msg) && !BotMentioned(msg, botOpenID) {

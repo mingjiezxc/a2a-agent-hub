@@ -167,6 +167,34 @@ func TestParseEventRejectsIncomplete(t *testing.T) {
 	}
 }
 
+func TestShouldHandleAcceptsAnySenderIdentity(t *testing.T) {
+	base := InboundMessage{
+		MessageID: "om_1", ChatID: "oc_1", ChatType: ChatTypeP2P,
+		SenderType: SenderTypeUser, MessageType: MessageTypeText,
+	}
+	if ShouldHandle(base, "ou_bot") {
+		t.Error("a sender without any lark id must be ignored")
+	}
+
+	unionOnly := base
+	unionOnly.SenderUnionID = "on_1"
+	if !ShouldHandle(unionOnly, "ou_bot") {
+		t.Error("a union_id-only sender must be handled")
+	}
+
+	userOnly := base
+	userOnly.SenderUserID = "uid_1"
+	if !ShouldHandle(userOnly, "ou_bot") {
+		t.Error("a user_id-only sender must be handled")
+	}
+
+	openOnly := base
+	openOnly.SenderOpenID = "ou_1"
+	if !ShouldHandle(openOnly, "ou_bot") {
+		t.Error("an open_id sender must still be handled")
+	}
+}
+
 func TestShouldHandleFilters(t *testing.T) {
 	base := InboundMessage{
 		MessageID: "om_1", ChatID: "oc_1", ChatType: ChatTypeP2P,

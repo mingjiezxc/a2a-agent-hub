@@ -31,6 +31,9 @@ type HandlerOptions struct {
 	Agents AgentProvider
 	// Access enforces per-agent user ACLs (nil keeps the pre-ACL behavior).
 	Access AgentAccess
+	// Profiles resolves sender names from the contact directory (optional; the
+	// default uses the app client and skips when no client is attached).
+	Profiles ProfileResolver
 	// Conversations owns chat bindings and conversations.
 	Conversations ConversationStore
 	// Events de-duplicates redelivered events.
@@ -68,6 +71,10 @@ type Handler struct {
 	mu      sync.Mutex
 	running map[string]runningTurn
 	nextTok uint64
+
+	// profileTried records the sender identities already looked up in the
+	// contact directory so a name is resolved at most once per process.
+	profileTried sync.Map
 }
 
 // NewHandler validates dependencies and builds a handler.
@@ -97,6 +104,9 @@ func NewHandler(opts HandlerOptions) (*Handler, error) {
 		opts.Throttle = func() *Throttle {
 			return NewThrottle(DefaultThrottleInterval, DefaultThrottlePerSecond)
 		}
+	}
+	if opts.Profiles == nil {
+		opts.Profiles = defaultProfileResolver{}
 	}
 	return &Handler{opts: opts, running: make(map[string]runningTurn)}, nil
 }
@@ -134,6 +144,7 @@ func (h *Handler) HandleMessage(ctx context.Context, rt *AppRuntime, msg Inbound
 		_ = h.reply(ctx, rt, msg, "抱歉，暂时无法识别你的账号，请稍后重试。")
 		return fmt.Errorf("lark: upsert bot user: %w", err)
 	}
+	user = h.refreshUserName(ctx, rt, msg, user)
 
 	switch cmd := ParseCommand(text); cmd.Kind {
 	case CommandHelp:
@@ -273,8 +284,16 @@ func whoamiText(user domain.User) string {
 	if name == "" {
 		name = "（未命名）"
 	}
-	return fmt.Sprintf("**当前账号**\n姓名：%s\n角色：%s\nOpen ID：%s\n用户 ID：%s",
-		name, role, user.LarkOpenID, user.ID)
+	return fmt.Sprintf("**当前账号**\n姓名：%s\n角色：%s\nUnion ID：%s\nUser ID：%s\nHub 用户 ID：%s",
+		name, role, orUnbound(user.LarkUnionID), orUnbound(user.LarkUserID), user.ID)
+}
+
+// orUnbound renders an optional Lark identity for the account card.
+func orUnbound(id string) string {
+	if id = strings.TrimSpace(id); id != "" {
+		return id
+	}
+	return "（未绑定）"
 }
 
 func (h *Handler) handleAgents(ctx context.Context, rt *AppRuntime, msg InboundMessage, user domain.User) error {
@@ -722,4 +741,94 @@ func mustJSON(v any) string {
 		return "{}"
 	}
 	return string(raw)
+}
+
+// refreshUserName resolves a contact-directory name for a sender whose hub
+// name is still missing or is only the Lark identity fallback. Each identity is
+// attempted at most once per process, and failures never block the message.
+func (h *Handler) refreshUserName(ctx context.Context, rt *AppRuntime, msg InboundMessage, user domain.User) domain.User {
+	if !needsProfileName(user.Name, msg) {
+		return user
+	}
+	key := profileIdentityKey(msg)
+	if key == "" {
+		return user
+	}
+	if _, loaded := h.profileTried.LoadOrStore(key, struct{}{}); loaded {
+		return user
+	}
+	name, err := h.opts.Profiles.Resolve(ctx, rt, msg)
+	if err != nil {
+		h.opts.Logger.Warn("lark: resolve sender profile failed", "err", err, "identity", key)
+		return user
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return user
+	}
+	updated, err := h.opts.Users.UpsertBotUser(ctx, msg.SenderOpenID, msg.SenderUnionID, msg.SenderUserID, name)
+	if err != nil {
+		h.opts.Logger.Warn("lark: persist sender name failed", "err", err, "identity", key)
+		return user
+	}
+	return updated
+}
+
+// needsProfileName reports whether the stored name is missing or only echoes
+// one of the Lark identities.
+func needsProfileName(name string, msg InboundMessage) bool {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return true
+	}
+	for _, id := range []string{msg.SenderUnionID, msg.SenderUserID, msg.SenderOpenID} {
+		if id = strings.TrimSpace(id); id != "" && name == id {
+			return true
+		}
+	}
+	return false
+}
+
+// profileIdentityKey names the identity a resolution attempt belongs to.
+func profileIdentityKey(msg InboundMessage) string {
+	if id := strings.TrimSpace(msg.SenderUnionID); id != "" {
+		return "union:" + id
+	}
+	if id := strings.TrimSpace(msg.SenderOpenID); id != "" {
+		return "open:" + id
+	}
+	if id := strings.TrimSpace(msg.SenderUserID); id != "" {
+		return "user:" + id
+	}
+	return ""
+}
+
+// defaultProfileResolver resolves names through the delivering app's contact
+// directory, preferring union_id and falling back to open_id.
+type defaultProfileResolver struct{}
+
+func (defaultProfileResolver) Resolve(ctx context.Context, rt *AppRuntime, msg InboundMessage) (string, error) {
+	if rt == nil || rt.Client == nil {
+		return "", fmt.Errorf("lark profile.resolve: no app client")
+	}
+	api := NewOpenAPI(rt.Client)
+	var lastErr error
+	if id := strings.TrimSpace(msg.SenderUnionID); id != "" {
+		profile, err := api.UserProfile(ctx, "union_id", id)
+		if err == nil {
+			return profile.Name, nil
+		}
+		lastErr = err
+	}
+	if id := strings.TrimSpace(msg.SenderOpenID); id != "" {
+		profile, err := api.UserProfile(ctx, "open_id", id)
+		if err == nil {
+			return profile.Name, nil
+		}
+		lastErr = err
+	}
+	if lastErr != nil {
+		return "", lastErr
+	}
+	return "", fmt.Errorf("lark profile.resolve: no sender id")
 }

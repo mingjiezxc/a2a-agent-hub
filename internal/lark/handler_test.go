@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"testing"
@@ -344,11 +345,20 @@ func TestHandlerCommands(t *testing.T) {
 	})
 
 	t.Run("whoami", func(t *testing.T) {
-		f := newHandlerFixture(t, nil)
-		if err := f.h.HandleMessage(ctx, f.rt, p2pMessage("/whoami")); err != nil {
+		profiles := &fakeProfiles{name: "张三"}
+		f := newHandlerFixture(t, func(o *HandlerOptions) { o.Profiles = profiles })
+		msg := p2pMessage("/whoami")
+		msg.SenderUnionID = "on_user_1"
+		msg.SenderUserID = "uid_1"
+		if err := f.h.HandleMessage(ctx, f.rt, msg); err != nil {
 			t.Fatal(err)
 		}
-		assertCardReply(t, f, "whoami", "ou_user_1", "Open ID")
+		assertCardReply(t, f, "whoami",
+			"姓名：张三", "角色：成员", "Union ID：on_user_1", "User ID：uid_1",
+			"Hub 用户 ID：u_ou_user_1")
+		if raw := lastCardMarkdown(t, f); strings.Contains(raw, "Open ID") {
+			t.Errorf("whoami must not show the open id as identity: %s", raw)
+		}
 	})
 
 	t.Run("agents", func(t *testing.T) {
@@ -1082,4 +1092,189 @@ func TestHandlerPreservesBindingOrderAfterFilter(t *testing.T) {
 	if !strings.Contains(raw, "Writer Bot（ag_2） ← 当前") {
 		t.Errorf("first allowed agent must be current: %s", raw)
 	}
+}
+
+// fakeProfiles returns one configured name and records every resolution so
+// tests can prove the per-identity attempt happens exactly once.
+type fakeProfiles struct {
+	mu    sync.Mutex
+	name  string
+	err   error
+	calls []InboundMessage
+}
+
+func (f *fakeProfiles) Resolve(_ context.Context, _ *AppRuntime, msg InboundMessage) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, msg)
+	if f.err != nil {
+		return "", f.err
+	}
+	return f.name, nil
+}
+
+func (f *fakeProfiles) count() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.calls)
+}
+
+func (f *fakeProfiles) recorded() []InboundMessage {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]InboundMessage(nil), f.calls...)
+}
+
+func TestHandlerPassesLarkIdentitiesAndResolvesNameOnce(t *testing.T) {
+	ctx := context.Background()
+	profiles := &fakeProfiles{name: "张三"}
+	f := newHandlerFixture(t, func(o *HandlerOptions) { o.Profiles = profiles })
+
+	first := p2pMessage("你好")
+	first.SenderUnionID = "on_user_1"
+	first.SenderUserID = "uid_1"
+	if err := f.h.HandleMessage(ctx, f.rt, first); err != nil {
+		t.Fatal(err)
+	}
+
+	upserts := f.users.upserts()
+	if len(upserts) < 2 {
+		t.Fatalf("upserts = %+v, want a fallback upsert then a name upsert", upserts)
+	}
+	if upserts[0].OpenID != "ou_user_1" || upserts[0].UnionID != "on_user_1" || upserts[0].UserID != "uid_1" {
+		t.Errorf("first upsert identities = %+v", upserts[0])
+	}
+	if upserts[1].Name != "张三" {
+		t.Errorf("name upsert = %+v", upserts[1])
+	}
+	if upserts[1].OpenID != "ou_user_1" || upserts[1].UnionID != "on_user_1" || upserts[1].UserID != "uid_1" {
+		t.Errorf("name upsert must repeat the identities: %+v", upserts[1])
+	}
+	recorded := profiles.recorded()
+	if len(recorded) != 1 || recorded[0].SenderUnionID != "on_user_1" || recorded[0].SenderUserID != "uid_1" {
+		t.Errorf("profile calls = %+v", recorded)
+	}
+	if stored, ok := f.users.stored("on_user_1"); !ok || stored.Name != "张三" {
+		t.Errorf("stored user = %+v ok=%v", stored, ok)
+	}
+
+	// A second message from the same identity does not resolve again.
+	second := f.msg("再问一句")
+	second.SenderUnionID = "on_user_1"
+	second.SenderUserID = "uid_1"
+	if err := f.h.HandleMessage(ctx, f.rt, second); err != nil {
+		t.Fatal(err)
+	}
+	if got := profiles.count(); got != 1 {
+		t.Errorf("profile resolutions = %d, want 1 per identity and process", got)
+	}
+	named := 0
+	for _, u := range f.users.upserts() {
+		if u.Name == "张三" {
+			named++
+		}
+	}
+	if named != 1 {
+		t.Errorf("named upserts = %d, want 1 (the resolved name is reused)", named)
+	}
+}
+
+func TestHandlerProfileResolutionFailureDoesNotBlock(t *testing.T) {
+	ctx := context.Background()
+	profiles := &fakeProfiles{err: errors.New("contact api unavailable")}
+	f := newHandlerFixture(t, func(o *HandlerOptions) { o.Profiles = profiles })
+
+	if err := f.h.HandleMessage(ctx, f.rt, p2pMessage("你好")); err != nil {
+		t.Fatalf("profile failure must not break the message: %v", err)
+	}
+	if got := len(f.runner.calls()); got != 1 {
+		t.Fatalf("runner calls = %d, want 1", got)
+	}
+	if got := profiles.count(); got != 1 {
+		t.Errorf("profile resolutions = %d, want 1", got)
+	}
+
+	// The failed identity is not retried on the next message.
+	if err := f.h.HandleMessage(ctx, f.rt, f.msg("再试一次")); err != nil {
+		t.Fatal(err)
+	}
+	if got := profiles.count(); got != 1 {
+		t.Errorf("profile resolutions after retry = %d, want 1", got)
+	}
+}
+
+func TestHandlerSkipsProfileForNamedUser(t *testing.T) {
+	profiles := &fakeProfiles{name: "不应调用"}
+	f := newHandlerFixture(t, func(o *HandlerOptions) { o.Profiles = profiles })
+	f.users.users = map[string]domain.User{
+		"ou_user_1": {
+			ID: "u_named", LarkOpenID: "ou_user_1", Name: "已有姓名",
+			Role: domain.RoleMember, Source: domain.SourceLark, Status: "active",
+		},
+	}
+	if err := f.h.HandleMessage(context.Background(), f.rt, p2pMessage("你好")); err != nil {
+		t.Fatal(err)
+	}
+	if got := profiles.count(); got != 0 {
+		t.Errorf("profile resolutions = %d, want 0 for a named user", got)
+	}
+}
+
+func TestDefaultProfileResolver(t *testing.T) {
+	ctx := context.Background()
+	t.Run("prefers union id", func(t *testing.T) {
+		srv := newContactFakeServer(t, func(w http.ResponseWriter, r *http.Request) {
+			writeJSONBody(w, map[string]any{"code": 0, "msg": "ok", "data": map[string]any{"user": map[string]any{
+				"name": "张三", "union_id": "on_1",
+			}}})
+		})
+		client, err := newSDKClient("cli_test", "test-secret", srv.URL, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rt := &AppRuntime{Client: client}
+		name, err := defaultProfileResolver{}.Resolve(ctx, rt, InboundMessage{
+			SenderOpenID: "ou_1", SenderUnionID: "on_1",
+		})
+		if err != nil || name != "张三" {
+			t.Fatalf("name = %q err = %v", name, err)
+		}
+		calls := srv.recorded()
+		if len(calls) != 1 || calls[0].userIDTyp != "union_id" || !strings.Contains(calls[0].path, "on_1") {
+			t.Errorf("calls = %+v", calls)
+		}
+	})
+
+	t.Run("falls back to open id", func(t *testing.T) {
+		srv := newContactFakeServer(t, func(w http.ResponseWriter, r *http.Request) {
+			if strings.Contains(r.URL.Path, "on_1") {
+				writeJSONBody(w, map[string]any{"code": 41050, "msg": "no user authority"})
+				return
+			}
+			writeJSONBody(w, map[string]any{"code": 0, "msg": "ok", "data": map[string]any{"user": map[string]any{
+				"name": "李四", "open_id": "ou_1",
+			}}})
+		})
+		client, err := newSDKClient("cli_test", "test-secret", srv.URL, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rt := &AppRuntime{Client: client}
+		name, err := defaultProfileResolver{}.Resolve(ctx, rt, InboundMessage{
+			SenderOpenID: "ou_1", SenderUnionID: "on_1",
+		})
+		if err != nil || name != "李四" {
+			t.Fatalf("name = %q err = %v", name, err)
+		}
+		calls := srv.recorded()
+		if len(calls) != 2 || calls[0].userIDTyp != "union_id" || calls[1].userIDTyp != "open_id" {
+			t.Errorf("calls = %+v, want union then open", calls)
+		}
+	})
+
+	t.Run("no client", func(t *testing.T) {
+		if _, err := (defaultProfileResolver{}).Resolve(ctx, &AppRuntime{}, p2pMessage("你好")); err == nil {
+			t.Fatal("a nil client must return an error")
+		}
+	})
 }

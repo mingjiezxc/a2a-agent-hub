@@ -61,6 +61,12 @@ type UserProvider interface {
 	UpsertBotUser(ctx context.Context, openID, unionID, userID, name string) (domain.User, error)
 }
 
+// ProfileResolver resolves the contact-directory display name of a bot sender.
+// The default implementation uses the delivering app's OpenAPI client.
+type ProfileResolver interface {
+	Resolve(ctx context.Context, rt *AppRuntime, msg InboundMessage) (name string, err error)
+}
+
 // AgentProvider resolves the A2A agents a Lark message may be routed to.
 type AgentProvider interface {
 	Get(ctx context.Context, id string) (domain.Agent, error)
