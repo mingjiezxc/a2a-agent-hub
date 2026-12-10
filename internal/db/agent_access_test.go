@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"testing"
 
 	"github.com/mingjiezxc/a2a-agent-hub/internal/db"
@@ -118,8 +119,17 @@ func entriesByKey(entries []domain.AgentAccessEntry) map[string]domain.AgentAcce
 }
 
 func TestMigration0002Schema(t *testing.T) {
-	sqlDB := testutil.NewDB(t)
+	// The PRAGMA assertions are SQLite-specific: open a SQLite database
+	// explicitly because testutil.NewDB now provisions PostgreSQL schemas.
+	sqlDB, err := db.Open(filepath.Join(t.TempDir(), "schema.db"))
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	t.Cleanup(func() { _ = sqlDB.Close() })
 	ctx := context.Background()
+	if err := db.Migrate(ctx, sqlDB); err != nil {
+		t.Fatalf("migrate sqlite: %v", err)
+	}
 
 	t.Run("agents.access_mode", func(t *testing.T) {
 		cols := tableColumns(t, sqlDB, "agents")
@@ -221,13 +231,20 @@ func TestMigrateIsIdempotentForAgentAccess(t *testing.T) {
 	if err := db.Migrate(ctx, sqlDB); err != nil {
 		t.Fatalf("third migrate: %v", err)
 	}
+	// PostgreSQL applies the merged 0001 migration; the SQLite history keeps
+	// 0002 as a separate version. (T21 rewrites the rest of this SQLite-shaped
+	// schema test for PostgreSQL.)
+	wantedVersion := 2
+	if db.Dialect(sqlDB) == db.DialectPostgres {
+		wantedVersion = 1
+	}
 	var n int
 	if err := sqlDB.QueryRowContext(ctx,
-		`SELECT COUNT(1) FROM schema_migrations WHERE version = 2`).Scan(&n); err != nil {
+		`SELECT COUNT(1) FROM schema_migrations WHERE version = ?`, wantedVersion).Scan(&n); err != nil {
 		t.Fatalf("count migrations: %v", err)
 	}
 	if n != 1 {
-		t.Fatalf("migration 0002 recorded %d times, want 1", n)
+		t.Fatalf("migration %d recorded %d times, want 1", wantedVersion, n)
 	}
 
 	// Rows created after re-migration keep the open default.

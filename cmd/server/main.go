@@ -52,7 +52,7 @@ func run() error {
 	rootCtx, rootCancel := context.WithCancel(context.Background())
 	defer rootCancel()
 
-	sqlDB, err := db.Open(cfg.DBPath)
+	sqlDB, err := db.Open(cfg.DBDSN())
 	if err != nil {
 		return err
 	}

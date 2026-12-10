@@ -11,7 +11,9 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -60,17 +62,44 @@ func NewLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
 }
 
+// NewDB opens the PostgreSQL test database and gives the test a private schema.
+//
+// TEST_DATABASE_URL is required: decrypt .deploy/pg_test_dsn.genc with genc and
+// export it (never echo the DSN). The pool keeps a single connection so the
+// SET search_path persists, runs the PostgreSQL migrations in the new schema,
+// and drops the schema on cleanup.
 func NewDB(t *testing.T) *sql.DB {
 	t.Helper()
-	sqlDB, err := db.Open(filepath.Join(t.TempDir(), "test.db"))
+	dsn := strings.TrimSpace(os.Getenv("TEST_DATABASE_URL"))
+	if dsn == "" {
+		t.Fatal("TEST_DATABASE_URL is required for tests: decrypt .deploy/pg_test_dsn.genc with genc and export it")
+	}
+	sqlDB, err := db.Open(dsn)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("open test postgres: %v", err)
 	}
 	sqlDB.SetMaxOpenConns(1)
-	if err := db.Migrate(context.Background(), sqlDB); err != nil {
-		t.Fatal(err)
+	sqlDB.SetMaxIdleConns(1)
+
+	ctx := context.Background()
+	schema := `"` + strings.ReplaceAll(domain.NewID("s"), "-", "") + `"`
+	if _, err := sqlDB.ExecContext(ctx, `CREATE SCHEMA IF NOT EXISTS `+schema); err != nil {
+		_ = sqlDB.Close()
+		t.Fatalf("create test schema: %v", err)
 	}
-	t.Cleanup(func() { _ = sqlDB.Close() })
+	if _, err := sqlDB.ExecContext(ctx, `SET search_path TO `+schema+`, public`); err != nil {
+		_ = sqlDB.Close()
+		t.Fatalf("set test search_path: %v", err)
+	}
+	if err := db.Migrate(ctx, sqlDB); err != nil {
+		_, _ = sqlDB.ExecContext(context.Background(), `DROP SCHEMA IF EXISTS `+schema+` CASCADE`)
+		_ = sqlDB.Close()
+		t.Fatalf("migrate test schema: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = sqlDB.ExecContext(context.Background(), `DROP SCHEMA IF EXISTS `+schema+` CASCADE`)
+		_ = sqlDB.Close()
+	})
 	return sqlDB
 }
 

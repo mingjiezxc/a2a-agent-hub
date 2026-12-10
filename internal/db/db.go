@@ -18,8 +18,40 @@ import (
 	"github.com/mingjiezxc/a2a-agent-hub/migrations"
 )
 
-// Open opens the SQLite database at path, creating the parent directory.
+// Open opens the database for a DSN. postgres:// and postgresql:// DSNs use the
+// placeholder-rewriting pgx driver; everything else is treated as a SQLite file
+// path (legacy/rollback).
 func Open(path string) (*sql.DB, error) {
+	if isPostgresDSN(path) {
+		return openPostgres(path)
+	}
+	return openSQLite(path)
+}
+
+// openPostgres opens a PostgreSQL pool through the pgx wrapper driver.
+func openPostgres(dsn string) (*sql.DB, error) {
+	if _, err := pgPlaceholder(); err != nil {
+		return nil, err
+	}
+	sqlDB, err := sql.Open(pgPlaceholderDriverName, dsn)
+	if err != nil {
+		return nil, fmt.Errorf("open postgres: %w", err)
+	}
+	sqlDB.SetMaxOpenConns(4)
+	sqlDB.SetMaxIdleConns(4)
+	sqlDB.SetConnMaxLifetime(30 * time.Minute)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := sqlDB.PingContext(ctx); err != nil {
+		_ = sqlDB.Close()
+		return nil, fmt.Errorf("ping postgres: %w", err)
+	}
+	return sqlDB, nil
+}
+
+// openSQLite opens a SQLite database at path, creating the parent directory.
+func openSQLite(path string) (*sql.DB, error) {
 	if path == "" {
 		return nil, fmt.Errorf("database path is empty")
 	}
@@ -52,8 +84,17 @@ func Open(path string) (*sql.DB, error) {
 	return sqlDB, nil
 }
 
-// Migrate applies all embedded migrations in lexical order.
+// Migrate applies the embedded migrations for the connection's dialect:
+// migrations/postgres for PostgreSQL, the root migrations/ for SQLite.
 func Migrate(ctx context.Context, sqlDB *sql.DB) error {
+	if Dialect(sqlDB) == DialectPostgres {
+		return migratePostgres(ctx, sqlDB)
+	}
+	return migrateSQLite(ctx, sqlDB)
+}
+
+// migrateSQLite applies the SQLite migrations in lexical order.
+func migrateSQLite(ctx context.Context, sqlDB *sql.DB) error {
 	if _, err := sqlDB.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
 		version INTEGER PRIMARY KEY,
 		name TEXT NOT NULL,
