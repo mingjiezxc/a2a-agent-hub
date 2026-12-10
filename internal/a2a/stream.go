@@ -196,7 +196,7 @@ func (a *accumulator) consume(ctx context.Context, event a2a.Event) error {
 		if err := a.usageAndTools(ctx, taskMetas(e.Metadata, e.Status.Message)...); err != nil {
 			return err
 		}
-		state, detail := taskState(e.Status.State, e.Status.Message)
+		state, detail := taskState(e.Status.State, e.Status.Message, a.separatesThoughts())
 		if state != "" {
 			if err := a.setState(ctx, state, detail); err != nil {
 				return err
@@ -221,7 +221,7 @@ func (a *accumulator) consume(ctx context.Context, event a2a.Event) error {
 		if err := a.usageAndTools(ctx, taskMetas(e.Metadata, e.Status.Message)...); err != nil {
 			return err
 		}
-		state, detail := taskState(e.Status.State, e.Status.Message)
+		state, detail := taskState(e.Status.State, e.Status.Message, a.separatesThoughts())
 		if state != "" {
 			if err := a.setState(ctx, state, detail); err != nil {
 				return err
@@ -458,7 +458,7 @@ func (a *accumulator) delta(ctx context.Context, text string) error {
 // Sinks without ThoughtSink keep the historical behaviour: everything streams
 // into the answer in part order.
 func (a *accumulator) separatesThoughts() bool {
-	_, ok := a.sink.(turn.ThoughtSink)
+	_, ok := turn.ResolveThoughtSink(a.sink)
 	return ok
 }
 
@@ -469,7 +469,7 @@ func (a *accumulator) thought(ctx context.Context, text string) error {
 	if text == "" {
 		return nil
 	}
-	if sink, ok := a.sink.(turn.ThoughtSink); ok {
+	if sink, ok := turn.ResolveThoughtSink(a.sink); ok {
 		return sink.Thought(ctx, text)
 	}
 	return a.delta(ctx, text)
@@ -485,13 +485,19 @@ func (a *accumulator) callTool(id, name string) {
 	if _, seen := a.seenCalls[key]; seen {
 		return
 	}
+	if _, done := a.seenResults[key]; done {
+		// The response arrived before the call snapshot; do not add a
+		// second "called" record for an already completed invocation.
+		return
+	}
 	a.seenCalls[key] = struct{}{}
 	a.pendingTools[key] = &pendingTool{name: name, started: time.Now()}
 	a.toolOrder = append(a.toolOrder, key)
 }
 
 // resultTool emits a completed tool call, correlated with its pending call when
-// possible so the panel can show a duration.
+// possible so the panel can show a duration. A response may carry only the call
+// id; the pending call supplies the display name.
 func (a *accumulator) resultTool(ctx context.Context, id, name string) error {
 	key := id
 	if key == "" {
@@ -500,9 +506,18 @@ func (a *accumulator) resultTool(ctx context.Context, id, name string) error {
 	if _, seen := a.seenResults[key]; seen {
 		return nil
 	}
+	pending, hasPending := a.pendingTools[key]
+	if name == "" {
+		if !hasPending {
+			// Nothing to correlate and no display name: ignore the response
+			// instead of surfacing a nameless tool.
+			return nil
+		}
+		name = pending.name
+	}
 	a.seenResults[key] = struct{}{}
 	tool := turn.ToolCall{Name: name, Status: "ok", Source: "agent"}
-	if pending, ok := a.pendingTools[key]; ok {
+	if hasPending {
 		delete(a.pendingTools, key)
 		tool.Name = pending.name
 		tool.DurationMS = int(time.Since(pending.started).Milliseconds())
@@ -512,6 +527,8 @@ func (a *accumulator) resultTool(ctx context.Context, id, name string) error {
 }
 
 // flushPendingTools emits calls that never received a response as "called".
+// Sink errors are reported to the caller but a failure here must not prevent
+// the result from being assembled; callers treat the tool list as observations.
 func (a *accumulator) flushPendingTools(ctx context.Context) error {
 	for _, key := range a.toolOrder {
 		pending, ok := a.pendingTools[key]
@@ -557,6 +574,9 @@ func (a *accumulator) usageAndTools(ctx context.Context, metas ...map[string]any
 			return err
 		}
 	}
+	// Metadata-declared tools and function-call parts use different identity
+	// schemes; an agent that reports both can show one invocation twice. Treat
+	// the list as an observation log, not a unique call count.
 	for _, tool := range ExtractTools(metas...) {
 		key := tool.Name + "|" + tool.Status + "|" + fmt.Sprint(tool.DurationMS)
 		if _, ok := a.seenTools[key]; ok {
@@ -651,15 +671,21 @@ func isTerminal(state turn.State) bool {
 	return false
 }
 
-// taskState maps an A2A task state to the turn contract state.
-func taskState(state a2a.TaskState, msg *a2a.Message) (turn.State, string) {
+// taskState maps an A2A task state to the turn contract state. When the sink
+// renders reasoning separately, thought parts are excluded from the visible
+// detail so they cannot leak into the footer.
+func taskState(state a2a.TaskState, msg *a2a.Message, skipThoughts bool) (turn.State, string) {
 	detail := ""
 	if msg != nil {
 		var b strings.Builder
 		for _, part := range msg.Parts {
-			if part != nil {
-				b.WriteString(part.Text())
+			if part == nil {
+				continue
 			}
+			if skipThoughts && IsThoughtPart(part) {
+				continue
+			}
+			b.WriteString(part.Text())
 		}
 		detail = b.String()
 	}

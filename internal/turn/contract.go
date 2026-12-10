@@ -88,6 +88,31 @@ type ThoughtSink interface {
 	Thought(ctx context.Context, text string) error
 }
 
+// SinkUnwrapper is implemented by sinks that decorate another sink (task
+// tracking, instrumentation). It lets optional extensions be resolved through
+// the wrapper chain.
+type SinkUnwrapper interface {
+	Unwrap() Sink
+}
+
+// ResolveThoughtSink walks SinkUnwrapper chains and returns the first sink that
+// can render reasoning separately. It returns false when no sink in the chain
+// implements ThoughtSink.
+func ResolveThoughtSink(s Sink) (ThoughtSink, bool) {
+	const maxDepth = 16
+	for depth := 0; s != nil && depth < maxDepth; depth++ {
+		if thought, ok := s.(ThoughtSink); ok {
+			return thought, true
+		}
+		unwrapper, ok := s.(SinkUnwrapper)
+		if !ok {
+			return nil, false
+		}
+		s = unwrapper.Unwrap()
+	}
+	return nil, false
+}
+
 // Result is returned after a turn finishes.
 type Result struct {
 	ConversationID string

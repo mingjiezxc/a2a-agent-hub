@@ -552,8 +552,7 @@ func (s *Service) execute(st *turnState, sink turn.Sink) (res turn.Result, err e
 		Auth:        st.auth,
 	}
 	msg := a2a.NewUserMessage(st.input.Text, st.running.contextID, st.running.taskID, meta)
-	instrumented := &instrumentedSink{Sink: sink, tracer: s.tracer, userID: st.input.UserID, agentID: st.agent.ID}
-	tracked := &trackingSink{Sink: instrumented, onTask: st.running.setTask}
+	tracked := instrumentSink(sink, s.tracer, st.input.UserID, st.agent.ID, st.running.setTask)
 
 	sendCtx, sendSpan := s.tracer.Start(execCtx, SpanA2ASend, trace.WithSpanKind(trace.SpanKindClient))
 	sendSpan.SetAttributes(
@@ -900,11 +899,23 @@ func (s *Service) agentForCall(ctx context.Context, agentID string) (*domain.Age
 	return agent, auth, nil
 }
 
+// instrumentSink builds the production sink decoration chain: turn
+// instrumentation for tool spans, then task tracking. Optional sink extensions
+// resolve through the wrappers via Unwrap.
+func instrumentSink(sink turn.Sink, tracer trace.Tracer, userID, agentID string, onTask func(taskID, contextID string)) turn.Sink {
+	instrumented := &instrumentedSink{Sink: sink, tracer: tracer, userID: userID, agentID: agentID}
+	return &trackingSink{Sink: instrumented, onTask: onTask}
+}
+
 // trackingSink forwards events and reports task ids as they appear.
 type trackingSink struct {
 	turn.Sink
 	onTask func(taskID, contextID string)
 }
+
+// Unwrap exposes the wrapped sink so optional extensions (turn.ThoughtSink)
+// resolve through the instrumentation chain.
+func (t *trackingSink) Unwrap() turn.Sink { return t.Sink }
 
 func (t *trackingSink) OnTaskInfo(ctx context.Context, taskID, contextID string) {
 	if t.onTask != nil {
@@ -1036,6 +1047,10 @@ type instrumentedSink struct {
 	userID  string
 	agentID string
 }
+
+// Unwrap exposes the wrapped sink so optional extensions (turn.ThoughtSink)
+// resolve through the instrumentation chain.
+func (s *instrumentedSink) Unwrap() turn.Sink { return s.Sink }
 
 func (s *instrumentedSink) Tool(ctx context.Context, tool turn.ToolCall) error {
 	if s.tracer != nil {

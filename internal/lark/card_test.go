@@ -181,7 +181,7 @@ func TestBuildActivityPanel(t *testing.T) {
 	header := panel["header"].(map[string]any)
 	title := header["title"].(map[string]any)
 	summary := title["content"].(string)
-	for _, want := range []string{"思考 1 段", "进度 2 条", "工具 2 次"} {
+	for _, want := range []string{"思考 4 字", "进度 2 条", "工具 2 次"} {
 		if !strings.Contains(summary, want) {
 			t.Errorf("activity summary missing %q: %s", want, summary)
 		}
@@ -238,7 +238,7 @@ func TestActivitySummaryCounts(t *testing.T) {
 		t.Errorf("empty summary = %q", got)
 	}
 	got := ActivitySummary("想", []ActivityNote{{State: turn.StateWorking}}, []turn.ToolCall{{Name: "t"}})
-	for _, want := range []string{"思考 1 段", "进度 1 条", "工具 1 次"} {
+	for _, want := range []string{"思考 1 字", "进度 1 条", "工具 1 次"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("summary missing %q: %s", want, got)
 		}
@@ -346,5 +346,36 @@ func TestParseCommand(t *testing.T) {
 		if got.Kind != tc.kind || got.Arg != tc.arg {
 			t.Errorf("ParseCommand(%q) = {%q,%q}, want {%q,%q}", tc.in, got.Kind, got.Arg, tc.kind, tc.arg)
 		}
+	}
+}
+
+func TestActivityPanelKeepsToolsVisibleUnderLongNotes(t *testing.T) {
+	notes := make([]ActivityNote, 40)
+	for i := range notes {
+		notes[i] = ActivityNote{
+			At:     time.Duration(i) * time.Second,
+			State:  turn.StateWorking,
+			Detail: strings.Repeat("很长的进度说明", 60),
+		}
+	}
+	tools := []turn.ToolCall{{Name: "list_services", Status: "ok", DurationMS: 30}}
+	raw, err := BuildActivityPanel("", notes, tools)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var panel map[string]any
+	if err := json.Unmarshal([]byte(raw), &panel); err != nil {
+		t.Fatal(err)
+	}
+	body := panel["elements"].([]any)[0].(map[string]any)["content"].(string)
+	if len(body) > ActivityMaxBodyBytes {
+		t.Errorf("activity body is %d bytes, want <= %d", len(body), ActivityMaxBodyBytes)
+	}
+	if !strings.Contains(body, "`list_services`") {
+		t.Errorf("tool list was pushed out of the panel:\n%s", body)
+	}
+	summary := panel["header"].(map[string]any)["title"].(map[string]any)["content"].(string)
+	if !strings.Contains(summary, "工具 1 次") {
+		t.Errorf("summary lost the tool count: %s", summary)
 	}
 }

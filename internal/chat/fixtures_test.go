@@ -29,6 +29,14 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
+// thoughtTextPart marks a text part as model reasoning, following the kagent
+// convention the hub understands.
+func thoughtTextPart(text string) *sdka2a.Part {
+	part := sdka2a.NewTextPart(text)
+	part.SetMeta("kagent.dev/a2a/thought", true)
+	return part
+}
+
 // fakeAgentServer is an httptest A2A agent with behaviour selected by message text.
 type fakeAgentServer struct {
 	t   *testing.T
@@ -92,6 +100,26 @@ func newFakeAgentServer(t *testing.T, streaming bool) *fakeAgentServer {
 					return
 				}
 				<-ctx.Done()
+				return
+			case strings.Contains(text, "thought"):
+				if !yield(sdka2a.NewSubmittedTask(ec, ec.Message), nil) {
+					return
+				}
+				if !yield(sdka2a.NewStatusUpdateEvent(ec, sdka2a.TaskStateWorking, nil), nil) {
+					return
+				}
+				reasoning := sdka2a.NewArtifactEvent(ec, thoughtTextPart("内部推理：先取服务列表"))
+				reasoning.Artifact.ID = "artifact-thought"
+				if !yield(reasoning, nil) {
+					return
+				}
+				answer := sdka2a.NewArtifactEvent(ec, sdka2a.NewTextPart("最终答案"))
+				answer.Artifact.ID = "artifact-answer"
+				answer.LastChunk = true
+				if !yield(answer, nil) {
+					return
+				}
+				yield(sdka2a.NewStatusUpdateEvent(ec, sdka2a.TaskStateCompleted, nil), nil)
 				return
 			}
 			if !yield(sdka2a.NewSubmittedTask(ec, ec.Message), nil) {

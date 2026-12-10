@@ -23,9 +23,10 @@ const (
 	// MaxCardJSONBytes keeps the card entity below the platform's 30 KB limit
 	// for card messages.
 	MaxCardJSONBytes = 28 * 1024
-	// MaxAnswerBytes bounds the streamed markdown so the card, its status
-	// element and the JSON envelope stay under MaxCardJSONBytes.
-	MaxAnswerBytes = 20 * 1024
+	// MaxAnswerBytes bounds the streamed markdown so the assembled card (answer
+	// + panel + footer, the platform counts the whole card) stays under the
+	// 30 KB CardKit limit with room for keys and headers.
+	MaxAnswerBytes = 16 * 1024
 
 	// ActivityMaxBodyBytes bounds the collapsed panel body.
 	ActivityMaxBodyBytes = 4 * 1024
@@ -36,11 +37,20 @@ const (
 	ActivityMaxTools = 40
 	// ActivityMaxNoteBytes bounds one progress line.
 	ActivityMaxNoteBytes = 300
+	// Per-section budgets. Tools are rendered last but reserved first so the
+	// expandable panel never hides its tool list behind long notes.
+	activityThoughtsBudget = 1400
+	activityNotesBudget    = 1200
+	activityToolsBudget    = 1200
 
 	// activityPlaceholder is shown collapsed while the turn is still running.
 	activityPlaceholder = "正在记录思考与工具调用…"
 	// activityRunningSummary is the collapsed header before the turn ends.
 	activityRunningSummary = "**思考与工具** · 进行中…"
+
+	// cardHeaderMaxBytes bounds plain-text header fields (no truncation notice,
+	// because plain_text would render the underscores literally).
+	cardHeaderMaxBytes = 256
 
 	// truncationNotice replaces the tail of over-long content.
 	truncationNotice = "\n\n_…内容过长，已截断_"
@@ -56,7 +66,8 @@ type CardSpec struct {
 	Summary string
 	// Answer is the initial answer markdown (usually empty).
 	Answer string
-	// Status is the initial footer markdown.
+	// Status is the initial footer markdown. Streaming cards reserve an empty
+	// footer element when this is empty so the sink can update it at finish.
 	Status string
 	// Streaming enables streaming_mode while the turn runs.
 	Streaming bool
@@ -194,9 +205,12 @@ func BuildCard(spec CardSpec) (string, error) {
 	}
 	doc.Body.Elements = elements
 	if title := strings.TrimSpace(spec.Title); title != "" {
-		h := &cardHeader{Title: cardText{Tag: "plain_text", Content: title}, Template: template}
+		h := &cardHeader{
+			Title:    cardText{Tag: "plain_text", Content: trimToRuneBoundary(title, cardHeaderMaxBytes)},
+			Template: template,
+		}
 		if sub := strings.TrimSpace(spec.Subtitle); sub != "" {
-			h.Subtitle = &cardText{Tag: "plain_text", Content: sub}
+			h.Subtitle = &cardText{Tag: "plain_text", Content: trimToRuneBoundary(sub, cardHeaderMaxBytes)}
 		}
 		doc.Header = h
 	}
@@ -297,8 +311,8 @@ func BuildActivityPanel(thoughts string, notes []ActivityNote, tools []turn.Tool
 // ActivitySummary renders the collapsed header: one line of counts.
 func ActivitySummary(thoughts string, notes []ActivityNote, tools []turn.ToolCall) string {
 	parts := make([]string, 0, 3)
-	if strings.TrimSpace(thoughts) != "" {
-		parts = append(parts, "思考 1 段")
+	if trimmed := strings.TrimSpace(thoughts); trimmed != "" {
+		parts = append(parts, fmt.Sprintf("思考 %d 字", utf8.RuneCountInString(trimmed)))
 	}
 	if len(notes) > 0 {
 		parts = append(parts, fmt.Sprintf("进度 %d 条", len(notes)))
@@ -313,57 +327,17 @@ func ActivitySummary(thoughts string, notes []ActivityNote, tools []turn.ToolCal
 }
 
 func activityBody(thoughts string, notes []ActivityNote, tools []turn.ToolCall) string {
-	var b strings.Builder
+	sections := make([]string, 0, 3)
 	if trimmed := strings.TrimSpace(thoughts); trimmed != "" {
-		b.WriteString("**思考**\n")
-		b.WriteString(TruncateText(trimmed, ActivityMaxThoughtBytes))
-		b.WriteString("\n\n")
+		sections = append(sections, "**思考**\n"+TruncateText(trimmed, activityThoughtsBudget))
 	}
 	if len(notes) > 0 {
-		b.WriteString("**进度**\n")
-		shown := notes
-		omitted := 0
-		if len(shown) > ActivityMaxNotes {
-			omitted = len(shown) - ActivityMaxNotes
-			shown = shown[:ActivityMaxNotes]
-		}
-		for _, note := range shown {
-			fmt.Fprintf(&b, "- %s **%s**", formatAt(note.At), stateLabel(note.State))
-			if detail := strings.TrimSpace(note.Detail); detail != "" {
-				b.WriteString(" ")
-				b.WriteString(TruncateText(oneLine(detail), ActivityMaxNoteBytes))
-			}
-			b.WriteString("\n")
-		}
-		if omitted > 0 {
-			fmt.Fprintf(&b, "- …还有 %d 条进度已省略\n", omitted)
-		}
-		b.WriteString("\n")
+		sections = append(sections, TruncateText(renderNotes(notes), activityNotesBudget))
 	}
 	if countTools(tools) > 0 {
-		b.WriteString("**工具**\n")
-		shown := tools
-		omitted := 0
-		if len(shown) > ActivityMaxTools {
-			omitted = len(shown) - ActivityMaxTools
-			shown = shown[:ActivityMaxTools]
-		}
-		for _, tool := range shown {
-			if strings.TrimSpace(tool.Name) == "" {
-				continue
-			}
-			fmt.Fprintf(&b, "- `%s` · %s", tool.Name, toolLabel(tool.Status))
-			if tool.DurationMS > 0 {
-				fmt.Fprintf(&b, " · %s", formatDurationMS(tool.DurationMS))
-			}
-			b.WriteString("\n")
-		}
-		if omitted > 0 {
-			fmt.Fprintf(&b, "- …还有 %d 个工具已省略\n", omitted)
-		}
-		b.WriteString("\n")
+		sections = append(sections, TruncateText(renderTools(tools), activityToolsBudget))
 	}
-	out := strings.TrimSpace(b.String())
+	out := strings.TrimSpace(strings.Join(sections, "\n\n"))
 	if out == "" {
 		return "（本次回复没有记录到思考或工具调用）"
 	}
@@ -371,6 +345,54 @@ func activityBody(thoughts string, notes []ActivityNote, tools []turn.ToolCall) 
 		out = TruncateText(out, ActivityMaxBodyBytes)
 	}
 	return out
+}
+
+func renderNotes(notes []ActivityNote) string {
+	var b strings.Builder
+	b.WriteString("**进度**\n")
+	shown := notes
+	omitted := 0
+	if len(shown) > ActivityMaxNotes {
+		omitted = len(shown) - ActivityMaxNotes
+		shown = shown[:ActivityMaxNotes]
+	}
+	for _, note := range shown {
+		fmt.Fprintf(&b, "- %s **%s**", formatAt(note.At), stateLabel(note.State))
+		if detail := strings.TrimSpace(note.Detail); detail != "" {
+			b.WriteString(" ")
+			b.WriteString(TruncateText(oneLine(detail), ActivityMaxNoteBytes))
+		}
+		b.WriteString("\n")
+	}
+	if omitted > 0 {
+		fmt.Fprintf(&b, "- …还有 %d 条进度已省略\n", omitted)
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func renderTools(tools []turn.ToolCall) string {
+	var b strings.Builder
+	b.WriteString("**工具**\n")
+	shown := tools
+	omitted := 0
+	if len(shown) > ActivityMaxTools {
+		omitted = len(shown) - ActivityMaxTools
+		shown = shown[:ActivityMaxTools]
+	}
+	for _, tool := range shown {
+		if strings.TrimSpace(tool.Name) == "" {
+			continue
+		}
+		fmt.Fprintf(&b, "- `%s` · %s", tool.Name, toolLabel(tool.Status))
+		if tool.DurationMS > 0 {
+			fmt.Fprintf(&b, " · %s", formatDurationMS(tool.DurationMS))
+		}
+		b.WriteString("\n")
+	}
+	if omitted > 0 {
+		fmt.Fprintf(&b, "- …还有 %d 个工具已省略\n", omitted)
+	}
+	return strings.TrimSpace(b.String())
 }
 
 func stateLabel(state turn.State) string {

@@ -143,12 +143,17 @@ logs `lark bot starting` (`cli_a8d2473d27b0d00c`, `mode=ws`) and the container
 is healthy. Previous image kept as `a2a-agent-hub:pre-activity-panel` for
 rollback.
 
+The production composition (`chat.Service.Run` decorate the Lark sink with
+instrumentation + task tracking) is covered by
+`TestChatRunnerDeliversThoughtsToLarkSink`, which asserts reasoning reaches the
+card panel and never the answer element.
+
 Pending human checks (need a Lark sender):
 
 1. DM `/help` → interactive card with rendered bold/inline code, no literal
    `**`; repeat for `/agents`, `/whoami`, `/agent`, `/new`, `/cancel`.
 2. Ask a question that invokes tools → card shows a collapsed
-   `思考与工具 · 思考 N 段 · 进度 M 条 · 工具 K 次` panel; expanding it shows
+   `思考与工具 · 思考 N 字 · 进度 M 条 · 工具 K 次` panel; expanding it shows
    reasoning, progress and tool calls; the answer contains only the final reply.
 3. `docker logs a2a-agent-hub` has no `lark card degraded`; the audit log has no
    new `lark.card.error` rows. The admin **发送测试消息** button returns a card.

@@ -67,16 +67,19 @@ func PartFunctionCall(part *a2a.Part) (id, name string, ok bool) {
 }
 
 // PartFunctionResponse reports the function response carried by a data part.
+// Responses may carry only the call id; the accumulator correlates it with the
+// pending call to recover the display name.
 func PartFunctionResponse(part *a2a.Part) (id, name string, ok bool) {
 	if partType(part) != partTypeFunctionResponse {
 		return "", "", false
 	}
 	data := partDataMap(part)
+	id = firstString(data, "id", "call_id")
 	name = firstString(data, "name", "tool", "tool_name")
-	if name == "" {
+	if id == "" && name == "" {
 		return "", "", false
 	}
-	return firstString(data, "id", "call_id"), name, true
+	return id, name, true
 }
 
 // partType reads the semantic data-part type from metadata.

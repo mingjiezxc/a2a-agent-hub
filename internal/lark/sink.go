@@ -165,7 +165,7 @@ func (s *Sink) recordNoteLocked(state turn.State, detail string) {
 // Thought implements turn.ThoughtSink: agent reasoning is rendered in the
 // activity panel instead of the answer.
 func (s *Sink) Thought(_ context.Context, text string) error {
-	if strings.TrimSpace(text) == "" {
+	if text == "" {
 		return nil
 	}
 	s.mu.Lock()
@@ -173,8 +173,12 @@ func (s *Sink) Thought(_ context.Context, text string) error {
 	if s.closed {
 		return nil
 	}
-	if s.thoughts.Len() >= ActivityMaxThoughtBytes {
+	remaining := ActivityMaxThoughtBytes - s.thoughts.Len()
+	if remaining <= 0 {
 		return nil
+	}
+	if len(text) > remaining {
+		text = TruncateText(text, remaining)
 	}
 	s.thoughts.WriteString(text)
 	return nil
@@ -403,7 +407,8 @@ func (s *Sink) pushFinalLocked(ctx context.Context) error {
 	s.pushActivityLocked(ctx)
 
 	status := StatusMarkdown(s.state, s.detail, s.usage, s.tools, s.traceID, s.opts.WebURL, s.elapsed)
-	status = TruncateText(status, 4000)
+	// The platform counts the whole card, so the footer is kept compact.
+	status = TruncateText(status, 2000)
 	s.seq++
 	if err := s.opts.API.UpdateElement(ctx, s.cardID, CardElementStatus, status, s.seq); err != nil {
 		s.degradeLocked("status", err)
@@ -443,16 +448,9 @@ func (s *Sink) pushActivityLocked(ctx context.Context) {
 }
 
 func (s *Sink) summary() string {
-	first := strings.TrimSpace(s.text.String())
-	if i := strings.IndexByte(first, '\n'); i > 0 {
-		first = first[:i]
-	}
-	first = strings.TrimSpace(first)
+	first := summaryLine(s.text.String())
 	if first == "" {
 		return s.opts.Title
-	}
-	if r := []rune(first); len(r) > 60 {
-		return string(r[:60]) + "…"
 	}
 	return first
 }
@@ -491,17 +489,8 @@ func (s *Sink) degradeLocked(op string, err error) {
 // plainStatusText renders a footer for plain text messages, which do not render
 // markdown links.
 func plainStatusText(state turn.State, detail string, usage turn.Usage, tools []turn.ToolCall, traceID, webURL string, elapsed time.Duration) string {
-	label := "处理中"
-	switch state {
-	case turn.StateCompleted:
-		label = "已完成"
-	case turn.StateFailed:
-		label = "失败"
-	case turn.StateCanceled:
-		label = "已取消"
-	case turn.StateInputRequired:
-		label = "等待补充输入"
-	case "":
+	label := stateLabel(state)
+	if state == "" {
 		label = "已完成"
 	}
 	line := "状态：" + label

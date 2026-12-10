@@ -40,7 +40,7 @@ as a normal message — the bot parses text commands.
 - Every reply is an interactive CardKit card. Turn cards keep the agent header,
   a **collapsed** `思考与工具` panel above the streamed answer, and a footer with
   state, duration, tokens, trace id and a web-console link.
-- The collapsed panel header carries the counts (`思考 N 段 · 进度 M 条 ·
+- The collapsed panel header carries the counts (`思考 N 字 · 进度 M 条 ·
   工具 K 次`). Expanding it shows the reasoning summaries, progress notes and
   tool calls (name, status, duration).
 - Command replies (`/help`, `/agents`, ...) are static Markdown cards, so bold,

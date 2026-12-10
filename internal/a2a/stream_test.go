@@ -579,3 +579,100 @@ func TestAccumulatorMarksUnansweredCallsAsCalled(t *testing.T) {
 		t.Fatalf("tools = %+v", res.Tools)
 	}
 }
+
+// sinkWrapper mimics the chat service's instrumentation/tracking decorators.
+type sinkWrapper struct {
+	turn.Sink
+}
+
+func (w sinkWrapper) Unwrap() turn.Sink { return w.Sink }
+
+func TestAccumulatorResolvesThoughtSinkThroughWrappers(t *testing.T) {
+	inner := newThoughtSink()
+	acc := newAccumulator(sinkWrapper{Sink: sinkWrapper{Sink: inner}})
+	ctx := context.Background()
+	if err := acc.consume(ctx, artifactEvent("art-1", false, thoughtPart("思考"), a2a.NewTextPart("答案"))); err != nil {
+		t.Fatal(err)
+	}
+	if got := inner.text(); got != "答案" {
+		t.Fatalf("answer = %q, want the answer only", got)
+	}
+	if got := inner.thoughtText(); got != "思考" {
+		t.Fatalf("thought = %q", got)
+	}
+}
+
+func TestAccumulatorKeepsThoughtOutOfStatusDetail(t *testing.T) {
+	sink := newThoughtSink()
+	acc := newAccumulator(sink)
+	ctx := context.Background()
+	msg := a2a.NewMessage(a2a.MessageRoleAgent, thoughtPart("内部推理"), a2a.NewTextPart("执行失败：上游超时"))
+	event := &a2a.TaskStatusUpdateEvent{
+		TaskID:    "task-1",
+		ContextID: "ctx-1",
+		Status: a2a.TaskStatus{
+			State:   a2a.TaskStateFailed,
+			Message: msg,
+		},
+	}
+	if err := acc.consume(ctx, event); err != nil {
+		t.Fatal(err)
+	}
+	if len(sink.details) == 0 {
+		t.Fatal("expected a status detail")
+	}
+	detail := sink.details[len(sink.details)-1]
+	if strings.Contains(detail, "内部推理") {
+		t.Errorf("reasoning leaked into the status detail: %q", detail)
+	}
+	if !strings.Contains(detail, "上游超时") {
+		t.Errorf("status detail lost the error text: %q", detail)
+	}
+	if got := sink.thoughtText(); got != "内部推理" {
+		t.Errorf("thought stream = %q", got)
+	}
+}
+
+func TestAccumulatorCorrelatesIdOnlyResponses(t *testing.T) {
+	sink := &recordingSink{}
+	acc := newAccumulator(sink)
+	ctx := context.Background()
+	if err := acc.consume(ctx, artifactEvent("art-1", false,
+		functionPart("call-1", "lookup", partTypeFunctionCall))); err != nil {
+		t.Fatal(err)
+	}
+	response := a2a.NewDataPart(map[string]any{"id": "call-1"})
+	response.SetMeta(kagentPartTypeKey, partTypeFunctionResponse)
+	if err := acc.consume(ctx, artifactEvent("art-1", false, response)); err != nil {
+		t.Fatal(err)
+	}
+	res, err := acc.finish(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Tools) != 1 || res.Tools[0].Name != "lookup" || res.Tools[0].Status != "ok" {
+		t.Fatalf("tools = %+v, want one correlated lookup/ok", res.Tools)
+	}
+}
+
+func TestAccumulatorIgnoresLateCallAfterResponse(t *testing.T) {
+	sink := &recordingSink{}
+	acc := newAccumulator(sink)
+	ctx := context.Background()
+	if err := acc.consume(ctx, artifactEvent("art-1", false,
+		functionPart("call-1", "lookup", partTypeFunctionResponse))); err != nil {
+		t.Fatal(err)
+	}
+	// A later snapshot repeats the call; it must not add a second record.
+	if err := acc.consume(ctx, artifactEvent("art-1", false,
+		functionPart("call-1", "lookup", partTypeFunctionCall))); err != nil {
+		t.Fatal(err)
+	}
+	res, err := acc.finish(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Tools) != 1 || res.Tools[0].Status != "ok" {
+		t.Fatalf("tools = %+v, want a single ok record", res.Tools)
+	}
+}

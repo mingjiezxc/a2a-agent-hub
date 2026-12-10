@@ -3,6 +3,7 @@ package lark
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -340,7 +341,7 @@ func TestSinkActivityPanelContainsThoughtsProgressAndTools(t *testing.T) {
 	}
 	panel := panels[0].Content
 	for _, want := range []string{
-		"思考 1 段", "进度 2 条", "工具 1 次",
+		"思考", "进度 2 条", "工具 1 次",
 		"先确认口径", "正在查询 SigNoz 服务列表", "list_services", "120ms",
 	} {
 		if !strings.Contains(panel, want) {
@@ -386,5 +387,49 @@ func TestSinkActivityPanelFailureIsNonFatal(t *testing.T) {
 	}
 	if len(card.callsOf("update_settings")) != 1 {
 		t.Error("streaming mode must still be closed")
+	}
+}
+
+func TestSinkFinalCardStaysUnderPlatformLimit(t *testing.T) {
+	card := &fakeCard{}
+	sink := newTestSink(card)
+	ctx := context.Background()
+	if err := sink.Open(ctx); err != nil {
+		t.Fatal(err)
+	}
+	_ = sink.Delta(ctx, strings.Repeat("答", MaxAnswerBytes))
+	_ = sink.Thought(ctx, strings.Repeat("思", 2000))
+	_ = sink.Status(ctx, turn.StateSubmitted, "")
+	for i := 0; i < 40; i++ {
+		_ = sink.Status(ctx, turn.StateWorking, fmt.Sprintf("进度 %d %s", i, strings.Repeat("细", 80)))
+	}
+	for i := 0; i < 40; i++ {
+		_ = sink.Tool(ctx, turn.ToolCall{Name: fmt.Sprintf("tool_%d", i), Status: "ok", DurationMS: i})
+	}
+	if err := sink.Finish(ctx, turn.Result{Text: strings.Repeat("答", MaxAnswerBytes), State: turn.StateCompleted}); err != nil {
+		t.Fatal(err)
+	}
+	var answer, panel, status string
+	for _, call := range card.snapshot() {
+		switch call.Op {
+		case "update_element":
+			switch call.ElementID {
+			case CardElementAnswer:
+				answer = call.Content
+			case CardElementStatus:
+				status = call.Content
+			}
+		case "update_card_element":
+			if call.ElementID == CardElementActivity {
+				panel = call.Content
+			}
+		}
+	}
+	if answer == "" || panel == "" || status == "" {
+		t.Fatalf("missing final content: answer=%d panel=%d status=%d", len(answer), len(panel), len(status))
+	}
+	// The platform counts the whole card; leave room for keys and headers.
+	if total := len(answer) + len(panel) + len(status) + 1024; total > 30*1024 {
+		t.Errorf("assembled card is %d bytes, want <= %d", total, 30*1024)
 	}
 }
