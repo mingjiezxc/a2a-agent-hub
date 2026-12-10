@@ -366,7 +366,8 @@ func TestUpsertBotUserStoresIdentityAndFallbackName(t *testing.T) {
 		t.Fatalf("named bot user = %+v", named)
 	}
 
-	// displayName falls back to union id > lark user id > open id.
+	// The identity fallback for a nameless first insert (union id > lark user
+	// id > open id) is produced by the db insert layer.
 	cases := []struct {
 		name     string
 		openID   string
@@ -388,5 +389,39 @@ func TestUpsertBotUserStoresIdentityAndFallbackName(t *testing.T) {
 				t.Fatalf("name = %q, want %q", user.Name, tc.wantName)
 			}
 		})
+	}
+}
+
+func TestUpsertBotUserPreservesResolvedName(t *testing.T) {
+	env := newTestEnv(t, envOptions{})
+	ctx := context.Background()
+
+	resolved, err := env.svc.UpsertBotUser(ctx, "ou_zhang", "un_zhang", "on_zhang", "张三")
+	if err != nil {
+		t.Fatalf("persist resolved name: %v", err)
+	}
+	if resolved.Name != "张三" {
+		t.Fatalf("name = %q, want 张三", resolved.Name)
+	}
+
+	// Messages that do not resolve a name again pass an empty string; they must
+	// not reset the stored name to the identity fallback.
+	for i := 0; i < 2; i++ {
+		refreshed, err := env.svc.UpsertBotUser(ctx, "ou_zhang", "un_zhang", "on_zhang", "")
+		if err != nil {
+			t.Fatalf("empty-name upsert %d: %v", i, err)
+		}
+		if refreshed.Name != "张三" {
+			t.Fatalf("empty-name upsert %d reset the name to %q", i, refreshed.Name)
+		}
+	}
+
+	// A later resolved name still wins.
+	renamed, err := env.svc.UpsertBotUser(ctx, "ou_zhang", "un_zhang", "on_zhang", "张三丰")
+	if err != nil {
+		t.Fatalf("rename: %v", err)
+	}
+	if renamed.Name != "张三丰" {
+		t.Fatalf("renamed name = %q, want 张三丰", renamed.Name)
 	}
 }

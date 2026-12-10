@@ -306,3 +306,82 @@ func TestUpsertUserStoresEmptyUnionAsNull(t *testing.T) {
 		t.Fatal("upsert without open_id or union_id must fail")
 	}
 }
+
+func TestUpsertUserInsertNameFallback(t *testing.T) {
+	sqlDB := testutil.NewDB(t)
+	ctx := context.Background()
+
+	cases := []struct {
+		name     string
+		openID   string
+		unionID  string
+		userID   string
+		wantName string
+	}{
+		{name: "union id first", openID: "ou_ins_union", unionID: "un_ins_union", userID: "on_ins_union", wantName: "un_ins_union"},
+		{name: "lark user id second", openID: "ou_ins_user", userID: "on_ins_user", wantName: "on_ins_user"},
+		{name: "open id last", openID: "ou_ins_open", wantName: "ou_ins_open"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			user, err := db.UpsertUser(ctx, sqlDB, domain.User{
+				LarkOpenID:  tc.openID,
+				LarkUnionID: tc.unionID,
+				LarkUserID:  tc.userID,
+			})
+			if err != nil {
+				t.Fatalf("insert without a name: %v", err)
+			}
+			if user.Name != tc.wantName {
+				t.Fatalf("inserted name = %q, want identity fallback %q", user.Name, tc.wantName)
+			}
+		})
+	}
+}
+
+func TestUpsertUserPreservesResolvedName(t *testing.T) {
+	sqlDB := testutil.NewDB(t)
+	ctx := context.Background()
+
+	created, err := db.UpsertUser(ctx, sqlDB, domain.User{
+		LarkOpenID: "ou_zhang", LarkUnionID: "un_zhang", LarkUserID: "on_zhang", Name: "张三",
+	})
+	if err != nil {
+		t.Fatalf("insert resolved name: %v", err)
+	}
+	if created.Name != "张三" {
+		t.Fatalf("created name = %q, want 张三", created.Name)
+	}
+
+	// Every following bot message upserts with an empty name; the resolved one
+	// must survive instead of being reset to the identity fallback.
+	for i := 0; i < 2; i++ {
+		refreshed, err := db.UpsertUser(ctx, sqlDB, domain.User{
+			LarkOpenID: "ou_zhang", LarkUnionID: "un_zhang", LarkUserID: "on_zhang", Name: "",
+		})
+		if err != nil {
+			t.Fatalf("empty-name refresh %d: %v", i, err)
+		}
+		if refreshed.Name != "张三" {
+			t.Fatalf("refresh %d name = %q, want the resolved 张三", i, refreshed.Name)
+		}
+	}
+
+	// A newly resolved name still overwrites the stored one.
+	renamed, err := db.UpsertUser(ctx, sqlDB, domain.User{
+		LarkOpenID: "ou_zhang", LarkUnionID: "un_zhang", LarkUserID: "on_zhang", Name: "张三丰",
+	})
+	if err != nil {
+		t.Fatalf("rename: %v", err)
+	}
+	if renamed.Name != "张三丰" {
+		t.Fatalf("renamed name = %q, want 张三丰", renamed.Name)
+	}
+	stored, err := db.GetUserByUnionID(ctx, sqlDB, "un_zhang")
+	if err != nil {
+		t.Fatalf("get stored user: %v", err)
+	}
+	if stored.Name != "张三丰" {
+		t.Fatalf("stored name = %q, want 张三丰", stored.Name)
+	}
+}

@@ -196,6 +196,22 @@ func refreshUserProfile(ctx context.Context, q DBTX, existing, u domain.User) (d
 	return updated, nil
 }
 
+// initialUserName fills a missing display name with the preferred Lark identity
+// (union_id > lark_user_id > open_id) so a brand-new row is never blank. Only
+// inserts use it: profile refreshes keep the stored name unless a non-empty one
+// is supplied, which is what preserves a resolved contact name.
+func initialUserName(u domain.User) string {
+	if name := strings.TrimSpace(u.Name); name != "" {
+		return name
+	}
+	for _, candidate := range []string{u.LarkUnionID, u.LarkUserID, u.LarkOpenID} {
+		if candidate = strings.TrimSpace(candidate); candidate != "" {
+			return candidate
+		}
+	}
+	return ""
+}
+
 // insertUser inserts a new identity row; an empty union id is stored as NULL so
 // the unique index tolerates any number of legacy/dev users.
 func insertUser(ctx context.Context, q DBTX, u domain.User) (domain.User, error) {
@@ -211,7 +227,7 @@ func insertUser(ctx context.Context, q DBTX, u domain.User) (domain.User, error)
 		(id, lark_open_id, lark_union_id, lark_user_id, name, avatar_url, email, tenant_key, role, source, status, created_at, last_login_at)
 		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
 		RETURNING `+userColumns,
-		u.ID, u.LarkOpenID, unionID, u.LarkUserID, u.Name, u.AvatarURL, u.Email, u.TenantKey,
+		u.ID, u.LarkOpenID, unionID, u.LarkUserID, initialUserName(u), u.AvatarURL, u.Email, u.TenantKey,
 		u.Role, u.Source, u.Status, domain.MS(u.CreatedAt), lastLogin))
 	if err != nil {
 		return domain.User{}, fmt.Errorf("upsert user: insert: %w", err)

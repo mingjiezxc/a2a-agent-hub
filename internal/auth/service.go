@@ -467,6 +467,11 @@ func (s *Service) UpsertOAuthUser(ctx context.Context, lu LarkUser) (domain.User
 // message. Bot-provisioned users are never auto-promoted to admin. The Lark
 // message handler passes the tenant-wide union_id/user_id when the event
 // carries them; either identity may complete a legacy open_id-only row.
+//
+// name is the already-resolved display name, or empty when the message did not
+// resolve one. An empty name must never fall back here: the db layer fills the
+// identity fallback only on insert, so a name resolved earlier is preserved
+// instead of being reset to an id by the next message.
 func (s *Service) UpsertBotUser(ctx context.Context, openID, unionID, userID, name string) (domain.User, error) {
 	openID = strings.TrimSpace(openID)
 	unionID = strings.TrimSpace(unionID)
@@ -480,7 +485,7 @@ func (s *Service) UpsertBotUser(ctx context.Context, openID, unionID, userID, na
 		LarkOpenID:  openID,
 		LarkUnionID: unionID,
 		LarkUserID:  userID,
-		Name:        displayName(name, identityFallback(unionID, userID, openID)),
+		Name:        strings.TrimSpace(name),
 		Role:        domain.RoleMember,
 		Source:      SourceLarkBot,
 		Status:      userStatusActive,
