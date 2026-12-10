@@ -10,22 +10,49 @@ fixtures (`cmd/dev-agent`, `cmd/dev-mcp`) and the MCP client CLI
 |---|---|---|
 | `tests/dev-agent.spec.ts` | no | A2A 1.0 card, streaming deltas, fixed usage/tool metadata, `input_required` + resume, `/error`, cancellation |
 | `tests/dev-mcp.spec.ts` | no | Streamable HTTP MCP `echo`/`add` via `mcp-smoke` (list, call, error exits) |
-| `tests/hub.spec.ts` | no | dev login → add agent (card resolved) → SSE chat (delta/usage/tool/done) → persisted message → create PAT → `mcp-smoke` on `/mcp` (list/card/send_message) → audit rows → usage summary → 401 checks |
-| `tests/hub-ui.spec.ts` | yes | SPA shell renders without page errors; authenticated route smoke (`E2E_UI=1`) |
+| `tests/hub.spec.ts` | no | **14 API cases**: dev login → add agent (card resolved) → SSE chat (delta/usage/tool/done) → persisted message → create PAT → `mcp-smoke` on `/mcp` (list/card/send_message) → audit rows → usage summary → unauthenticated 401 → MCP smoke binary; plus the ACL/bindings regressions: **lark bindings round-trip** (create `enabled:false`, console PATCH body with `app_id`/`agent_ids`/`brand`, clear bindings, enable-without-bindings 400, no real WS), **agent access lists round-trip** (restricted + allow admin, GET readback, overlap 400), **user picker** (`GET /api/users` items contain the admin), **audit `agent.access.update`** |
+| `tests/console.spec.ts` | yes, `E2E_UI=1` | Full console page audit: every route (`/`, `/agents`, `/agents/:id`, `/lark`, `/credentials`, `/audit`, `/observability`, `/settings`, unknown → 404 page) renders with no `pageerror`/`console.error`; anonymous routes redirect to `/login`; agents create/edit/delete; chat send/rename/delete; fake Lark app edit-save through PATCH with multi-agent bindings and test-message error surfacing; access panel save (`PUT .../access`) plus the `受限` badge on `/agents`; credentials create/reveal/revoke; audit filter + CSV export sync; observability preset windows; settings theme + health |
+| `tests/hub-ui.spec.ts` | yes | SPA shell serves and renders the app root without page errors; authenticated route smoke for `/agents`, `/credentials`, `/audit` (`E2E_UI=1`) |
 
-The workflow tests call the documented HTTP API with Playwright's request
-context, so they do not depend on the console's DOM. Browser checks skip
-automatically when Chromium is absent (the API suite still runs).
+The API workflow tests call the documented HTTP API with Playwright's request
+context, so they do not depend on the console's DOM. `console.spec.ts` and the
+authenticated `hub-ui` case auto-skip unless `E2E_UI=1`, and every browser spec
+skips when Chromium is absent, so `pnpm test` stays green on machines without a
+browser (the API suites still run).
+
+## Access-control coverage boundary
+
+Browser E2E runs as a dev-login **admin**, and admins bypass the per-agent ACL.
+Member gating (403 responses, hidden navigation, revoked-agent composer state)
+is therefore covered by the web Vitest suite (`AgentAccessPanel.test.tsx` and
+related component tests) plus the Go handler/service tests
+(`internal/agents`, `internal/chat`, `internal/mcp`), not by a browser fixture.
+
+The real Feishu side is likewise out of reach for Playwright: `/agents`,
+`/agent` and the "no access" reply to a denied member are bot event handlers,
+covered by `internal/lark` handler tests. Verify them manually in a Feishu
+tenant (DM the bot, switch agents, and deny a member) before a release.
 
 ## Run
 
 ```bash
 cd e2e
-pnpm install                 # once
+pnpm install                            # once
 pnpm exec playwright install chromium   # only if ~/.cache/ms-playwright has none
-pnpm test                    # API + fixture suite
-E2E_UI=1 pnpm test           # add authenticated console route checks
+pnpm test                               # API + fixture suite (no browser needed)
+E2E_UI=1 pnpm test                      # add the console page audit + authenticated UI smoke
+E2E_UI=1 pnpm exec playwright test tests/console.spec.ts
 ```
+
+Before the browser cases (`E2E_UI=1`), rebuild the console bundle the hub
+embeds:
+
+```bash
+make web    # runs `pnpm -C web build` into internal/webui/dist
+```
+
+`internal/webui/dist` is generated and git-ignored; a stale bundle makes the
+page-audit assertions fail even when the backend is correct.
 
 Playwright starts the servers itself (see `playwright.config.ts`):
 
@@ -47,11 +74,12 @@ e2e:
 	cd e2e && pnpm install && pnpm test
 ```
 
-## Current integration gaps
+## Known gaps
 
-`tests/hub.spec.ts` targets the contract in `docs/api-contract.md`. Until T1–T4
-register their routes in `cmd/server/main.go` (auth/dev-login, agents,
-conversations/turns SSE, credentials, `/mcp`, audit, usage) the hub tests fail
-with a clear HTTP status/message. The fixture suites (`dev-agent`,
-`dev-mcp`) run today and are the fastest signal that the A2A/MCP fixtures are
-healthy. `scripts/smoke.sh` provides the same checks from a shell.
+* Real Lark long-connection behaviour (streaming cards, `/agents`, `/agent`,
+  denied-member replies) needs a live Feishu tenant; Playwright only exercises
+  the console and HTTP API against fake, disabled apps.
+* `E2E_UI=1` requires both Chromium and a freshly built `internal/webui/dist`
+  (`make web`); the API suites do not.
+* The hub E2E database is disposable, so assertions only cover rows created by
+  the workflow itself (for example the `agent.access.update` audit rows).
