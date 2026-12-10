@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/mingjiezxc/a2a-agent-hub/internal/apperr"
@@ -34,6 +35,29 @@ func (s *Service) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/auth/dev-login", s.handleDevLogin)
 	mux.HandleFunc("POST /api/auth/logout", s.handleLogout)
 	mux.Handle("GET /api/me", RequireUser(http.HandlerFunc(s.handleMe)))
+	mux.Handle("GET /api/users", RequireAdmin(http.HandlerFunc(s.handleListUsers)))
+}
+
+// userPickerResponse is the admin user picker payload.
+type userPickerResponse struct {
+	Items []domain.UserBrief `json:"items"`
+}
+
+func (s *Service) handleListUsers(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	limit := 0
+	if raw := strings.TrimSpace(query.Get("limit")); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil {
+			limit = parsed
+		}
+	}
+	items, err := s.SearchUsers(r.Context(), query.Get("q"), limit)
+	if err != nil {
+		httpx.WriteError(w, r, apperr.Internal(err))
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	httpx.WriteJSON(w, http.StatusOK, userPickerResponse{Items: items}, "ok", httpx.TraceID(r.Context()))
 }
 
 type userView struct {

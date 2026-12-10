@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/mingjiezxc/a2a-agent-hub/internal/apperr"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/audit"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/config"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/db"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/domain"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/httpx"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/secrets"
@@ -154,6 +156,216 @@ func (s *Service) Resolve(ctx context.Context, ref string) (*domain.Agent, error
 // explicit agent choice: the oldest online agent, else the oldest agent.
 func (s *Service) DefaultAgent(ctx context.Context) (*domain.Agent, error) {
 	return s.repo.defaultAgent(ctx)
+}
+
+const (
+	// maxAccessUsers caps each ACL list so one request cannot rewrite an
+	// unbounded policy.
+	maxAccessUsers = 500
+	// userStatusActive is the users.status value that may use the hub.
+	userStatusActive = "active"
+)
+
+// AccessInput is the PUT /api/agents/{id}/access payload.
+type AccessInput struct {
+	Mode  string   `json:"mode"`
+	Allow []string `json:"allow_user_ids"`
+	Deny  []string `json:"deny_user_ids"`
+}
+
+// AccessView is the admin representation of one agent ACL. Allow and Deny are
+// always non-nil so the JSON shape is stable.
+type AccessView struct {
+	Mode  string             `json:"mode"`
+	Allow []domain.UserBrief `json:"allow"`
+	Deny  []domain.UserBrief `json:"deny"`
+}
+
+// AccessPolicy returns the ACL of one agent with resolved user briefs.
+func (s *Service) AccessPolicy(ctx context.Context, agentID string) (AccessView, error) {
+	agentID = strings.TrimSpace(agentID)
+	if agentID == "" {
+		return AccessView{}, ErrNotFound
+	}
+	mode, entries, err := db.ListAgentAccess(ctx, s.db, agentID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return AccessView{}, ErrNotFound
+	}
+	if err != nil {
+		return AccessView{}, apperr.Internal(err)
+	}
+	view := AccessView{Mode: normalizeAccessMode(mode), Allow: []domain.UserBrief{}, Deny: []domain.UserBrief{}}
+	for _, entry := range entries {
+		switch entry.Effect {
+		case domain.AgentAccessAllow:
+			view.Allow = append(view.Allow, entry.User)
+		case domain.AgentAccessDeny:
+			view.Deny = append(view.Deny, entry.User)
+		}
+	}
+	return view, nil
+}
+
+// SetAccess validates and atomically replaces the ACL of one agent.
+func (s *Service) SetAccess(ctx context.Context, actor Actor, agentID string, in AccessInput) error {
+	agentID = strings.TrimSpace(agentID)
+	if agentID == "" {
+		return ErrNotFound
+	}
+	if _, err := s.repo.get(ctx, agentID); err != nil {
+		return err
+	}
+
+	mode := strings.ToLower(strings.TrimSpace(in.Mode))
+	if mode != domain.AgentAccessOpen && mode != domain.AgentAccessRestricted {
+		return apperr.Invalid("访问模式必须为 open 或 restricted")
+	}
+	allow := normalizeAccessUserIDs(in.Allow)
+	deny := normalizeAccessUserIDs(in.Deny)
+	if len(allow) > maxAccessUsers || len(deny) > maxAccessUsers {
+		return apperr.Invalid(fmt.Sprintf("白名单和黑名单最多各 %d 人", maxAccessUsers))
+	}
+	if err := s.validateAccessUsers(ctx, allow, deny); err != nil {
+		return err
+	}
+
+	now := s.nowFunc()
+	entries := make([]domain.AgentAccessEntry, 0, len(allow)+len(deny))
+	for _, userID := range allow {
+		entries = append(entries, domain.AgentAccessEntry{
+			AgentID: agentID, UserID: userID, Effect: domain.AgentAccessAllow,
+			CreatedBy: actor.User.ID, CreatedAt: now,
+		})
+	}
+	for _, userID := range deny {
+		entries = append(entries, domain.AgentAccessEntry{
+			AgentID: agentID, UserID: userID, Effect: domain.AgentAccessDeny,
+			CreatedBy: actor.User.ID, CreatedAt: now,
+		})
+	}
+	if err := db.ReplaceAgentAccess(ctx, s.db, agentID, mode, entries); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return apperr.Internal(err)
+	}
+	s.record(ctx, actor, audit.ActionAgentAccessUpdate, agentID, domain.AuditOutcomeSuccess, "", map[string]any{
+		"mode":           mode,
+		"allow_count":    len(allow),
+		"deny_count":     len(deny),
+		"allow_user_ids": allow,
+		"deny_user_ids":  deny,
+	})
+	return nil
+}
+
+// CanUseAgent reports whether userID may use agentID: active admins always may,
+// missing or disabled users never may, otherwise a deny entry wins over an allow
+// entry and an open mode only denies explicit entries.
+func (s *Service) CanUseAgent(ctx context.Context, userID, agentID string) (bool, error) {
+	user, err := s.activeUser(ctx, userID)
+	if err != nil {
+		return false, err
+	}
+	if user == nil {
+		return false, nil
+	}
+	if user.IsAdmin() {
+		return true, nil
+	}
+	mode, entries, err := db.ListAgentAccess(ctx, s.db, strings.TrimSpace(agentID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, apperr.Internal(err)
+	}
+	return accessAllowed(mode, entries, user.ID), nil
+}
+
+// FilterAllowed keeps the agents the user may use, preserving their order.
+func (s *Service) FilterAllowed(ctx context.Context, userID string, agents []domain.Agent) ([]domain.Agent, error) {
+	out := make([]domain.Agent, 0, len(agents))
+	user, err := s.activeUser(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	if user == nil {
+		return out, nil
+	}
+	if user.IsAdmin() {
+		return append(out, agents...), nil
+	}
+	ids := make([]string, 0, len(agents))
+	for _, agent := range agents {
+		ids = append(ids, agent.ID)
+	}
+	grouped, err := db.ListAgentAccessForAgents(ctx, s.db, ids)
+	if err != nil {
+		return nil, apperr.Internal(err)
+	}
+	for _, agent := range agents {
+		if accessAllowed(agent.AccessMode, grouped[agent.ID], user.ID) {
+			out = append(out, agent)
+		}
+	}
+	return out, nil
+}
+
+// activeUser loads a user that may hold access. A nil user means missing or
+// disabled; ACL callers treat both as "no access" without a server error.
+func (s *Service) activeUser(ctx context.Context, userID string) (*domain.User, error) {
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		return nil, nil
+	}
+	user, err := db.GetUserByID(ctx, s.db, userID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, apperr.Internal(err)
+	}
+	if user.Status != userStatusActive {
+		return nil, nil
+	}
+	return &user, nil
+}
+
+// validateAccessUsers rejects unknown users and a user that appears in both
+// lists, reading the user directory once for the whole request.
+func (s *Service) validateAccessUsers(ctx context.Context, allow, deny []string) error {
+	if len(allow) == 0 && len(deny) == 0 {
+		return nil
+	}
+	users, err := db.ListUsers(ctx, s.db)
+	if err != nil {
+		return apperr.Internal(err)
+	}
+	known := make(map[string]struct{}, len(users))
+	for _, user := range users {
+		known[user.ID] = struct{}{}
+	}
+	allowSet := make(map[string]struct{}, len(allow))
+	missing := make([]string, 0, len(allow)+len(deny))
+	for _, id := range allow {
+		allowSet[id] = struct{}{}
+		if _, ok := known[id]; !ok {
+			missing = append(missing, id)
+		}
+	}
+	for _, id := range deny {
+		if _, ok := allowSet[id]; ok {
+			return apperr.Invalid("同一用户不能同时出现在白名单和黑名单中")
+		}
+		if _, ok := known[id]; !ok {
+			missing = append(missing, id)
+		}
+	}
+	if len(missing) > 0 {
+		return apperr.Invalid("所选用户不存在或已被删除: " + truncate(strings.Join(missing, ", "), 200))
+	}
+	return nil
 }
 
 // Auth decrypts the stored credential for outbound calls.
@@ -397,6 +609,7 @@ func (s *Service) ToDTO(ctx context.Context, agent domain.Agent, withCard bool) 
 		Transport:       agent.Transport,
 		Status:          agent.Status,
 		StatusDetail:    agent.StatusDetail,
+		AccessMode:      normalizeAccessMode(agent.AccessMode),
 		AuthType:        agent.AuthType,
 		AuthHeaderName:  agent.AuthHeaderName,
 		HasAuth:         agent.AuthSecretEnc != "",
@@ -565,6 +778,52 @@ func normalizeAuth(in *AuthInput, existingType, existingHeader string) (authType
 	default:
 		return "", "", "", apperr.Invalid("不支持的认证类型：" + authType)
 	}
+}
+
+// accessAllowed applies the deny-wins rule to one agent.
+func accessAllowed(mode string, entries []domain.AgentAccessEntry, userID string) bool {
+	allowed := normalizeAccessMode(mode) == domain.AgentAccessOpen
+	for _, entry := range entries {
+		if entry.UserID != userID {
+			continue
+		}
+		switch entry.Effect {
+		case domain.AgentAccessDeny:
+			return false
+		case domain.AgentAccessAllow:
+			allowed = true
+		}
+	}
+	return allowed
+}
+
+// normalizeAccessMode maps an empty value to open so clients always see a
+// concrete mode (rows carry the migration default).
+func normalizeAccessMode(mode string) string {
+	mode = strings.ToLower(strings.TrimSpace(mode))
+	if mode == "" {
+		return domain.AgentAccessOpen
+	}
+	return mode
+}
+
+// normalizeAccessUserIDs trims and de-duplicates a requested ACL list while
+// preserving the caller's order.
+func normalizeAccessUserIDs(ids []string) []string {
+	out := make([]string, 0, len(ids))
+	seen := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	return out
 }
 
 func fallbackName(rawURL, id string) string {

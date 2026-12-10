@@ -17,6 +17,8 @@ func (s *Service) Register(mux *http.ServeMux) {
 	mux.Handle("PATCH /api/agents/{id}", auth.RequireAdmin(http.HandlerFunc(s.handlePatch)))
 	mux.Handle("DELETE /api/agents/{id}", auth.RequireAdmin(http.HandlerFunc(s.handleDelete)))
 	mux.Handle("POST /api/agents/{id}/refresh", auth.RequireAdmin(http.HandlerFunc(s.handleRefresh)))
+	mux.Handle("GET /api/agents/{id}/access", auth.RequireAdmin(http.HandlerFunc(s.handleAccessGet)))
+	mux.Handle("PUT /api/agents/{id}/access", auth.RequireAdmin(http.HandlerFunc(s.handleAccessPut)))
 }
 
 func (s *Service) actor(r *http.Request) (Actor, error) {
@@ -39,25 +41,80 @@ func (s *Service) actor(r *http.Request) (Actor, error) {
 }
 
 func (s *Service) handleList(w http.ResponseWriter, r *http.Request) {
-	list, err := s.List(r.Context())
+	ctx := r.Context()
+	list, err := s.List(ctx)
 	if err != nil {
 		httpx.WriteError(w, r, apperr.Internal(err))
 		return
 	}
+	// Members only ever see the agents their ACL allows; admins see all.
+	if p, ok := auth.PrincipalFrom(ctx); ok && !p.IsAdmin() {
+		list, err = s.FilterAllowed(ctx, p.User.ID, list)
+		if err != nil {
+			httpx.WriteError(w, r, err)
+			return
+		}
+	}
 	items := make([]AgentDTO, 0, len(list))
 	for _, agent := range list {
-		items = append(items, s.ToDTO(r.Context(), agent, false))
+		items = append(items, s.ToDTO(ctx, agent, false))
 	}
-	httpx.WriteJSON(w, http.StatusOK, items, "ok", httpx.TraceID(r.Context()))
+	httpx.WriteJSON(w, http.StatusOK, items, "ok", httpx.TraceID(ctx))
 }
 
 func (s *Service) handleGet(w http.ResponseWriter, r *http.Request) {
-	agent, err := s.Get(r.Context(), r.PathValue("id"))
+	ctx := r.Context()
+	agent, err := s.Get(ctx, r.PathValue("id"))
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, s.ToDTO(r.Context(), *agent, true), "ok", httpx.TraceID(r.Context()))
+	if p, ok := auth.PrincipalFrom(ctx); ok && !p.IsAdmin() {
+		allowed, err := s.CanUseAgent(ctx, p.User.ID, agent.ID)
+		if err != nil {
+			httpx.WriteError(w, r, err)
+			return
+		}
+		if !allowed {
+			httpx.WriteError(w, r, apperr.Forbidden("无权访问该 Agent"))
+			return
+		}
+	}
+	httpx.WriteJSON(w, http.StatusOK, s.ToDTO(ctx, *agent, true), "ok", httpx.TraceID(ctx))
+}
+
+func (s *Service) handleAccessGet(w http.ResponseWriter, r *http.Request) {
+	view, err := s.AccessPolicy(r.Context(), r.PathValue("id"))
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, view, "ok", httpx.TraceID(r.Context()))
+}
+
+func (s *Service) handleAccessPut(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	agentID := r.PathValue("id")
+	actor, err := s.actor(r)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	var in AccessInput
+	if err := httpx.DecodeJSON(w, r, &in, 1<<20); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	if err := s.SetAccess(ctx, actor, agentID, in); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	view, err := s.AccessPolicy(ctx, agentID)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, view, "ok", httpx.TraceID(ctx))
 }
 
 func (s *Service) handleCreate(w http.ResponseWriter, r *http.Request) {

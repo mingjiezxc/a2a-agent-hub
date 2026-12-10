@@ -15,6 +15,7 @@ import (
 	"github.com/mingjiezxc/a2a-agent-hub/internal/a2a"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/apperr"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/audit"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/db"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/domain"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/secrets"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/testutil"
@@ -527,4 +528,554 @@ func TestCreateLegacyCardAgent(t *testing.T) {
 	if len(dto.Skills) != 1 || dto.Skills[0].ID != "echo" {
 		t.Fatalf("skills = %+v", dto.Skills)
 	}
+}
+
+// accessFixtures prepares the users and agents used by the ACL tests.
+type accessFixtures struct {
+	env           *testEnv
+	member        domain.User
+	bob           domain.User
+	disabled      domain.User
+	disabledAdmin domain.User
+}
+
+func newAccessFixtures(t *testing.T) *accessFixtures {
+	t.Helper()
+	env := newTestEnv(t)
+	f := &accessFixtures{
+		env:           env,
+		member:        env.member,
+		bob:           testutil.SeedUser(t, env.db, domain.RoleMember),
+		disabled:      testutil.SeedUser(t, env.db, domain.RoleMember),
+		disabledAdmin: testutil.SeedUser(t, env.db, domain.RoleAdmin),
+	}
+	for _, u := range []domain.User{f.disabled, f.disabledAdmin} {
+		if _, err := env.db.ExecContext(context.Background(),
+			`UPDATE users SET status = 'disabled' WHERE id = ?`, u.ID); err != nil {
+			t.Fatalf("disable user: %v", err)
+		}
+	}
+	return f
+}
+
+func (f *accessFixtures) seedAgent(t *testing.T, id string) {
+	t.Helper()
+	seedAgentWithStatus(t, f.env.db, id, id, domain.AgentStatusOnline)
+}
+
+// grant seeds an ACL directly through the persistence layer so tests can build
+// states the service layer rejects (for example the same user in both lists).
+func (f *accessFixtures) grant(t *testing.T, agentID, mode string, allow, deny []domain.User) {
+	t.Helper()
+	entries := make([]domain.AgentAccessEntry, 0, len(allow)+len(deny))
+	for _, u := range allow {
+		entries = append(entries, domain.AgentAccessEntry{AgentID: agentID, UserID: u.ID, Effect: domain.AgentAccessAllow})
+	}
+	for _, u := range deny {
+		entries = append(entries, domain.AgentAccessEntry{AgentID: agentID, UserID: u.ID, Effect: domain.AgentAccessDeny})
+	}
+	if err := db.ReplaceAgentAccess(context.Background(), f.env.db, agentID, mode, entries); err != nil {
+		t.Fatalf("seed agent access: %v", err)
+	}
+}
+
+func agentIDSet(agents []domain.Agent) map[string]bool {
+	out := make(map[string]bool, len(agents))
+	for _, a := range agents {
+		out[a.ID] = true
+	}
+	return out
+}
+
+func TestCanUseAgentSemantics(t *testing.T) {
+	type testCase struct {
+		name    string
+		mode    string
+		allow   []string
+		deny    []string
+		userKey string
+		want    bool
+	}
+	cases := []testCase{
+		{name: "open allows active member", mode: domain.AgentAccessOpen, userKey: "member", want: true},
+		{name: "open denies blacklisted member", mode: domain.AgentAccessOpen, deny: []string{"member"}, userKey: "member", want: false},
+		{name: "open ignores other users allow", mode: domain.AgentAccessOpen, allow: []string{"bob"}, userKey: "member", want: true},
+		{name: "restricted allows whitelisted member", mode: domain.AgentAccessRestricted, allow: []string{"member"}, userKey: "member", want: true},
+		{name: "restricted denies member without entry", mode: domain.AgentAccessRestricted, userKey: "member", want: false},
+		{name: "restricted denies other whitelisted only", mode: domain.AgentAccessRestricted, allow: []string{"bob"}, userKey: "member", want: false},
+		{name: "deny wins over allow", mode: domain.AgentAccessRestricted, allow: []string{"member"}, deny: []string{"member"}, userKey: "member", want: false},
+		{name: "admin bypasses restricted deny", mode: domain.AgentAccessRestricted, deny: []string{"admin"}, userKey: "admin", want: true},
+		{name: "admin bypasses empty restricted", mode: domain.AgentAccessRestricted, userKey: "admin", want: true},
+		{name: "disabled member denied", mode: domain.AgentAccessOpen, userKey: "disabled", want: false},
+		{name: "disabled admin denied", mode: domain.AgentAccessOpen, userKey: "disabled_admin", want: false},
+		{name: "unknown user denied", mode: domain.AgentAccessOpen, userKey: "ghost", want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newAccessFixtures(t)
+			const agentID = "ag_acl_case"
+			f.seedAgent(t, agentID)
+			users := map[string]domain.User{
+				"member":         f.member,
+				"bob":            f.bob,
+				"admin":          f.env.admin,
+				"disabled":       f.disabled,
+				"disabled_admin": f.disabledAdmin,
+			}
+			resolve := func(keys []string) []domain.User {
+				out := make([]domain.User, 0, len(keys))
+				for _, key := range keys {
+					out = append(out, users[key])
+				}
+				return out
+			}
+			f.grant(t, agentID, tc.mode, resolve(tc.allow), resolve(tc.deny))
+
+			userID := "u_ghost"
+			if u, ok := users[tc.userKey]; ok {
+				userID = u.ID
+			}
+			got, err := f.env.svc.CanUseAgent(context.Background(), userID, agentID)
+			if err != nil {
+				t.Fatalf("CanUseAgent: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("CanUseAgent(%s) = %v, want %v", tc.userKey, got, tc.want)
+			}
+		})
+	}
+
+	t.Run("unknown agent denies", func(t *testing.T) {
+		f := newAccessFixtures(t)
+		got, err := f.env.svc.CanUseAgent(context.Background(), f.member.ID, "ag_missing")
+		if err != nil {
+			t.Fatalf("CanUseAgent: %v", err)
+		}
+		if got {
+			t.Fatal("unknown agent must not be usable")
+		}
+	})
+}
+
+func TestFilterAllowed(t *testing.T) {
+	f := newAccessFixtures(t)
+	ctx := context.Background()
+	f.seedAgent(t, "ag_open")
+	f.seedAgent(t, "ag_restricted_member")
+	f.seedAgent(t, "ag_restricted_bob")
+	f.grant(t, "ag_restricted_member", domain.AgentAccessRestricted, []domain.User{f.member}, nil)
+	f.grant(t, "ag_restricted_bob", domain.AgentAccessRestricted, []domain.User{f.bob}, nil)
+
+	all, err := f.env.svc.List(ctx)
+	if err != nil {
+		t.Fatalf("list agents: %v", err)
+	}
+	if len(all) != 3 {
+		t.Fatalf("seeded agents = %d, want 3", len(all))
+	}
+
+	memberAgents, err := f.env.svc.FilterAllowed(ctx, f.member.ID, all)
+	if err != nil {
+		t.Fatalf("filter member: %v", err)
+	}
+	if got := agentIDSet(memberAgents); len(got) != 2 || !got["ag_open"] || !got["ag_restricted_member"] {
+		t.Fatalf("member agents = %v, want open + restricted_member", got)
+	}
+
+	adminAgents, err := f.env.svc.FilterAllowed(ctx, f.env.admin.ID, all)
+	if err != nil {
+		t.Fatalf("filter admin: %v", err)
+	}
+	if len(adminAgents) != 3 {
+		t.Fatalf("admin agents = %d, want all 3", len(adminAgents))
+	}
+
+	for _, tc := range []struct {
+		name   string
+		userID string
+	}{
+		{name: "disabled user", userID: f.disabled.ID},
+		{name: "unknown user", userID: "u_ghost"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			agents, err := f.env.svc.FilterAllowed(ctx, tc.userID, all)
+			if err != nil {
+				t.Fatalf("filter: %v", err)
+			}
+			if len(agents) != 0 {
+				t.Fatalf("agents = %v, want none", agentIDSet(agents))
+			}
+		})
+	}
+
+	// A deny entry hides an open agent from the list as well.
+	f.grant(t, "ag_open", domain.AgentAccessOpen, nil, []domain.User{f.member})
+	memberAgents, err = f.env.svc.FilterAllowed(ctx, f.member.ID, all)
+	if err != nil {
+		t.Fatalf("filter after deny: %v", err)
+	}
+	if got := agentIDSet(memberAgents); len(got) != 1 || !got["ag_restricted_member"] {
+		t.Fatalf("member agents after deny = %v, want restricted_member only", got)
+	}
+}
+
+func TestSetAccessAndAccessPolicy(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	bob := testutil.SeedUser(t, env.db, domain.RoleMember)
+	const agentID = "ag_access_roundtrip"
+	seedAgentWithStatus(t, env.db, agentID, "ACL Agent", domain.AgentStatusOnline)
+
+	view, err := env.svc.AccessPolicy(ctx, agentID)
+	if err != nil {
+		t.Fatalf("access policy: %v", err)
+	}
+	if view.Mode != domain.AgentAccessOpen {
+		t.Fatalf("default mode = %q, want open", view.Mode)
+	}
+	if view.Allow == nil || view.Deny == nil || len(view.Allow) != 0 || len(view.Deny) != 0 {
+		t.Fatalf("default view = %+v, want empty non-nil lists", view)
+	}
+
+	// Whitespace and duplicates are normalized away.
+	if err := env.svc.SetAccess(ctx, env.actor(env.admin), agentID, AccessInput{
+		Mode:  domain.AgentAccessRestricted,
+		Allow: []string{"  " + env.member.ID + " ", env.member.ID, ""},
+		Deny:  []string{bob.ID},
+	}); err != nil {
+		t.Fatalf("set access: %v", err)
+	}
+
+	view, err = env.svc.AccessPolicy(ctx, agentID)
+	if err != nil {
+		t.Fatalf("access policy after set: %v", err)
+	}
+	if view.Mode != domain.AgentAccessRestricted {
+		t.Fatalf("mode = %q, want restricted", view.Mode)
+	}
+	if len(view.Allow) != 1 || view.Allow[0].ID != env.member.ID {
+		t.Fatalf("allow = %+v, want only member", view.Allow)
+	}
+	if got := view.Allow[0]; got.Name != env.member.Name || got.Role != env.member.Role ||
+		got.LarkOpenID != env.member.LarkOpenID || got.Status != env.member.Status {
+		t.Fatalf("allow brief = %+v, want the member labels", got)
+	}
+	if len(view.Deny) != 1 || view.Deny[0].ID != bob.ID {
+		t.Fatalf("deny = %+v, want only bob", view.Deny)
+	}
+
+	agent, err := env.svc.Get(ctx, agentID)
+	if err != nil {
+		t.Fatalf("get agent: %v", err)
+	}
+	if agent.AccessMode != domain.AgentAccessRestricted {
+		t.Fatalf("agent access_mode = %q, want restricted", agent.AccessMode)
+	}
+	if dto := env.svc.ToDTO(ctx, *agent, false); dto.AccessMode != domain.AgentAccessRestricted {
+		t.Fatalf("dto access_mode = %q, want restricted", dto.AccessMode)
+	}
+	// An agent with no mode value renders as open for clients.
+	if dto := env.svc.ToDTO(ctx, domain.Agent{}, false); dto.AccessMode != domain.AgentAccessOpen {
+		t.Fatalf("empty access_mode dto = %q, want open", dto.AccessMode)
+	}
+
+	// Setting the policy again replaces it completely.
+	if err := env.svc.SetAccess(ctx, env.actor(env.admin), agentID, AccessInput{Mode: domain.AgentAccessOpen}); err != nil {
+		t.Fatalf("reset access: %v", err)
+	}
+	view, err = env.svc.AccessPolicy(ctx, agentID)
+	if err != nil {
+		t.Fatalf("access policy after reset: %v", err)
+	}
+	if view.Mode != domain.AgentAccessOpen || len(view.Allow) != 0 || len(view.Deny) != 0 {
+		t.Fatalf("view after reset = %+v, want open without entries", view)
+	}
+
+	if _, err := env.svc.AccessPolicy(ctx, "ag_missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("AccessPolicy missing agent error = %v, want ErrNotFound", err)
+	}
+	if err := env.svc.SetAccess(ctx, env.actor(env.admin), "ag_missing", AccessInput{Mode: domain.AgentAccessOpen}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("SetAccess missing agent error = %v, want ErrNotFound", err)
+	}
+}
+
+func TestSetAccessAudit(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	bob := testutil.SeedUser(t, env.db, domain.RoleMember)
+	const agentID = "ag_access_audit"
+	seedAgentWithStatus(t, env.db, agentID, "Audit Agent", domain.AgentStatusOnline)
+
+	if err := env.svc.SetAccess(ctx, env.actor(env.admin), agentID, AccessInput{
+		Mode:  domain.AgentAccessRestricted,
+		Allow: []string{env.member.ID},
+		Deny:  []string{bob.ID},
+	}); err != nil {
+		t.Fatalf("set access: %v", err)
+	}
+
+	var event *audit.Event
+	for i := range env.recorder.events {
+		if env.recorder.events[i].Action == audit.ActionAgentAccessUpdate {
+			event = &env.recorder.events[i]
+		}
+	}
+	if event == nil {
+		t.Fatalf("agent.access.update audit event missing: %+v", env.recorder.events)
+	}
+	if event.TargetType != "agent" || event.TargetID != agentID {
+		t.Fatalf("audit target = %s/%s, want agent/%s", event.TargetType, event.TargetID, agentID)
+	}
+	if event.ActorUserID != env.admin.ID || event.Outcome != domain.AuditOutcomeSuccess {
+		t.Fatalf("audit actor/outcome = %s/%s", event.ActorUserID, event.Outcome)
+	}
+	var detail struct {
+		Mode         string   `json:"mode"`
+		AllowCount   int      `json:"allow_count"`
+		DenyCount    int      `json:"deny_count"`
+		AllowUserIDs []string `json:"allow_user_ids"`
+		DenyUserIDs  []string `json:"deny_user_ids"`
+	}
+	if err := json.Unmarshal([]byte(event.DetailJSON), &detail); err != nil {
+		t.Fatalf("decode audit detail %q: %v", event.DetailJSON, err)
+	}
+	if detail.Mode != domain.AgentAccessRestricted || detail.AllowCount != 1 || detail.DenyCount != 1 {
+		t.Fatalf("audit detail = %+v", detail)
+	}
+	if len(detail.AllowUserIDs) != 1 || detail.AllowUserIDs[0] != env.member.ID {
+		t.Fatalf("audit allow ids = %v", detail.AllowUserIDs)
+	}
+	if len(detail.DenyUserIDs) != 1 || detail.DenyUserIDs[0] != bob.ID {
+		t.Fatalf("audit deny ids = %v", detail.DenyUserIDs)
+	}
+}
+
+func TestHandlerAccessValidation(t *testing.T) {
+	env := newTestEnv(t)
+	const agentID = "ag_validation"
+	seedAgentWithStatus(t, env.db, agentID, "Validation Agent", domain.AgentStatusOnline)
+
+	tooMany := make([]string, 501)
+	for i := range tooMany {
+		tooMany[i] = fmt.Sprintf("u_bulk_%03d", i)
+	}
+	cases := []struct {
+		name        string
+		body        map[string]any
+		wantStatus  int
+		wantMessage string
+	}{
+		{
+			name:       "invalid mode",
+			body:       map[string]any{"mode": "everyone"},
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name:       "missing mode",
+			body:       map[string]any{"allow_user_ids": []string{env.member.ID}},
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name:        "same user in both lists",
+			body:        map[string]any{"mode": "restricted", "allow_user_ids": []string{env.member.ID}, "deny_user_ids": []string{env.member.ID}},
+			wantStatus:  http.StatusBadRequest,
+			wantMessage: "同一用户不能同时出现在白名单和黑名单中",
+		},
+		{
+			name:       "unknown user",
+			body:       map[string]any{"mode": "restricted", "allow_user_ids": []string{"u_missing"}},
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name:       "too many allow entries",
+			body:       map[string]any{"mode": "restricted", "allow_user_ids": tooMany},
+			wantStatus: http.StatusBadRequest,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := doJSON(t, env.mux, env.admin, http.MethodPut, "/api/agents/"+agentID+"/access", tc.body)
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("status = %d, want %d body=%s", rec.Code, tc.wantStatus, rec.Body.String())
+			}
+			if tc.wantMessage != "" {
+				if got := testutil.ReadEnvelope(t, rec).Message; got != tc.wantMessage {
+					t.Fatalf("message = %q, want %q", got, tc.wantMessage)
+				}
+			}
+		})
+	}
+
+	// Every rejected request must leave the stored policy untouched.
+	view, err := env.svc.AccessPolicy(context.Background(), agentID)
+	if err != nil {
+		t.Fatalf("access policy: %v", err)
+	}
+	if view.Mode != domain.AgentAccessOpen || len(view.Allow) != 0 || len(view.Deny) != 0 {
+		t.Fatalf("policy after rejected writes = %+v, want open/none", view)
+	}
+
+	rec := doJSON(t, env.mux, env.admin, http.MethodPut, "/api/agents/ag_missing/access", map[string]any{"mode": "open"})
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown agent status = %d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestHandlerListAndGetRespectACL(t *testing.T) {
+	f := newAccessFixtures(t)
+	f.seedAgent(t, "ag_member_ok")
+	f.seedAgent(t, "ag_bob_only")
+	f.seedAgent(t, "ag_member_denied")
+	f.grant(t, "ag_bob_only", domain.AgentAccessRestricted, []domain.User{f.bob}, nil)
+	f.grant(t, "ag_member_denied", domain.AgentAccessOpen, nil, []domain.User{f.member})
+
+	t.Run("member list is filtered", func(t *testing.T) {
+		rec := doJSON(t, f.env.mux, f.member, http.MethodGet, "/api/agents", nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+		}
+		var list []AgentDTO
+		decodeEnvelopeData(t, rec, &list)
+		got := make(map[string]string, len(list))
+		for _, dto := range list {
+			got[dto.ID] = dto.AccessMode
+		}
+		if len(got) != 1 || got["ag_member_ok"] != domain.AgentAccessOpen {
+			t.Fatalf("member list = %v, want only ag_member_ok/open", got)
+		}
+	})
+
+	t.Run("admin list sees every agent with mode", func(t *testing.T) {
+		rec := doJSON(t, f.env.mux, f.env.admin, http.MethodGet, "/api/agents", nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+		}
+		var list []AgentDTO
+		decodeEnvelopeData(t, rec, &list)
+		got := make(map[string]string, len(list))
+		for _, dto := range list {
+			got[dto.ID] = dto.AccessMode
+		}
+		if len(got) != 3 {
+			t.Fatalf("admin list = %v, want 3 agents", got)
+		}
+		if got["ag_bob_only"] != domain.AgentAccessRestricted || got["ag_member_ok"] != domain.AgentAccessOpen {
+			t.Fatalf("access_mode values = %v", got)
+		}
+	})
+
+	t.Run("member get restricted agent is forbidden", func(t *testing.T) {
+		rec := doJSON(t, f.env.mux, f.member, http.MethodGet, "/api/agents/ag_bob_only", nil)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+		}
+		if msg := testutil.ReadEnvelope(t, rec).Message; msg != "无权访问该 Agent" {
+			t.Fatalf("message = %q", msg)
+		}
+	})
+
+	t.Run("member get denied open agent is forbidden", func(t *testing.T) {
+		rec := doJSON(t, f.env.mux, f.member, http.MethodGet, "/api/agents/ag_member_denied", nil)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("member get allowed agent succeeds", func(t *testing.T) {
+		rec := doJSON(t, f.env.mux, f.member, http.MethodGet, "/api/agents/ag_member_ok", nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("admin get restricted agent succeeds", func(t *testing.T) {
+		rec := doJSON(t, f.env.mux, f.env.admin, http.MethodGet, "/api/agents/ag_bob_only", nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+		}
+	})
+}
+
+func TestHandlerAccessEndpoints(t *testing.T) {
+	env := newTestEnv(t)
+	bob := testutil.SeedUser(t, env.db, domain.RoleMember)
+	const agentID = "ag_handler_acl"
+	seedAgentWithStatus(t, env.db, agentID, "Handler ACL", domain.AgentStatusOnline)
+	path := "/api/agents/" + agentID + "/access"
+
+	t.Run("members cannot read or write the policy", func(t *testing.T) {
+		for _, method := range []string{http.MethodGet, http.MethodPut} {
+			var body any
+			if method == http.MethodPut {
+				body = map[string]any{"mode": "restricted"}
+			}
+			rec := doJSON(t, env.mux, env.member, method, path, body)
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("%s status = %d, want 403", method, rec.Code)
+			}
+		}
+	})
+
+	t.Run("admin reads the default policy", func(t *testing.T) {
+		rec := doJSON(t, env.mux, env.admin, http.MethodGet, path, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+		}
+		var view AccessView
+		decodeEnvelopeData(t, rec, &view)
+		if view.Mode != domain.AgentAccessOpen || len(view.Allow) != 0 || len(view.Deny) != 0 {
+			t.Fatalf("default view = %+v", view)
+		}
+	})
+
+	t.Run("admin updates the policy and it takes effect", func(t *testing.T) {
+		rec := doJSON(t, env.mux, env.admin, http.MethodPut, path, map[string]any{
+			"mode":           "restricted",
+			"allow_user_ids": []string{" " + env.member.ID + " ", env.member.ID},
+			"deny_user_ids":  []string{bob.ID},
+		})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+		}
+		var view AccessView
+		decodeEnvelopeData(t, rec, &view)
+		if view.Mode != domain.AgentAccessRestricted {
+			t.Fatalf("mode = %q", view.Mode)
+		}
+		if len(view.Allow) != 1 || view.Allow[0].ID != env.member.ID || view.Allow[0].Name != env.member.Name {
+			t.Fatalf("allow = %+v", view.Allow)
+		}
+		if len(view.Deny) != 1 || view.Deny[0].ID != bob.ID {
+			t.Fatalf("deny = %+v", view.Deny)
+		}
+
+		if rec := doJSON(t, env.mux, env.member, http.MethodGet, "/api/agents/"+agentID, nil); rec.Code != http.StatusOK {
+			t.Fatalf("allowed member get status = %d body=%s", rec.Code, rec.Body.String())
+		}
+		if rec := doJSON(t, env.mux, bob, http.MethodGet, "/api/agents/"+agentID, nil); rec.Code != http.StatusForbidden {
+			t.Fatalf("denied member get status = %d", rec.Code)
+		}
+	})
+
+	t.Run("switching back to open honours deny entries", func(t *testing.T) {
+		rec := doJSON(t, env.mux, env.admin, http.MethodPut, path, map[string]any{
+			"mode":          "open",
+			"deny_user_ids": []string{env.member.ID},
+		})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+		}
+		if rec := doJSON(t, env.mux, env.member, http.MethodGet, "/api/agents/"+agentID, nil); rec.Code != http.StatusForbidden {
+			t.Fatalf("denied member get status = %d", rec.Code)
+		}
+		rec = doJSON(t, env.mux, env.member, http.MethodGet, "/api/agents", nil)
+		var list []AgentDTO
+		decodeEnvelopeData(t, rec, &list)
+		if len(list) != 0 {
+			t.Fatalf("member list = %+v, want empty", list)
+		}
+		if rec := doJSON(t, env.mux, bob, http.MethodGet, "/api/agents/"+agentID, nil); rec.Code != http.StatusOK {
+			t.Fatalf("other member get status = %d", rec.Code)
+		}
+	})
 }

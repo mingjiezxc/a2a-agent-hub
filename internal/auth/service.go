@@ -360,6 +360,45 @@ func (s *Service) ListUsers(ctx context.Context) ([]domain.User, error) {
 	return db.ListUsers(ctx, s.db)
 }
 
+const (
+	defaultUserSearchLimit = 200
+	maxUserSearchLimit     = 500
+)
+
+// SearchUsers returns hub users for the admin access picker. query matches the
+// name, email or Lark open_id case-insensitively; limit defaults to 200 and is
+// capped at 500.
+func (s *Service) SearchUsers(ctx context.Context, query string, limit int) ([]domain.UserBrief, error) {
+	users, err := db.ListUsers(ctx, s.db)
+	if err != nil {
+		return nil, err
+	}
+	if limit <= 0 {
+		limit = defaultUserSearchLimit
+	}
+	if limit > maxUserSearchLimit {
+		limit = maxUserSearchLimit
+	}
+	query = strings.ToLower(strings.TrimSpace(query))
+	items := make([]domain.UserBrief, 0, limit)
+	for _, user := range users {
+		if query != "" && !matchesUserQuery(user, query) {
+			continue
+		}
+		items = append(items, domain.Brief(user))
+		if len(items) >= limit {
+			break
+		}
+	}
+	return items, nil
+}
+
+func matchesUserQuery(user domain.User, query string) bool {
+	return strings.Contains(strings.ToLower(user.Name), query) ||
+		strings.Contains(strings.ToLower(user.Email), query) ||
+		strings.Contains(strings.ToLower(user.LarkOpenID), query)
+}
+
 // UpsertOAuthUser creates or refreshes a user from a successful Lark OAuth
 // login. The first OAuth login becomes admin when the hub has no admin yet;
 // configured allowlists always win. The second return value reports whether an

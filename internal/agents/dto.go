@@ -20,6 +20,7 @@ type AgentDTO struct {
 	Transport       string          `json:"transport"`
 	Status          string          `json:"status"`
 	StatusDetail    string          `json:"status_detail"`
+	AccessMode      string          `json:"access_mode"`
 	AuthType        string          `json:"auth_type"`
 	AuthHeaderName  string          `json:"auth_header_name"`
 	HasAuth         bool            `json:"has_auth"`
