@@ -10,8 +10,8 @@ fixtures (`cmd/dev-agent`, `cmd/dev-mcp`) and the MCP client CLI
 |---|---|---|
 | `tests/dev-agent.spec.ts` | no | A2A 1.0 card, streaming deltas, fixed usage/tool metadata, `input_required` + resume, `/error`, cancellation |
 | `tests/dev-mcp.spec.ts` | no | Streamable HTTP MCP `echo`/`add` via `mcp-smoke` (list, call, error exits) |
-| `tests/hub.spec.ts` | no | **14 API cases**: dev login → add agent (card resolved) → SSE chat (delta/usage/tool/done) → persisted message → create PAT → `mcp-smoke` on `/mcp` (list/card/send_message) → audit rows → usage summary → unauthenticated 401 → MCP smoke binary; plus the ACL/bindings regressions: **lark bindings round-trip** (create `enabled:false`, console PATCH body with `app_id`/`agent_ids`/`brand`, clear bindings, enable-without-bindings 400, no real WS), **agent access lists round-trip** (restricted + allow admin, GET readback, overlap 400), **user picker** (`GET /api/users` items contain the admin), **audit `agent.access.update`** |
-| `tests/console.spec.ts` | yes, `E2E_UI=1` | Full console page audit: every route (`/`, `/agents`, `/agents/:id`, `/lark`, `/credentials`, `/audit`, `/observability`, `/settings`, unknown → 404 page) renders with no `pageerror`/`console.error`; anonymous routes redirect to `/login`; agents create/edit/delete; chat send/rename/delete; fake Lark app edit-save through PATCH with multi-agent bindings and test-message error surfacing; access panel save (`PUT .../access`) plus the `受限` badge on `/agents`; credentials create/reveal/revoke; audit filter + CSV export sync; observability preset windows; settings theme + health |
+| `tests/hub.spec.ts` | no | **16 API cases**: dev login → add agent (card resolved) → SSE chat (delta/usage/tool/done) → persisted message → create PAT → `mcp-smoke` on `/mcp` (list/card/send_message) → audit rows → usage summary → unauthenticated 401 → MCP smoke binary; plus the ACL/bindings regressions: **lark bindings round-trip** (create `enabled:false`, console PATCH body with `app_id`/`agent_ids`/`brand`, clear bindings, enable-without-bindings 400, no real WS), **agent access lists round-trip** (restricted + allow admin, GET readback, overlap 400), **user picker** (`GET /api/users` items contain the admin), **user groups drive the agent ACL** (create default group with a member, group entries round-trip, same-group-in-both-lists 400, a fresh dev user joins the default group on creation, delete cascades), **user management** (role promote/demote, disable revokes the target session, self-demotion 400, invalid role 400, unknown user 404), **audit `agent.access.update`** |
+| `tests/console.spec.ts` | yes, `E2E_UI=1` | Full console page audit: every route (`/`, `/agents`, `/agents/:id`, `/lark`, `/credentials`, `/groups`, `/users`, `/audit`, `/observability`, `/settings`, unknown → 404 page) renders with no `pageerror`/`console.error`; anonymous routes redirect to `/login`; agents create/edit/delete; chat send/rename/delete; fake Lark app edit-save through PATCH with multi-agent bindings and test-message error surfacing; access panel save (`PUT .../access`, including `allow_group_ids`) plus the `受限` badge on `/agents`; **user group lifecycle** (create with the default flag and a member, assign the group to an agent allow list, delete it with the cascade warning); credentials create/reveal/revoke; audit filter + CSV export sync; observability preset windows; settings theme + health |
 | `tests/hub-ui.spec.ts` | yes | SPA shell serves and renders the app root without page errors; authenticated route smoke for `/agents`, `/credentials`, `/audit` (`E2E_UI=1`) |
 
 The API workflow tests call the documented HTTP API with Playwright's request
@@ -21,6 +21,12 @@ skips when Chromium is absent, so `pnpm test` stays green on machines without a
 browser (the API suites still run).
 
 ## Access-control coverage boundary
+
+Group membership is the authorization unit for default groups: a fresh dev
+login is created once per run (the dev-login endpoint is rate limited) and the
+suite asserts it joined the default group; member-level gating of an agent stays
+with the Go/Vitest suites below.
+
 
 Browser E2E runs as a dev-login **admin**, and admins bypass the per-agent ACL.
 Member gating (403 responses, hidden navigation, revoked-agent composer state)
@@ -39,7 +45,7 @@ tenant (DM the bot, switch agents, and deny a member) before a release.
 cd e2e
 pnpm install                            # once
 # PG-backed run (required): E2E_DATABASE_URL points at a disposable PG database
-E2E_DATABASE_URL="$(genc dec ../.deploy/pg_e2e_dsn.genc)" pnpm test
+E2E_DATABASE_URL="$(genc dec - < ../.deploy/pg_e2e_dsn.genc)" pnpm test
 pnpm exec playwright install chromium   # only if ~/.cache/ms-playwright has none
 pnpm test                               # API + fixture suite (no browser needed)
 E2E_UI=1 pnpm test                      # add the console page audit + authenticated UI smoke

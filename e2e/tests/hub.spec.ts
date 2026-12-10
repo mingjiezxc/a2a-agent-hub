@@ -43,6 +43,19 @@ function mutateWith(
   return method === 'PATCH' ? api.patch(path, options) : api.put(path, options)
 }
 
+/** Opens an independent admin session for a fresh dev user. */
+async function playwrightRequest(playwright: any, user: { name: string }) {
+  const context = await playwright.request.newContext({ baseURL: hubURL })
+  const login = await context.post('/api/auth/dev-login', { data: user })
+  if (login.status() >= 400) {
+    const text = await login.text()
+    await context.dispose()
+    throw new Error(`dev login failed: ${login.status()} ${text}`)
+  }
+  const me = await data(await context.get('/api/me'))
+  return { api: context, userId: me.user.id as string, dispose: async () => { await context.dispose() } }
+}
+
 /** Reads the envelope without throwing, for 4xx assertions. */
 async function envelope(res: APIResponse) {
   const text = await res.text()
@@ -68,12 +81,14 @@ test.describe.serial('hub end-to-end workflow', () => {
   let token = ''
   let myUserId = ''
   let larkAppId = ''
+  let managed: { api: APIRequestContext; userId: string; dispose: () => Promise<void> } | null = null
 
   test.beforeAll(async ({ playwright }) => {
     api = await playwright.request.newContext({ baseURL: hubURL })
   })
 
   test.afterAll(async () => {
+    await managed?.dispose()
     await api?.dispose()
   })
 
@@ -448,6 +463,135 @@ test.describe.serial('hub end-to-end workflow', () => {
 
     const all = await data(await api.get('/api/users'))
     expect(all.items.some((u: any) => u.id === myUserId)).toBe(true)
+  })
+
+  test('user groups drive the agent ACL and receive new users', async ({ playwright }) => {
+    // A group the current admin belongs to, marked default: every newly created
+    // user joins it, which is how a fresh Feishu user is authorized.
+    const created = await api.post('/api/groups', {
+      data: {
+        name: `E2E Access Group ${Date.now()}`,
+        description: 'created by e2e',
+        is_default: true,
+        member_ids: [myUserId],
+      },
+      headers: { 'X-CSRF-Token': csrf },
+    })
+    expect(created.status(), await created.text()).toBe(201)
+    const group = await data(created)
+    expect(group.is_default).toBe(true)
+    expect(group.member_count).toBe(1)
+    expect(group.members.map((member: any) => member.id)).toContain(myUserId)
+
+    // Group entries round-trip through the agent ACL.
+    const restricted = await mutateWith(api, csrf, 'PUT', `/api/agents/${agentId}/access`, {
+      mode: 'restricted',
+      allow_user_ids: [],
+      deny_user_ids: [],
+      allow_group_ids: [group.id],
+      deny_group_ids: [],
+    })
+    expect(restricted.status(), await restricted.text()).toBe(200)
+    const view = await data(restricted)
+    expect(view.allow).toEqual([])
+    expect(view.allow_groups.map((item: any) => item.id)).toEqual([group.id])
+    expect(view.allow_groups[0].name).toBe(group.name)
+    expect(view.allow_groups[0].member_count).toBe(1)
+    expect(view.deny_groups).toEqual([])
+
+    const readback = await data(await api.get(`/api/agents/${agentId}/access`))
+    expect(readback.allow_groups.map((item: any) => item.id)).toEqual([group.id])
+
+    // The same group in both lists is rejected with the documented message.
+    const conflict = await mutateWith(api, csrf, 'PUT', `/api/agents/${agentId}/access`, {
+      mode: 'restricted',
+      allow_user_ids: [],
+      deny_user_ids: [],
+      allow_group_ids: [group.id],
+      deny_group_ids: [group.id],
+    })
+    const conflictBody = await envelope(conflict)
+    expect(conflictBody.status).toBe(400)
+    expect(conflictBody.message).toBe('同一用户组不能同时出现在白名单和黑名单中')
+
+    // A brand-new user joins the default group on creation. One extra dev login
+    // is shared with the user-management case below (the login endpoint is
+    // rate limited).
+    if (!managed) managed = await playwrightRequest(playwright, { name: 'E2E Managed User' })
+    const detail = await data(await api.get(`/api/groups/${group.id}`))
+    expect(detail.members.map((member: any) => member.id)).toContain(managed.userId)
+
+    // Restore the fixture: open policy, then delete the group.
+    const restored = await mutateWith(api, csrf, 'PUT', `/api/agents/${agentId}/access`, {
+      mode: 'open',
+      allow_user_ids: [],
+      deny_user_ids: [],
+      allow_group_ids: [],
+      deny_group_ids: [],
+    })
+    expect(restored.status(), await restored.text()).toBe(200)
+    const deleted = await api.delete(`/api/groups/${group.id}`, {
+      headers: { 'X-CSRF-Token': csrf },
+    })
+    expect(deleted.status(), await deleted.text()).toBe(200)
+    expect((await data(deleted)).deleted).toBe(true)
+    expect((await api.get(`/api/groups/${group.id}`)).status()).toBe(404)
+  })
+
+  test('user management changes role and status', async () => {
+    expect(managed, 'the group case creates the managed user').toBeTruthy()
+    const outsider = managed!
+    {
+      // Promote and demote.
+      const promote = await api.patch(`/api/users/${outsider.userId}`, {
+        data: { role: 'admin' },
+        headers: { 'X-CSRF-Token': csrf },
+      })
+      expect(promote.status(), await promote.text()).toBe(200)
+      expect((await data(promote)).role).toBe('admin')
+      const demote = await api.patch(`/api/users/${outsider.userId}`, {
+        data: { role: 'member' },
+        headers: { 'X-CSRF-Token': csrf },
+      })
+      expect(demote.status(), await demote.text()).toBe(200)
+      expect((await data(demote)).role).toBe('member')
+
+      // Disabling revokes the target's live session immediately.
+      const disable = await api.patch(`/api/users/${outsider.userId}`, {
+        data: { status: 'disabled' },
+        headers: { 'X-CSRF-Token': csrf },
+      })
+      expect(disable.status(), await disable.text()).toBe(200)
+      expect((await data(disable)).status).toBe('disabled')
+      expect((await outsider.api.get('/api/me')).status()).toBe(401)
+
+      const enable = await api.patch(`/api/users/${outsider.userId}`, {
+        data: { status: 'active' },
+        headers: { 'X-CSRF-Token': csrf },
+      })
+      expect(enable.status(), await enable.text()).toBe(200)
+      expect((await data(enable)).status).toBe('active')
+
+      // Admins cannot remove their own access.
+      const selfDemote = await api.patch(`/api/users/${myUserId}`, {
+        data: { role: 'member' },
+        headers: { 'X-CSRF-Token': csrf },
+      })
+      const selfBody = await envelope(selfDemote)
+      expect(selfBody.status).toBe(400)
+      expect(selfBody.message).toBe('不能取消自己的管理员权限或禁用自己')
+
+      // Invalid input and unknown users.
+      const badRole = await api.patch(`/api/users/${outsider.userId}`, {
+        data: { role: 'owner' },
+        headers: { 'X-CSRF-Token': csrf },
+      })
+      expect(badRole.status()).toBe(400)
+      expect((await api.patch('/api/users/u_missing', {
+        data: { role: 'member' },
+        headers: { 'X-CSRF-Token': csrf },
+      })).status()).toBe(404)
+    }
   })
 
   test('audit records the agent access update', async () => {

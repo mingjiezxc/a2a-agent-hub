@@ -28,6 +28,8 @@ function sectionTitle(pathname: string): string {
   if (pathname === '/agents') return 'Agents'
   if (pathname === '/lark') return '飞书应用'
   if (pathname === '/credentials') return '访问令牌'
+  if (pathname === '/groups') return '用户组'
+  if (pathname === '/users') return '用户'
   if (pathname === '/audit') return '审计日志'
   if (pathname === '/observability') return '可观测'
   if (pathname === '/settings') return '设置'

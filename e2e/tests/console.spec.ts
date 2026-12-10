@@ -208,6 +208,8 @@ test.describe.serial('console page audit', () => {
       `/agents/${baseAgentId}`,
       '/lark',
       '/credentials',
+      '/groups',
+      '/users',
       '/audit',
       '/observability',
       '/settings',
@@ -349,6 +351,85 @@ test.describe.serial('console page audit', () => {
     })
     expect(restore.status(), await restore.text()).toBe(200)
 
+    expect(errors).toEqual([])
+  })
+
+  test('creates a group, grants it access and deletes it', async ({ page }) => {
+    await authenticate(page)
+    const errors = collectPageErrors(page)
+    const groupName = `E2E 组 ${Date.now()}`
+
+    await page.goto('/groups')
+    await expect(page.getByRole('heading', { name: '用户组', exact: true })).toBeVisible()
+    await page.getByRole('button', { name: '新建用户组' }).first().click()
+    const dialog = page.getByRole('dialog')
+    await dialog.getByLabel('名称').fill(groupName)
+    await dialog.getByLabel('新用户默认加入').click()
+    await dialog.getByLabel('搜索成员').fill(adminName)
+    await dialog.getByRole('button', { name: `添加 ${adminName}` }).click()
+
+    const created = page.waitForResponse(
+      (response) =>
+        response.request().method() === 'POST' && response.url().endsWith('/api/groups'),
+    )
+    await dialog.getByRole('button', { name: '保存' }).click()
+    const createdResponse = await created
+    expect(createdResponse.status(), await createdResponse.text()).toBe(201)
+    const group = (await createdResponse.json()).data
+    expect(group.name).toBe(groupName)
+    expect(group.is_default).toBe(true)
+    expect(group.members.map((member: any) => member.id)).toContain(adminUserId)
+    await expect(page.getByText('用户组已创建', { exact: true })).toBeVisible()
+    await expect(page.getByText(groupName).first()).toBeVisible()
+
+    // Assign the group to the agent allow list from the access panel.
+    await page.goto(`/agents/${baseAgentId}`)
+    await page.getByRole('tab', { name: '访问控制' }).click()
+    await page.getByRole('radio', { name: /受限/ }).check()
+    await page.getByLabel('搜索用户组加入白名单').fill(groupName)
+    await page.getByRole('button', { name: `添加 ${groupName} 到组白名单` }).click()
+    const putResponse = page.waitForResponse(
+      (response) =>
+        response.request().method() === 'PUT' &&
+        response.url().includes(`/api/agents/${baseAgentId}/access`),
+    )
+    await page.getByRole('button', { name: '保存访问控制' }).click()
+    const saved = await putResponse
+    expect(saved.status(), await saved.text()).toBe(200)
+    expect(saved.request().postDataJSON()).toEqual({
+      mode: 'restricted',
+      allow_user_ids: [],
+      deny_user_ids: [],
+      allow_group_ids: [group.id],
+      deny_group_ids: [],
+    })
+
+    // Deleting the group warns about the agents that reference it.
+    await page.goto('/groups')
+    await page.getByRole('button', { name: `删除用户组 ${groupName}` }).click()
+    const confirm = page.getByRole('dialog')
+    await expect(confirm.getByText(/1 个 Agent/).first()).toBeVisible()
+    const deleteResponse = page.waitForResponse(
+      (response) =>
+        response.request().method() === 'DELETE' &&
+        response.url().includes(`/api/groups/${group.id}`),
+    )
+    await confirm.getByRole('button', { name: '删除' }).click()
+    expect((await deleteResponse).status()).toBe(200)
+    await expect(page.getByText(groupName)).toHaveCount(0)
+
+    // Restore the fixture: the group is gone, the agent must stay open.
+    const restore = await api.put(`/api/agents/${baseAgentId}/access`, {
+      data: {
+        mode: 'open',
+        allow_user_ids: [],
+        deny_user_ids: [],
+        allow_group_ids: [],
+        deny_group_ids: [],
+      },
+      headers: { 'X-CSRF-Token': csrf },
+    })
+    expect(restore.status(), await restore.text()).toBe(200)
     expect(errors).toEqual([])
   })
 
