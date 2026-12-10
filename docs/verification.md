@@ -293,3 +293,68 @@ were added:
    browser checks were not run in this step.
 3. Full `go test -race ./...`, `make web` and the Docker image build are the
    final T10 gates and were not rerun here.
+
+## T10 final gate, CSP fix and OCR closure (2026-12-10)
+
+This section supersedes the "not run" notes above. Change set: T1 `5d6a62c`,
+T2 `fca447e`, T3 `f628285`, T4 `1a5236a`, T5 `716b9e1`, T6 `30af2a1`,
+T7 `077d9d7`, T8 `fa5895d`, T9a `b64dbf4`/`100bcd5`/`bd59145`, T9b `ddb2fde`,
+docs `6cba87b`/`8d5de8b`/`004dda9`/`f2ee9b3`, plus the final fixes below.
+
+### Fixes found by the final gates
+
+| commit | fix |
+|---|---|
+| `298cd84` | `fix(web): load theme boot script without inline CSP` — the inline theme bootstrap in `web/index.html` was blocked by `script-src 'self'`, producing a `console.error` on every page (caught by the new route matrix). Moved to same-origin `web/public/theme-boot.js`, kept the pre-paint theme and the strict CSP, rebuilt `internal/webui/dist`. |
+| `3ac457e`, `7b36190`, `fb18c6b` | Playwright strict-mode locator fixes (duplicate toast live-region nodes; audit action label also matched a hidden `<option>`). |
+| `b070965` | OCR findings: MCP edit no longer pre-fills `headerName=Authorization` (a custom header is preserved unless name **and** value are supplied); `AgentAccessForm` gets `key={agentId}` so switching agents resets stale ACL state. |
+| `1451d34` | OCR finding: Lark `availableAgents` now uses one `Agents.List` + one `Access.FilterAllowed` instead of per-bound-agent `Get`/`CanUseAgent` (about 3N → 4 DB round-trips per message; N=50 is 150 → 4). Tests assert one batched call, binding order, and fail-closed on filter errors. |
+
+### Final automated gates
+
+| gate | command | result |
+|---|---|---|
+| Go format | `gofmt -l` over changed `*.go` | clean |
+| Go vet | `go vet ./...` | clean |
+| Go race tests | `go test -race -count=1 ./...` | all packages ok (lark 9.8s, agents, auth, chat, mcp, db included) |
+| Web lint/typecheck/tests | `make web-check` | lint+typecheck clean; **10 files / 54 tests passed** |
+| Web build | `make web` then `make build` | embedded dist rebuilt; `bin/a2a-agent-hub` 44 MB |
+| Full Playwright | `cd e2e && E2E_UI=1 pnpm test` | **37 passed (38.6s)**: console 11, hub API 14, dev-agent 5, dev-mcp 5, hub-ui 2 |
+| Console route matrix | inside the suite | `/`, `/agents`, `/agents/:id`, `/lark`, `/credentials`, `/audit`, `/observability`, `/settings`, unknown route: no `pageerror`/`console.error` |
+
+The console page matrix and ACL/binding browser assertions are also recorded in
+`docs/page-audit.md`.
+
+### OCR review and finding dispositions
+
+Run: `ocr review --from bf570c3 --to HEAD --audience agent` (43 files scanned).
+The review produced its findings, then failed only at **session finalization**
+because `OCR_HOME=/root/workspace/.ocr-home` is read-only in this sandbox
+(`create session writer: open session lock ... read-only file system`). This is
+environmental, not a review failure. A rerun with a writable `OCR_HOME` could
+not resolve the LLM endpoint because this deployment's provider config
+(`custom_providers.llm.api_key_cmd`) is tied to the default OCR home; the
+review content below is from the completed scan.
+
+| finding | disposition |
+|---|---|
+| MCP edit pre-filled `Authorization`, could silently replace a custom header | **fixed** `b070965` + regression test |
+| `AgentAccessForm` did not reset when the selected agent changed | **fixed** `b070965` + regression test |
+| Lark `availableAgents` N+1 DB lookups per message | **fixed** `1451d34` + batching/fail-closed tests |
+| Create with omitted `enabled` + no bindings is stored as an enabled draft | **accepted by design** (approved plan §T5): `enabled` records intent; an unbound app never starts, shows `error`「未绑定 Agent，机器人不会启动」, and the console disables 启用. No routing or security impact. |
+| Clearing all bindings while enabled returns 200 plus an `error` status | **accepted by design** (approved plan §T5): clearing bindings is a valid configuration edit; the bot stops (`ErrNoBoundAgent` on restart) and routes nothing. Explicit `enabled:true` and `/enable` still return 400. |
+
+No unresolved OCR Error/Warning remains after the fixes above; the two accepted
+items are intentional product semantics and are covered by tests.
+
+### Residual gaps (manual / out of scope)
+
+- Real Lark long-connection behaviour needs a human check before release: DM
+  `/agents`, switch with `/agent`, and confirm a denied member receives the
+  no-access reply. Logic is covered by `internal/lark` tests.
+- Docker image build was not rerun in this session; `make build` produced the
+  binary and the embedded web assets.
+- **Deploy note:** the existing online Lark app is likely unbound. Bind it
+  before rolling out this binary (`PATCH /api/lark/apps/{id}` with
+  `{"default_agent_id":"ag_..."}` on the old API, or immediately in the new
+  UI), otherwise the bot will not start until rebound.
