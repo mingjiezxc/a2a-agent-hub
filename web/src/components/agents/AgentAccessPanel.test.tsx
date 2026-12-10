@@ -12,6 +12,8 @@ import { jsonResponse, renderWithProviders, urlOf } from '../../test/harness'
 const ZHANG = {
   id: 'u_1',
   open_id: 'ou_zhang',
+  union_id: '',
+  lark_user_id: '',
   name: '张三',
   email: 'zhangsan@example.com',
   avatar_url: '',
@@ -24,6 +26,8 @@ const ZHANG = {
 const LI = {
   id: 'u_2',
   open_id: 'ou_li',
+  union_id: '',
+  lark_user_id: '',
   name: '李四',
   email: 'lisi@example.com',
   avatar_url: '',
@@ -36,10 +40,54 @@ const LI = {
 const WANG = {
   id: 'u_3',
   open_id: 'ou_wang',
+  union_id: '',
+  lark_user_id: '',
   name: '王五',
   email: 'wangwu@example.com',
   avatar_url: '',
   role: 'admin',
+  source: 'lark',
+  status: 'active',
+  created_at: '2026-12-01T00:00:00Z',
+  last_login_at: null,
+}
+const EMAIL_ONLY_USER = {
+  id: 'u_4',
+  open_id: 'ou_hidden_email',
+  union_id: '',
+  lark_user_id: '',
+  name: '',
+  email: 'zhaoliu@example.com',
+  avatar_url: '',
+  role: 'member',
+  source: 'lark',
+  status: 'active',
+  created_at: '2026-12-01T00:00:00Z',
+  last_login_at: null,
+}
+const UNION_ONLY_USER = {
+  id: 'u_5',
+  open_id: 'ou_hidden_union',
+  union_id: 'on_union_5',
+  lark_user_id: 'ou_lark_5',
+  name: '',
+  email: '',
+  avatar_url: '',
+  role: 'member',
+  source: 'lark',
+  status: 'active',
+  created_at: '2026-12-01T00:00:00Z',
+  last_login_at: null,
+}
+const LARK_ID_ONLY_USER = {
+  id: 'u_6',
+  open_id: 'ou_hidden_lark',
+  union_id: '',
+  lark_user_id: 'ou_lark_6',
+  name: '',
+  email: '',
+  avatar_url: '',
+  role: 'member',
   source: 'lark',
   status: 'active',
   created_at: '2026-12-01T00:00:00Z',
@@ -186,6 +234,43 @@ describe('AgentAccessPanel', () => {
 
     await waitFor(() => expect(screen.getByRole('radio', { name: /开放/ })).toBeChecked())
     expect(screen.queryByRole('button', { name: '移出白名单 张三' })).not.toBeInTheDocument()
+  })
+
+  it('labels users by name, email or union id instead of open_id', async () => {
+    stubFetch((input, init) => {
+      const url = urlOf(input)
+      const method = init?.method ?? 'GET'
+      if (method === 'GET' && url.includes('/api/agents/ag_1/access')) {
+        return jsonResponse({ mode: 'restricted', allow: [], deny: [] })
+      }
+      if (method === 'GET' && url.includes('/api/users')) {
+        return jsonResponse({
+          items: [EMAIL_ONLY_USER, UNION_ONLY_USER, LARK_ID_ONLY_USER],
+          total: 3,
+        })
+      }
+      throw new Error(`unhandled ${method} ${url}`)
+    })
+
+    renderWithProviders(<AgentAccessPanel agentId="ag_1" />)
+
+    const allowSearch = await screen.findByLabelText('搜索用户加入白名单')
+    expect(allowSearch).toHaveAttribute('placeholder', '姓名 / 邮箱 / Union ID')
+    fireEvent.change(allowSearch, { target: { value: 'u' } })
+
+    expect(
+      await screen.findByRole('button', { name: '添加 zhaoliu@example.com 到白名单' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: '添加 on_union_5 到白名单' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: '添加 ou_lark_6 到白名单' }),
+    ).toBeInTheDocument()
+    // open_id is no longer treated as an identity anywhere in the picker.
+    expect(screen.queryByText('ou_hidden_email')).not.toBeInTheDocument()
+    expect(screen.queryByText('ou_hidden_union')).not.toBeInTheDocument()
+    expect(screen.queryByText('ou_hidden_lark')).not.toBeInTheDocument()
   })
 
   it('explains admin bypass, deny precedence and the empty allow list', async () => {

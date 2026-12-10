@@ -425,7 +425,6 @@ export default function ObservabilityPage() {
                   <thead>
                     <tr>
                       <th>用户</th>
-                      <th>用户 ID</th>
                       <th>轮次</th>
                       <th>Token</th>
                     </tr>
@@ -433,9 +432,11 @@ export default function ObservabilityPage() {
                   <tbody>
                     {summary.by_user.map((row) => (
                       <tr key={row.user_id}>
-                        <td className="font-medium text-ink">{row.user_name || '未知用户'}</td>
-                        <td>
-                          <code className="font-mono text-xs text-muted">{row.user_id}</code>
+                        <td
+                          className="font-medium text-ink"
+                          title={row.user_name ? row.user_id : undefined}
+                        >
+                          {row.user_name || row.user_id || '未知用户'}
                         </td>
                         <td className="text-xs text-muted">{formatNumber(row.turns)}</td>
                         <td className="text-xs text-muted">{formatNumber(row.total_tokens)}</td>
@@ -507,10 +508,16 @@ export default function ObservabilityPage() {
                               {description.kind}
                             </Badge>
                           </td>
-                          <td className="max-w-32 truncate text-xs text-muted">
+                          <td
+                            className="max-w-32 truncate text-xs text-muted"
+                            title={event.user_name ? event.user_id : undefined}
+                          >
                             {event.user_name || event.user_id || '—'}
                           </td>
-                          <td className="hidden max-w-32 truncate text-xs text-muted md:table-cell">
+                          <td
+                            className="hidden max-w-32 truncate text-xs text-muted md:table-cell"
+                            title={event.agent_name ? event.agent_id : undefined}
+                          >
                             {event.agent_name || event.agent_id || '—'}
                           </td>
                           <td className="max-w-64">

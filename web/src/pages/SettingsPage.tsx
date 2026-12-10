@@ -189,8 +189,11 @@ export default function SettingsPage() {
             <KeyValue label="用户 ID">
               <code className="font-mono text-xs text-muted">{user?.id || '—'}</code>
             </KeyValue>
-            <KeyValue label="飞书 Open ID">
-              <code className="font-mono text-xs text-muted">{user?.open_id || '—'}</code>
+            <KeyValue label="飞书 Union ID">
+              <code className="font-mono text-xs text-muted">{user?.union_id || '—'}</code>
+            </KeyValue>
+            <KeyValue label="飞书 User ID">
+              <code className="font-mono text-xs text-muted">{user?.user_id || '—'}</code>
             </KeyValue>
           </dl>
           <div className="mt-4 flex gap-2">

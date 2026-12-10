@@ -133,7 +133,10 @@ export type AgentDetail = z.infer<typeof agentDetailSchema>
 
 export const userSummarySchema = z.object({
   id: z.string(),
+  // open_id remains for API compatibility but is no longer an identity in the UI.
   open_id: z.string().default(''),
+  union_id: z.string().default(''),
+  lark_user_id: z.string().default(''),
   name: z.string().default(''),
   email: z.string().default(''),
   avatar_url: z.string().default(''),
@@ -378,6 +381,8 @@ export const meSchema = z.object({
   user: z.object({
     id: z.string().default(''),
     open_id: z.string().default(''),
+    union_id: z.string().default(''),
+    user_id: z.string().default(''),
     name: z.string().default(''),
     avatar_url: z.string().default(''),
     email: z.string().default(''),

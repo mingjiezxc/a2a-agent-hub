@@ -32,8 +32,14 @@ const MODE_OPTIONS: ReadonlyArray<{
   },
 ]
 
+/** Name-first identity; open_id is never used as a label. */
 function displayName(user: UserSummary): string {
-  return user.name || user.email || user.open_id || user.id
+  return user.name || user.email || user.union_id || user.lark_user_id || user.id
+}
+
+/** Secondary line for a user row: email or a Lark identity, never open_id. */
+function identityHint(user: UserSummary): string {
+  return user.email || user.union_id || user.lark_user_id || user.id
 }
 
 interface UserListSectionProps {
@@ -105,7 +111,7 @@ function UserListSection({
             aria-label={`搜索用户加入${listLabel}`}
             value={search}
             onChange={(event) => setSearch(event.target.value)}
-            placeholder="输入姓名或邮箱搜索用户"
+            placeholder="姓名 / 邮箱 / Union ID"
             className="pl-8"
           />
         </div>
@@ -129,7 +135,7 @@ function UserListSection({
                   <span className="min-w-0">
                     <span className="block truncate text-xs text-ink">{displayName(user)}</span>
                     <span className="block truncate text-[11px] text-subtle">
-                      {user.email || user.open_id || user.id}
+                      {identityHint(user)}
                     </span>
                   </span>
                   <span className="flex shrink-0 items-center gap-1.5">
