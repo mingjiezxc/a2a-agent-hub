@@ -63,6 +63,8 @@ func (s *Service) handleListUsers(w http.ResponseWriter, r *http.Request) {
 type userView struct {
 	ID        string `json:"id"`
 	OpenID    string `json:"open_id"`
+	UnionID   string `json:"union_id"`
+	UserID    string `json:"user_id"`
 	Name      string `json:"name"`
 	AvatarURL string `json:"avatar_url"`
 	Email     string `json:"email"`
@@ -101,6 +103,8 @@ func toUserView(u domain.User) userView {
 	return userView{
 		ID:        u.ID,
 		OpenID:    u.LarkOpenID,
+		UnionID:   u.LarkUnionID,
+		UserID:    u.LarkUserID,
 		Name:      u.Name,
 		AvatarURL: u.AvatarURL,
 		Email:     u.Email,

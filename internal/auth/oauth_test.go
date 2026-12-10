@@ -35,6 +35,7 @@ type fakeLark struct {
 	userCode     int
 	openID       string
 	unionID      string
+	userID       string
 	name         string
 	email        string
 	tenantKey    string
@@ -51,6 +52,7 @@ func newFakeLark(t *testing.T) *fakeLark {
 		accessToken: "u-token-abc",
 		openID:      "ou_alice",
 		unionID:     "un_alice",
+		userID:      "on_alice",
 		name:        "Alice",
 		email:       "alice@example.com",
 		tenantKey:   "tk_1",
@@ -70,9 +72,32 @@ func (f *fakeLark) setProfile(openID, name, email, tenantKey string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.openID = openID
+	f.unionID = derivedLarkID("un", openID)
+	f.userID = derivedLarkID("on", openID)
 	f.name = name
 	f.email = email
 	f.tenantKey = tenantKey
+}
+
+// setIdentity overrides the raw Lark ids without touching the profile, which
+// lets tests model the same person logging in through another app (same
+// union_id, different open_id).
+func (f *fakeLark) setIdentity(openID, unionID, userID string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.openID = openID
+	f.unionID = unionID
+	f.userID = userID
+}
+
+// derivedLarkID builds a deterministic union_id/user_id from an open_id so two
+// profiles in one test are two different people.
+func derivedLarkID(prefix, openID string) string {
+	suffix := strings.TrimPrefix(strings.TrimSpace(openID), "ou_")
+	if suffix == "" {
+		return ""
+	}
+	return prefix + "_" + suffix
 }
 
 func (f *fakeLark) capturedTokenForm() url.Values {
@@ -117,7 +142,8 @@ func (f *fakeLark) handle(w http.ResponseWriter, r *http.Request) {
 		f.userAuth = r.Header.Get("Authorization")
 		f.userInfoHits++
 		status, code, openID := f.userStatus, f.userCode, f.openID
-		name, email, tenantKey, unionID, avatarURL := f.name, f.email, f.tenantKey, f.unionID, f.avatarURL
+		name, email, tenantKey := f.name, f.email, f.tenantKey
+		unionID, userID, avatarURL := f.unionID, f.userID, f.avatarURL
 		f.mu.Unlock()
 		if status != 0 {
 			writeLarkJSON(w, status, map[string]any{"code": code, "msg": "upstream failed"})
@@ -133,6 +159,7 @@ func (f *fakeLark) handle(w http.ResponseWriter, r *http.Request) {
 			"data": map[string]any{
 				"open_id":    openID,
 				"union_id":   unionID,
+				"user_id":    userID,
 				"name":       name,
 				"email":      email,
 				"tenant_key": tenantKey,

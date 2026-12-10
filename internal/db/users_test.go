@@ -1,0 +1,308 @@
+package db_test
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/mingjiezxc/a2a-agent-hub/internal/db"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/domain"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/testutil"
+	"github.com/mingjiezxc/a2a-agent-hub/migrations"
+)
+
+// openRawDB opens an empty database without applying migrations.
+func openRawDB(t *testing.T) *sql.DB {
+	t.Helper()
+	sqlDB, err := db.Open(filepath.Join(t.TempDir(), "raw.db"))
+	if err != nil {
+		t.Fatalf("open raw db: %v", err)
+	}
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	return sqlDB
+}
+
+// applyMigrationFile executes one embedded migration file statement by
+// statement (the same end-of-line semicolon rule db.Migrate uses).
+func applyMigrationFile(t *testing.T, sqlDB *sql.DB, name string) {
+	t.Helper()
+	body, err := migrations.FS.ReadFile(name)
+	if err != nil {
+		t.Fatalf("read migration %s: %v", name, err)
+	}
+	var b strings.Builder
+	flush := func() {
+		stmt := strings.TrimSpace(b.String())
+		b.Reset()
+		if stmt == "" {
+			return
+		}
+		if _, err := sqlDB.Exec(stmt); err != nil {
+			t.Fatalf("apply %s statement %q: %v", name, stmt, err)
+		}
+	}
+	for _, line := range strings.Split(string(body), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "--") {
+			continue
+		}
+		b.WriteString(line)
+		b.WriteByte('\n')
+		if strings.HasSuffix(trimmed, ";") {
+			flush()
+		}
+	}
+	flush()
+}
+
+func TestMigration0003UserIdentity(t *testing.T) {
+	sqlDB := openRawDB(t)
+	ctx := context.Background()
+
+	// Rebuild a pre-0003 database: 0001 + 0002 applied, versions recorded,
+	// then duplicate/empty union ids that the migration must clean up.
+	if _, err := sqlDB.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
+		version INTEGER PRIMARY KEY,
+		name TEXT NOT NULL,
+		applied_at INTEGER NOT NULL
+	)`); err != nil {
+		t.Fatalf("create schema_migrations: %v", err)
+	}
+	applyMigrationFile(t, sqlDB, "0001_init.sql")
+	applyMigrationFile(t, sqlDB, "0002_agent_access_and_lark_bindings.sql")
+	if _, err := sqlDB.ExecContext(ctx, `INSERT INTO schema_migrations (version, name, applied_at) VALUES (1, '0001_init.sql', 0), (2, '0002_agent_access_and_lark_bindings.sql', 0)`); err != nil {
+		t.Fatalf("record applied migrations: %v", err)
+	}
+	now := domain.MS(domain.Now())
+	seed := `INSERT INTO users (id, lark_open_id, lark_union_id, name, role, source, status, created_at) VALUES (?,?,?,?,?,?,?,?)`
+	for _, row := range []struct {
+		id, openID string
+		unionID    any
+	}{
+		{"u_a", "ou_a", "un_dup"},
+		{"u_b", "ou_b", "un_dup"},
+		{"u_empty", "ou_empty", ""},
+		{"u_null", "ou_null", nil},
+	} {
+		if _, err := sqlDB.ExecContext(ctx, seed, row.id, row.openID, row.unionID, row.id, "member", "lark_bot", "active", now); err != nil {
+			t.Fatalf("seed %s: %v", row.id, err)
+		}
+	}
+
+	if err := db.Migrate(ctx, sqlDB); err != nil {
+		t.Fatalf("apply migration 0003: %v", err)
+	}
+
+	cols := tableColumns(t, sqlDB, "users")
+	col, ok := cols["lark_user_id"]
+	if !ok {
+		t.Fatal("users.lark_user_id column missing")
+	}
+	if !col.NotNull {
+		t.Fatal("users.lark_user_id must be NOT NULL")
+	}
+	if got, want := col.Default.String, "''"; got != want {
+		t.Fatalf("users.lark_user_id default = %q, want %q", got, want)
+	}
+
+	if idx := indexColumns(t, sqlDB, "idx_users_lark_union"); len(idx) != 1 || idx[0] != "lark_union_id" {
+		t.Fatalf("idx_users_lark_union columns = %v, want [lark_union_id]", idx)
+	}
+
+	unionOf := func(id string) sql.NullString {
+		t.Helper()
+		var union sql.NullString
+		if err := sqlDB.QueryRowContext(ctx, `SELECT lark_union_id FROM users WHERE id = ?`, id).Scan(&union); err != nil {
+			t.Fatalf("read union of %s: %v", id, err)
+		}
+		return union
+	}
+	// The earliest row (MIN(id)) keeps the identity; later duplicates detach.
+	if got := unionOf("u_a"); !got.Valid || got.String != "un_dup" {
+		t.Fatalf("u_a union = %+v, want un_dup (MIN(id) row keeps it)", got)
+	}
+	if got := unionOf("u_b"); got.Valid {
+		t.Fatalf("duplicate union was not cleared: %+v", got)
+	}
+	if got := unionOf("u_empty"); got.Valid {
+		t.Fatalf("empty union was not converted to NULL: %+v", got)
+	}
+	if got := unionOf("u_null"); got.Valid {
+		t.Fatalf("NULL union should stay NULL: %+v", got)
+	}
+
+	// A second startup must be a no-op, not a failed ALTER TABLE.
+	if err := db.Migrate(ctx, sqlDB); err != nil {
+		t.Fatalf("second migrate: %v", err)
+	}
+	var applied int
+	if err := sqlDB.QueryRowContext(ctx, `SELECT COUNT(1) FROM schema_migrations WHERE version = 3`).Scan(&applied); err != nil {
+		t.Fatalf("count migration 3: %v", err)
+	}
+	if applied != 1 {
+		t.Fatalf("migration 3 recorded %d times, want 1", applied)
+	}
+
+	// The unique index rejects new duplicate union ids but allows many NULLs.
+	insertUser := func(id, openID, unionID any) error {
+		_, err := sqlDB.ExecContext(ctx, seed, id, openID, unionID, id, "member", "lark_bot", "active", now)
+		return err
+	}
+	if err := insertUser("u_dup", "ou_dup", "un_dup"); err == nil {
+		t.Fatal("duplicate lark_union_id was accepted after migration")
+	}
+	if err := insertUser("u_n1", "ou_n1", nil); err != nil {
+		t.Fatalf("first NULL union insert: %v", err)
+	}
+	if err := insertUser("u_n2", "ou_n2", nil); err != nil {
+		t.Fatalf("second NULL union insert: %v", err)
+	}
+}
+
+func TestUpsertUserKeysByUnionID(t *testing.T) {
+	sqlDB := testutil.NewDB(t)
+	ctx := context.Background()
+
+	first, err := db.UpsertUser(ctx, sqlDB, domain.User{
+		LarkOpenID:  "ou_alice_app1",
+		LarkUnionID: "un_alice",
+		Name:        "Alice",
+		Email:       "alice@example.com",
+		Role:        domain.RoleMember,
+		Source:      "lark_oauth",
+		Status:      "active",
+	})
+	if err != nil {
+		t.Fatalf("upsert first: %v", err)
+	}
+	if first.ID == "" || first.LarkUnionID != "un_alice" || first.LarkUserID != "" {
+		t.Fatalf("first user = %+v", first)
+	}
+
+	// Same union, different per-app open_id and a richer profile: same row,
+	// profile updated, open_id and role/source/status preserved.
+	second, err := db.UpsertUser(ctx, sqlDB, domain.User{
+		LarkOpenID:  "ou_alice_app2",
+		LarkUnionID: "un_alice",
+		LarkUserID:  "on_alice",
+		Name:        "Alice Zhang",
+		Email:       "az@example.com",
+		TenantKey:   "tk_2",
+		AvatarURL:   "https://example.com/az.png",
+		Role:        domain.RoleAdmin,
+		Source:      "lark_bot",
+		Status:      "disabled",
+	})
+	if err != nil {
+		t.Fatalf("upsert second: %v", err)
+	}
+	if second.ID != first.ID {
+		t.Fatalf("union hit created a new row: %q != %q", second.ID, first.ID)
+	}
+	if second.LarkOpenID != "ou_alice_app1" {
+		t.Fatalf("open_id = %q, want the original ou_alice_app1", second.LarkOpenID)
+	}
+	if second.LarkUnionID != "un_alice" || second.LarkUserID != "on_alice" {
+		t.Fatalf("union/user id = %q/%q", second.LarkUnionID, second.LarkUserID)
+	}
+	if second.Name != "Alice Zhang" || second.Email != "az@example.com" ||
+		second.TenantKey != "tk_2" || second.AvatarURL != "https://example.com/az.png" {
+		t.Fatalf("profile not refreshed: %+v", second)
+	}
+	if second.Role != domain.RoleMember || second.Source != "lark_oauth" || second.Status != "active" {
+		t.Fatalf("role/source/status changed: %q/%q/%q", second.Role, second.Source, second.Status)
+	}
+
+	// An empty profile refresh must not clear stored values.
+	third, err := db.UpsertUser(ctx, sqlDB, domain.User{
+		LarkUnionID: "un_alice",
+		Name:        "",
+		Email:       "",
+		AvatarURL:   "",
+	})
+	if err != nil {
+		t.Fatalf("upsert third: %v", err)
+	}
+	if third.Name != "Alice Zhang" || third.Email != "az@example.com" || third.AvatarURL == "" {
+		t.Fatalf("empty refresh cleared profile: %+v", third)
+	}
+}
+
+func TestUpsertUserCompletesUnionOnOpenIDMatch(t *testing.T) {
+	sqlDB := testutil.NewDB(t)
+	ctx := context.Background()
+
+	legacy, err := db.UpsertUser(ctx, sqlDB, domain.User{
+		LarkOpenID: "ou_legacy",
+		Name:       "Legacy",
+		Role:       domain.RoleMember,
+		Source:     "lark_bot",
+	})
+	if err != nil {
+		t.Fatalf("seed legacy user: %v", err)
+	}
+	if legacy.LarkUnionID != "" || legacy.LarkUserID != "" {
+		t.Fatalf("legacy identity = %+v, want empty union/user", legacy)
+	}
+
+	completed, err := db.UpsertUser(ctx, sqlDB, domain.User{
+		LarkOpenID:  "ou_legacy",
+		LarkUnionID: "un_legacy",
+		LarkUserID:  "on_legacy",
+		Name:        "Legacy New",
+	})
+	if err != nil {
+		t.Fatalf("complete union: %v", err)
+	}
+	if completed.ID != legacy.ID {
+		t.Fatalf("open_id match created a new row: %q != %q", completed.ID, legacy.ID)
+	}
+	if completed.LarkUnionID != "un_legacy" || completed.LarkUserID != "on_legacy" {
+		t.Fatalf("identity not completed: %+v", completed)
+	}
+	if completed.Name != "Legacy New" {
+		t.Fatalf("name = %q, want Legacy New", completed.Name)
+	}
+	if completed.Source != "lark_bot" {
+		t.Fatalf("source = %q, want preserved lark_bot", completed.Source)
+	}
+
+	byUnion, err := db.GetUserByUnionID(ctx, sqlDB, "un_legacy")
+	if err != nil {
+		t.Fatalf("get by union: %v", err)
+	}
+	if byUnion.ID != legacy.ID {
+		t.Fatalf("get by union id = %q, want %q", byUnion.ID, legacy.ID)
+	}
+}
+
+func TestUpsertUserStoresEmptyUnionAsNull(t *testing.T) {
+	sqlDB := testutil.NewDB(t)
+	ctx := context.Background()
+
+	first, err := db.UpsertUser(ctx, sqlDB, domain.User{LarkOpenID: "ou_unionless_1", Name: "One"})
+	if err != nil {
+		t.Fatalf("upsert without union: %v", err)
+	}
+	if _, err := db.UpsertUser(ctx, sqlDB, domain.User{LarkOpenID: "ou_unionless_2", Name: "Two"}); err != nil {
+		t.Fatalf("second unionless upsert must not hit the unique index: %v", err)
+	}
+
+	var union sql.NullString
+	if err := sqlDB.QueryRowContext(ctx, `SELECT lark_union_id FROM users WHERE id = ?`, first.ID).Scan(&union); err != nil {
+		t.Fatalf("read union: %v", err)
+	}
+	if union.Valid {
+		t.Fatalf("lark_union_id = %+v, want SQL NULL", union)
+	}
+
+	if _, err := db.GetUserByUnionID(ctx, sqlDB, ""); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("GetUserByUnionID(empty) error = %v, want sql.ErrNoRows", err)
+	}
+	if _, err := db.UpsertUser(ctx, sqlDB, domain.User{Name: "No identity"}); err == nil {
+		t.Fatal("upsert without open_id or union_id must fail")
+	}
+}

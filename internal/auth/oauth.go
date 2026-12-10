@@ -280,6 +280,7 @@ type larkUserInfoResponse struct {
 	Data struct {
 		OpenID          string `json:"open_id"`
 		UnionID         string `json:"union_id"`
+		UserID          string `json:"user_id"`
 		Name            string `json:"name"`
 		EnName          string `json:"en_name"`
 		AvatarURL       string `json:"avatar_url"`
@@ -335,6 +336,7 @@ func (s *Service) fetchUserInfo(ctx context.Context, accessToken string) (LarkUs
 	return LarkUser{
 		OpenID:    openID,
 		UnionID:   strings.TrimSpace(uir.Data.UnionID),
+		UserID:    strings.TrimSpace(uir.Data.UserID),
 		Name:      name,
 		AvatarURL: strings.TrimSpace(uir.Data.AvatarURL),
 		Email:     email,

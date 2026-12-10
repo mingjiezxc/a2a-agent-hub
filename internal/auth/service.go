@@ -63,6 +63,7 @@ type SessionTokens struct {
 type LarkUser struct {
 	OpenID    string
 	UnionID   string
+	UserID    string
 	Name      string
 	AvatarURL string
 	Email     string
@@ -366,8 +367,8 @@ const (
 )
 
 // SearchUsers returns hub users for the admin access picker. query matches the
-// name, email or Lark open_id case-insensitively; limit defaults to 200 and is
-// capped at 500.
+// name, email, Lark union_id, Lark user_id or open_id case-insensitively; limit
+// defaults to 200 and is capped at 500.
 func (s *Service) SearchUsers(ctx context.Context, query string, limit int) ([]domain.UserBrief, error) {
 	users, err := db.ListUsers(ctx, s.db)
 	if err != nil {
@@ -396,6 +397,8 @@ func (s *Service) SearchUsers(ctx context.Context, query string, limit int) ([]d
 func matchesUserQuery(user domain.User, query string) bool {
 	return strings.Contains(strings.ToLower(user.Name), query) ||
 		strings.Contains(strings.ToLower(user.Email), query) ||
+		strings.Contains(strings.ToLower(user.LarkUnionID), query) ||
+		strings.Contains(strings.ToLower(user.LarkUserID), query) ||
 		strings.Contains(strings.ToLower(user.LarkOpenID), query)
 }
 
@@ -409,11 +412,14 @@ func (s *Service) UpsertOAuthUser(ctx context.Context, lu LarkUser) (domain.User
 		return domain.User{}, false, errors.New("auth: lark open_id is empty")
 	}
 	now := s.now().UTC()
+	unionID := strings.TrimSpace(lu.UnionID)
+	userID := strings.TrimSpace(lu.UserID)
 	user, err := db.UpsertUser(ctx, s.db, domain.User{
 		ID:          domain.NewID("u"),
 		LarkOpenID:  openID,
-		LarkUnionID: strings.TrimSpace(lu.UnionID),
-		Name:        displayName(lu.Name, openID),
+		LarkUnionID: unionID,
+		LarkUserID:  userID,
+		Name:        displayName(lu.Name, identityFallback(unionID, userID, openID)),
 		AvatarURL:   strings.TrimSpace(lu.AvatarURL),
 		Email:       strings.TrimSpace(lu.Email),
 		TenantKey:   strings.TrimSpace(lu.TenantKey),
@@ -458,18 +464,23 @@ func (s *Service) UpsertOAuthUser(ctx context.Context, lu LarkUser) (domain.User
 }
 
 // UpsertBotUser creates or refreshes a user discovered through a Lark bot
-// message. Bot-provisioned users are never auto-promoted to admin. The
-// signature matches the Lark message handler's UserProvider dependency.
-func (s *Service) UpsertBotUser(ctx context.Context, openID, name string) (domain.User, error) {
+// message. Bot-provisioned users are never auto-promoted to admin. The Lark
+// message handler passes the tenant-wide union_id/user_id when the event
+// carries them; either identity may complete a legacy open_id-only row.
+func (s *Service) UpsertBotUser(ctx context.Context, openID, unionID, userID, name string) (domain.User, error) {
 	openID = strings.TrimSpace(openID)
-	if openID == "" {
-		return domain.User{}, errors.New("auth: lark open_id is empty")
+	unionID = strings.TrimSpace(unionID)
+	userID = strings.TrimSpace(userID)
+	if openID == "" && unionID == "" {
+		return domain.User{}, errors.New("auth: lark open_id and union_id are empty")
 	}
 	now := s.now().UTC()
 	user, err := db.UpsertUser(ctx, s.db, domain.User{
 		ID:          domain.NewID("u"),
 		LarkOpenID:  openID,
-		Name:        displayName(name, openID),
+		LarkUnionID: unionID,
+		LarkUserID:  userID,
+		Name:        displayName(name, identityFallback(unionID, userID, openID)),
 		Role:        domain.RoleMember,
 		Source:      SourceLarkBot,
 		Status:      userStatusActive,
@@ -625,6 +636,17 @@ func (s *Service) clearCookie(w http.ResponseWriter, name string) {
 		Secure:   s.cfg.CookieSecure,
 		SameSite: http.SameSiteLaxMode,
 	})
+}
+
+// identityFallback picks the preferred display-name fallback for a Lark
+// identity: union_id is tenant-wide, then the Lark user_id, then open_id.
+func identityFallback(unionID, userID, openID string) string {
+	for _, candidate := range []string{unionID, userID, openID} {
+		if candidate = strings.TrimSpace(candidate); candidate != "" {
+			return candidate
+		}
+	}
+	return ""
 }
 
 func displayName(name, fallback string) string {

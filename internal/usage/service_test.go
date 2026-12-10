@@ -260,3 +260,53 @@ func mustSummary(t *testing.T, svc *Service, userID string) Summary {
 	}
 	return s
 }
+
+func TestEventsResolveUserAndAgentNames(t *testing.T) {
+	sqlDB := testutil.NewDB(t)
+	user := testutil.SeedUser(t, sqlDB, domain.RoleAdmin)
+	agent := testutil.SeedAgent(t, sqlDB, "Named Agent")
+	svc := New(sqlDB)
+	ctx := context.Background()
+
+	if err := svc.RecordTurn(ctx, TurnUsage{
+		UserID: user.ID, AgentID: agent.ID, Source: domain.SourceWeb,
+		TotalTokens: 7, UsageSource: domain.UsageSourceReported,
+	}); err != nil {
+		t.Fatalf("record turn: %v", err)
+	}
+	if err := svc.RecordTool(ctx, domain.ToolCall{
+		UserID: user.ID, AgentID: agent.ID, Source: domain.SourceMCP, ToolName: "web_search", Status: "ok",
+	}); err != nil {
+		t.Fatalf("record tool: %v", err)
+	}
+
+	resp, err := svc.Events(ctx, Filters{Limit: 10}, 0, "")
+	if err != nil {
+		t.Fatalf("events: %v", err)
+	}
+	if len(resp.Items) != 2 {
+		t.Fatalf("items = %+v, want 2", resp.Items)
+	}
+	for _, item := range resp.Items {
+		if item.UserName != user.Name {
+			t.Fatalf("item %s user_name = %q, want %q", item.Kind, item.UserName, user.Name)
+		}
+		if item.AgentName != "Named Agent" {
+			t.Fatalf("item %s agent_name = %q, want Named Agent", item.Kind, item.AgentName)
+		}
+	}
+
+	// Rows without a known user/agent keep empty names instead of leaking ids.
+	if err := svc.RecordTool(ctx, domain.ToolCall{Source: domain.SourceMCP, ToolName: "global", Status: "ok"}); err != nil {
+		t.Fatalf("record global tool: %v", err)
+	}
+	resp, err = svc.Events(ctx, Filters{Limit: 10}, 0, "")
+	if err != nil {
+		t.Fatalf("events after global tool: %v", err)
+	}
+	for _, item := range resp.Items {
+		if item.ToolName == "global" && (item.UserName != "" || item.AgentName != "") {
+			t.Fatalf("unattributed tool got names: %+v", item)
+		}
+	}
+}

@@ -190,7 +190,7 @@ type fakeUsers struct {
 	calls []string
 }
 
-func (f *fakeUsers) UpsertBotUser(_ context.Context, openID, name string) (domain.User, error) {
+func (f *fakeUsers) UpsertBotUser(_ context.Context, openID, _, _, name string) (domain.User, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, openID)

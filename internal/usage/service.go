@@ -142,7 +142,9 @@ type EventItem struct {
 	ID             string    `json:"id"`
 	CreatedAt      time.Time `json:"created_at"`
 	UserID         string    `json:"user_id,omitempty"`
+	UserName       string    `json:"user_name,omitempty"`
 	AgentID        string    `json:"agent_id,omitempty"`
+	AgentName      string    `json:"agent_name,omitempty"`
 	ConversationID string    `json:"conversation_id,omitempty"`
 	TurnID         string    `json:"turn_id,omitempty"`
 	Source         string    `json:"source,omitempty"`
@@ -446,7 +448,45 @@ func (s *Service) Events(ctx context.Context, f Filters, beforeMS int64, beforeI
 	if resp.Items == nil {
 		resp.Items = []EventItem{}
 	}
+	if err := s.attachEventNames(ctx, resp.Items); err != nil {
+		return EventsResponse{}, err
+	}
 	return resp, nil
+}
+
+// attachEventNames resolves the display names of the users and agents on the
+// returned page, so observability can prefer names and fall back to ids.
+func (s *Service) attachEventNames(ctx context.Context, items []EventItem) error {
+	if len(items) == 0 {
+		return nil
+	}
+	userIDs := make([]string, 0, len(items))
+	agentIDs := make([]string, 0, len(items))
+	for _, item := range items {
+		if item.UserID != "" {
+			userIDs = append(userIDs, item.UserID)
+		}
+		if item.AgentID != "" {
+			agentIDs = append(agentIDs, item.AgentID)
+		}
+	}
+	userNames, err := db.UserNamesByIDs(ctx, s.db, userIDs)
+	if err != nil {
+		return err
+	}
+	agentNames, err := db.AgentNamesByIDs(ctx, s.db, agentIDs)
+	if err != nil {
+		return err
+	}
+	for i := range items {
+		if name := strings.TrimSpace(userNames[items[i].UserID]); name != "" {
+			items[i].UserName = name
+		}
+		if name := strings.TrimSpace(agentNames[items[i].AgentID]); name != "" {
+			items[i].AgentName = name
+		}
+	}
+	return nil
 }
 
 // ── Time and cursor helpers ─────────────────────────────────────────────────

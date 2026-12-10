@@ -58,7 +58,7 @@ var EventKeys = []string{"im.message.receive_v1"}
 // UserProvider resolves a Lark sender to a hub user, creating one on first
 // contact (just-in-time provisioning).
 type UserProvider interface {
-	UpsertBotUser(ctx context.Context, openID, name string) (domain.User, error)
+	UpsertBotUser(ctx context.Context, openID, unionID, userID, name string) (domain.User, error)
 }
 
 // AgentProvider resolves the A2A agents a Lark message may be routed to.

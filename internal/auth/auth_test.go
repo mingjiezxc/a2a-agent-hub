@@ -16,11 +16,11 @@ import (
 )
 
 // Compile-time checks that auth.Service keeps satisfying the narrow provider
-// interfaces declared by other services (internal/lark UserProvider and
-// internal/credentials UserProvider).
+// interfaces declared by other services (the Lark bot user provider wired
+// through internal/wiring and internal/credentials UserProvider).
 var (
 	_ interface {
-		UpsertBotUser(ctx context.Context, openID, name string) (domain.User, error)
+		UpsertBotUser(ctx context.Context, openID, unionID, userID, name string) (domain.User, error)
 	} = (*auth.Service)(nil)
 	_ interface {
 		GetUser(ctx context.Context, id string) (domain.User, error)
@@ -274,7 +274,7 @@ func TestBotUserNeverAutoAdmin(t *testing.T) {
 	env := newTestEnv(t, envOptions{mutate: func(cfg *config.Config) {
 		cfg.AdminOpenIDs = []string{"ou_bot"}
 	}})
-	user, err := env.svc.UpsertBotUser(context.Background(), "ou_bot", "Bot User")
+	user, err := env.svc.UpsertBotUser(context.Background(), "ou_bot", "", "", "Bot User")
 	if err != nil {
 		t.Fatalf("upsert bot user: %v", err)
 	}

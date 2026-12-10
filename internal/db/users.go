@@ -3,7 +3,9 @@ package db
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/mingjiezxc/a2a-agent-hub/internal/domain"
@@ -22,7 +24,7 @@ type rowScanner interface {
 	Scan(dest ...any) error
 }
 
-const userColumns = `id, lark_open_id, COALESCE(lark_union_id, ''), name, avatar_url, email, tenant_key, role, source, status, created_at, last_login_at`
+const userColumns = `id, lark_open_id, COALESCE(lark_union_id, ''), lark_user_id, name, avatar_url, email, tenant_key, role, source, status, created_at, last_login_at`
 
 func scanUser(row rowScanner) (domain.User, error) {
 	var (
@@ -31,7 +33,7 @@ func scanUser(row rowScanner) (domain.User, error) {
 		lastLogin sql.NullInt64
 	)
 	if err := row.Scan(
-		&u.ID, &u.LarkOpenID, &u.LarkUnionID, &u.Name, &u.AvatarURL, &u.Email,
+		&u.ID, &u.LarkOpenID, &u.LarkUnionID, &u.LarkUserID, &u.Name, &u.AvatarURL, &u.Email,
 		&u.TenantKey, &u.Role, &u.Source, &u.Status, &createdAt, &lastLogin,
 	); err != nil {
 		return domain.User{}, err
@@ -63,12 +65,42 @@ func GetUserByOpenID(ctx context.Context, q DBTX, openID string) (domain.User, e
 	return u, nil
 }
 
-// UpsertUser inserts a user or refreshes the Lark profile fields of an existing
-// user keyed by lark_open_id. Role, source and status of an existing row are
-// preserved; the up-to-date row is returned.
+// GetUserByUnionID returns the user keyed by the tenant-wide Lark union id.
+// An empty union id is reported as sql.ErrNoRows (there is no identity).
+func GetUserByUnionID(ctx context.Context, q DBTX, unionID string) (domain.User, error) {
+	unionID = strings.TrimSpace(unionID)
+	if unionID == "" {
+		return domain.User{}, fmt.Errorf("get user by union_id: %w", sql.ErrNoRows)
+	}
+	u, err := scanUser(q.QueryRowContext(ctx, `SELECT `+userColumns+` FROM users WHERE lark_union_id = ?`, unionID))
+	if err != nil {
+		return domain.User{}, fmt.Errorf("get user by union_id: %w", err)
+	}
+	return u, nil
+}
+
+// upsertAttempts is the number of identity resolutions tried before giving up;
+// the second attempt covers a concurrent insert winning the unique index race.
+const upsertAttempts = 2
+
+// UpsertUser inserts a user or refreshes the Lark profile of the existing one.
+//
+// Lark identities are keyed by lark_union_id first: a non-empty union id
+// resolves the row and only its profile is refreshed (open_id is filled only
+// when the stored one is empty, because open_id is per-app). Without a union hit
+// the row is looked up by lark_open_id, which completes the union/user ids of a
+// legacy row; otherwise a new row is inserted. Role, source and status are never
+// changed here, and empty profile fields never clear stored values.
 func UpsertUser(ctx context.Context, q DBTX, u domain.User) (domain.User, error) {
-	if u.LarkOpenID == "" {
-		return domain.User{}, fmt.Errorf("upsert user: lark_open_id is empty")
+	u.LarkOpenID = strings.TrimSpace(u.LarkOpenID)
+	u.LarkUnionID = strings.TrimSpace(u.LarkUnionID)
+	u.LarkUserID = strings.TrimSpace(u.LarkUserID)
+	u.Name = strings.TrimSpace(u.Name)
+	u.AvatarURL = strings.TrimSpace(u.AvatarURL)
+	u.Email = strings.TrimSpace(u.Email)
+	u.TenantKey = strings.TrimSpace(u.TenantKey)
+	if u.LarkOpenID == "" && u.LarkUnionID == "" {
+		return domain.User{}, fmt.Errorf("upsert user: lark_open_id and lark_union_id are both empty")
 	}
 	if u.ID == "" {
 		u.ID = domain.NewID("u")
@@ -85,26 +117,111 @@ func UpsertUser(ctx context.Context, q DBTX, u domain.User) (domain.User, error)
 	if u.CreatedAt.IsZero() {
 		u.CreatedAt = domain.Now()
 	}
+
+	for attempt := 0; attempt < upsertAttempts; attempt++ {
+		existing, found, err := resolveUserIdentity(ctx, q, u)
+		if err != nil {
+			return domain.User{}, err
+		}
+		if found {
+			updated, err := refreshUserProfile(ctx, q, existing, u)
+			if err == nil {
+				return updated, nil
+			}
+			if !isUserUniqueConflict(err) {
+				return domain.User{}, err
+			}
+			// Another row claimed the open_id/union_id between resolve and
+			// update; resolve again with the now-committed identity.
+			continue
+		}
+		stored, err := insertUser(ctx, q, u)
+		if err == nil {
+			return stored, nil
+		}
+		if !isUserUniqueConflict(err) {
+			return domain.User{}, err
+		}
+	}
+	return domain.User{}, fmt.Errorf("upsert user: identity still conflicts after %d attempts", upsertAttempts)
+}
+
+// resolveUserIdentity finds the row a Lark identity belongs to: union_id first,
+// then the per-app open_id.
+func resolveUserIdentity(ctx context.Context, q DBTX, u domain.User) (domain.User, bool, error) {
+	if u.LarkUnionID != "" {
+		existing, err := GetUserByUnionID(ctx, q, u.LarkUnionID)
+		if err == nil {
+			return existing, true, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return domain.User{}, false, err
+		}
+	}
+	if u.LarkOpenID != "" {
+		existing, err := GetUserByOpenID(ctx, q, u.LarkOpenID)
+		if err == nil {
+			return existing, true, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return domain.User{}, false, err
+		}
+	}
+	return domain.User{}, false, nil
+}
+
+// refreshUserProfile updates only the profile columns of an existing row.
+func refreshUserProfile(ctx context.Context, q DBTX, existing, u domain.User) (domain.User, error) {
+	updated, err := scanUser(q.QueryRowContext(ctx, `UPDATE users SET
+			lark_open_id  = CASE WHEN lark_open_id = '' THEN ? ELSE lark_open_id END,
+			lark_union_id = CASE WHEN ? <> '' THEN ? ELSE lark_union_id END,
+			lark_user_id  = CASE WHEN ? <> '' THEN ? ELSE lark_user_id END,
+			name          = CASE WHEN ? <> '' THEN ? ELSE name END,
+			avatar_url    = CASE WHEN ? <> '' THEN ? ELSE avatar_url END,
+			email         = CASE WHEN ? <> '' THEN ? ELSE email END,
+			tenant_key    = CASE WHEN ? <> '' THEN ? ELSE tenant_key END
+		WHERE id = ?
+		RETURNING `+userColumns,
+		u.LarkOpenID,
+		u.LarkUnionID, u.LarkUnionID,
+		u.LarkUserID, u.LarkUserID,
+		u.Name, u.Name,
+		u.AvatarURL, u.AvatarURL,
+		u.Email, u.Email,
+		u.TenantKey, u.TenantKey,
+		existing.ID))
+	if err != nil {
+		return domain.User{}, fmt.Errorf("upsert user: refresh profile: %w", err)
+	}
+	return updated, nil
+}
+
+// insertUser inserts a new identity row; an empty union id is stored as NULL so
+// the unique index tolerates any number of legacy/dev users.
+func insertUser(ctx context.Context, q DBTX, u domain.User) (domain.User, error) {
+	var unionID any
+	if u.LarkUnionID != "" {
+		unionID = u.LarkUnionID
+	}
 	var lastLogin any
 	if u.LastLoginAt != nil {
 		lastLogin = domain.MS(*u.LastLoginAt)
 	}
 	stored, err := scanUser(q.QueryRowContext(ctx, `INSERT INTO users
-		(id, lark_open_id, lark_union_id, name, avatar_url, email, tenant_key, role, source, status, created_at, last_login_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
-		ON CONFLICT(lark_open_id) DO UPDATE SET
-			lark_union_id = excluded.lark_union_id,
-			name          = excluded.name,
-			avatar_url    = excluded.avatar_url,
-			email         = excluded.email,
-			tenant_key    = excluded.tenant_key
+		(id, lark_open_id, lark_union_id, lark_user_id, name, avatar_url, email, tenant_key, role, source, status, created_at, last_login_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
 		RETURNING `+userColumns,
-		u.ID, u.LarkOpenID, u.LarkUnionID, u.Name, u.AvatarURL, u.Email, u.TenantKey,
+		u.ID, u.LarkOpenID, unionID, u.LarkUserID, u.Name, u.AvatarURL, u.Email, u.TenantKey,
 		u.Role, u.Source, u.Status, domain.MS(u.CreatedAt), lastLogin))
 	if err != nil {
-		return domain.User{}, fmt.Errorf("upsert user: %w", err)
+		return domain.User{}, fmt.Errorf("upsert user: insert: %w", err)
 	}
 	return stored, nil
+}
+
+// isUserUniqueConflict reports a unique-constraint failure on users.
+func isUserUniqueConflict(err error) bool {
+	return err != nil && strings.Contains(strings.ToLower(err.Error()), "unique constraint failed")
 }
 
 // SetUserRole updates a user's role and reports whether the row changed.

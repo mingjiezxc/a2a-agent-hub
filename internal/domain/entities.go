@@ -93,6 +93,7 @@ type User struct {
 	ID          string     `json:"id"`
 	LarkOpenID  string     `json:"open_id"`
 	LarkUnionID string     `json:"union_id,omitempty"`
+	LarkUserID  string     `json:"user_id,omitempty"`
 	Name        string     `json:"name"`
 	AvatarURL   string     `json:"avatar_url"`
 	Email       string     `json:"email"`
@@ -112,6 +113,8 @@ func (u User) IsAdmin() bool { return u.Role == RoleAdmin }
 type UserBrief struct {
 	ID          string     `json:"id"`
 	LarkOpenID  string     `json:"open_id"`
+	LarkUnionID string     `json:"union_id"`
+	LarkUserID  string     `json:"lark_user_id"`
 	Name        string     `json:"name"`
 	Email       string     `json:"email"`
 	AvatarURL   string     `json:"avatar_url"`
@@ -127,6 +130,8 @@ func Brief(u User) UserBrief {
 	return UserBrief{
 		ID:          u.ID,
 		LarkOpenID:  u.LarkOpenID,
+		LarkUnionID: u.LarkUnionID,
+		LarkUserID:  u.LarkUserID,
 		Name:        u.Name,
 		Email:       u.Email,
 		AvatarURL:   u.AvatarURL,

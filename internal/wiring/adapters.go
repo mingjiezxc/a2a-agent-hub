@@ -36,6 +36,6 @@ type BotUsers struct {
 	Auth *auth.Service
 }
 
-func (a BotUsers) UpsertBotUser(ctx context.Context, openID, name string) (domain.User, error) {
-	return a.Auth.UpsertBotUser(ctx, openID, name)
+func (a BotUsers) UpsertBotUser(ctx context.Context, openID, unionID, userID, name string) (domain.User, error) {
+	return a.Auth.UpsertBotUser(ctx, openID, unionID, userID, name)
 }

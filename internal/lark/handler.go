@@ -129,7 +129,7 @@ func (h *Handler) HandleMessage(ctx context.Context, rt *AppRuntime, msg Inbound
 	}
 
 	text := StripMentions(msg.Text, msg.Mentions)
-	user, err := h.opts.Users.UpsertBotUser(ctx, msg.SenderOpenID, "")
+	user, err := h.opts.Users.UpsertBotUser(ctx, msg.SenderOpenID, msg.SenderUnionID, msg.SenderUserID, "")
 	if err != nil {
 		_ = h.reply(ctx, rt, msg, "抱歉，暂时无法识别你的账号，请稍后重试。")
 		return fmt.Errorf("lark: upsert bot user: %w", err)

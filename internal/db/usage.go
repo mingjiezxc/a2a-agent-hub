@@ -197,6 +197,49 @@ func UsageByUser(ctx context.Context, sqlDB *sql.DB, q UsageQuery) ([]UserUsageR
 	return out, rows.Err()
 }
 
+// UserNamesByIDs returns the display name of each requested user id.
+func UserNamesByIDs(ctx context.Context, q DBTX, ids []string) (map[string]string, error) {
+	return namesByIDs(ctx, q, "users", ids, "user")
+}
+
+// AgentNamesByIDs returns the display name of each requested agent id.
+func AgentNamesByIDs(ctx context.Context, q DBTX, ids []string) (map[string]string, error) {
+	return namesByIDs(ctx, q, "agents", ids, "agent")
+}
+
+// namesByIDs reads id -> name from one of the name-carrying tables. The table
+// name comes from this package, never from user input.
+func namesByIDs(ctx context.Context, q DBTX, table string, ids []string, label string) (map[string]string, error) {
+	out := make(map[string]string)
+	unique := uniqueNonEmpty(ids)
+	if len(unique) == 0 {
+		return out, nil
+	}
+	placeholders := make([]string, len(unique))
+	args := make([]any, len(unique))
+	for i, id := range unique {
+		placeholders[i] = "?"
+		args[i] = id
+	}
+	rows, err := q.QueryContext(ctx, `SELECT id, name FROM `+table+` WHERE id IN (`+
+		strings.Join(placeholders, ",")+`)`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list %s names: %w", label, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, name string
+		if err := rows.Scan(&id, &name); err != nil {
+			return nil, fmt.Errorf("scan %s name: %w", label, err)
+		}
+		out[id] = name
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list %s names: %w", label, err)
+	}
+	return out, nil
+}
+
 // ListUsageEvents returns usage rows newest first.
 func ListUsageEvents(ctx context.Context, sqlDB *sql.DB, q UsageQuery) ([]domain.UsageEvent, error) {
 	limit := q.Limit
