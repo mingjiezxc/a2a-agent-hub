@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { MessageSquarePlus, Search, Trash2 } from 'lucide-react'
+import { Check, MessageSquarePlus, Pencil, Search, Trash2, X } from 'lucide-react'
 import type { Conversation } from '../../lib/schemas'
 import { formatRelativeTime } from '../../lib/format'
 import { sourceLabel } from '../../lib/labels'
@@ -17,6 +17,7 @@ export function ConversationPanel({
   onSelect,
   onNew,
   onDelete,
+  onRename,
   showHeader = true,
 }: {
   conversations: Conversation[]
@@ -27,9 +28,43 @@ export function ConversationPanel({
   onSelect: (conversation: Conversation) => void
   onNew: () => void
   onDelete: (conversation: Conversation) => void
+  /** Resolves true when the rename was persisted; false keeps the editor open. */
+  onRename: (conversation: Conversation, title: string) => Promise<boolean>
   showHeader?: boolean
 }) {
   const [query, setQuery] = useState('')
+  const [renamingId, setRenamingId] = useState<string | null>(null)
+  const [renameDraft, setRenameDraft] = useState('')
+  const [renameError, setRenameError] = useState('')
+  const [renaming, setRenaming] = useState(false)
+
+  function startRename(conversation: Conversation) {
+    setRenamingId(conversation.id)
+    setRenameDraft(conversation.title)
+    setRenameError('')
+  }
+
+  function cancelRename() {
+    setRenamingId(null)
+    setRenameDraft('')
+    setRenameError('')
+  }
+
+  async function commitRename(conversation: Conversation) {
+    const title = renameDraft.trim()
+    if (!title) {
+      setRenameError('请输入会话标题')
+      return
+    }
+    if (title === conversation.title) {
+      cancelRename()
+      return
+    }
+    setRenaming(true)
+    const ok = await onRename(conversation, title)
+    setRenaming(false)
+    if (ok) cancelRename()
+  }
 
   const filtered = useMemo(() => {
     const keyword = query.trim().toLowerCase()
@@ -108,51 +143,117 @@ export function ConversationPanel({
           <ul className="space-y-0.5">
             {filtered.map((conversation) => {
               const selected = conversation.id === activeId
+              const isRenaming = renamingId === conversation.id
               return (
                 <li key={conversation.id} className="group relative">
-                  <button
-                    type="button"
-                    onClick={() => onSelect(conversation)}
-                    className={cn(
-                      'w-full rounded-lg px-2.5 py-2.5 pr-9 text-left transition-colors',
-                      'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
-                      selected
-                        ? 'bg-accent-soft text-ink'
-                        : 'text-ink hover:bg-surface-muted',
-                    )}
-                    aria-current={selected ? 'true' : undefined}
-                  >
-                    <span className="block truncate text-sm font-medium">
-                      {conversation.title}
-                    </span>
-                    <span className="mt-1 flex items-center gap-1.5 text-xs text-subtle">
-                      <span className="truncate">{conversation.agent_name || '未知 Agent'}</span>
-                      <span aria-hidden>·</span>
-                      <time dateTime={conversation.updated_at ?? undefined}>
-                        {formatRelativeTime(conversation.updated_at)}
-                      </time>
-                    </span>
-                    {conversation.last_message ? (
-                      <span className="mt-1 block truncate text-xs text-muted">
-                        {conversation.last_message}
-                      </span>
-                    ) : null}
-                    {conversation.source !== 'web' ? (
-                      <span className="sr-only">来源：{sourceLabel(conversation.source)}</span>
-                    ) : null}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={(event) => {
-                      event.stopPropagation()
-                      onDelete(conversation)
-                    }}
-                    aria-label={`删除会话：${conversation.title}`}
-                    title="删除会话"
-                    className="absolute right-1.5 top-2 inline-flex h-7 w-7 items-center justify-center rounded-md text-subtle opacity-100 transition-opacity hover:bg-danger-soft hover:text-danger focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-danger sm:opacity-0 sm:group-hover:opacity-100"
-                  >
-                    <Trash2 aria-hidden className="h-3.5 w-3.5" />
-                  </button>
+                  {isRenaming ? (
+                    <div className="rounded-lg bg-accent-soft px-2 py-2">
+                      <input
+                        autoFocus
+                        value={renameDraft}
+                        onChange={(event) => {
+                          setRenameDraft(event.target.value)
+                          setRenameError('')
+                        }}
+                        onKeyDown={(event) => {
+                          if (event.key === 'Enter') {
+                            event.preventDefault()
+                            void commitRename(conversation)
+                          } else if (event.key === 'Escape') {
+                            event.preventDefault()
+                            cancelRename()
+                          }
+                        }}
+                        aria-label="会话标题"
+                        aria-invalid={Boolean(renameError)}
+                        disabled={renaming}
+                        className="field-input h-8 w-full text-sm"
+                      />
+                      <div className="mt-1 flex items-center gap-1">
+                        <button
+                          type="button"
+                          aria-label="保存重命名"
+                          onClick={() => void commitRename(conversation)}
+                          disabled={renaming}
+                          className="inline-flex h-6 w-6 items-center justify-center rounded-md text-accent transition-colors hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                        >
+                          <Check aria-hidden className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="取消重命名"
+                          onClick={cancelRename}
+                          disabled={renaming}
+                          className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted transition-colors hover:bg-surface hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                        >
+                          <X aria-hidden className="h-3.5 w-3.5" />
+                        </button>
+                        {renameError ? (
+                          <span role="alert" className="text-xs text-danger">
+                            {renameError}
+                          </span>
+                        ) : null}
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => onSelect(conversation)}
+                        className={cn(
+                          'w-full rounded-lg px-2.5 py-2.5 pr-16 text-left transition-colors',
+                          'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
+                          selected
+                            ? 'bg-accent-soft text-ink'
+                            : 'text-ink hover:bg-surface-muted',
+                        )}
+                        aria-current={selected ? 'true' : undefined}
+                      >
+                        <span className="block truncate text-sm font-medium">
+                          {conversation.title}
+                        </span>
+                        <span className="mt-1 flex items-center gap-1.5 text-xs text-subtle">
+                          <span className="truncate">{conversation.agent_name || '未知 Agent'}</span>
+                          <span aria-hidden>·</span>
+                          <time dateTime={conversation.updated_at ?? undefined}>
+                            {formatRelativeTime(conversation.updated_at)}
+                          </time>
+                        </span>
+                        {conversation.last_message ? (
+                          <span className="mt-1 block truncate text-xs text-muted">
+                            {conversation.last_message}
+                          </span>
+                        ) : null}
+                        {conversation.source !== 'web' ? (
+                          <span className="sr-only">来源：{sourceLabel(conversation.source)}</span>
+                        ) : null}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(event) => {
+                          event.stopPropagation()
+                          startRename(conversation)
+                        }}
+                        aria-label={`重命名会话：${conversation.title}`}
+                        title="重命名会话"
+                        className="absolute right-8 top-2 inline-flex h-7 w-7 items-center justify-center rounded-md text-subtle opacity-100 transition-opacity hover:bg-surface-muted hover:text-ink focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent sm:opacity-0 sm:group-hover:opacity-100"
+                      >
+                        <Pencil aria-hidden className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(event) => {
+                          event.stopPropagation()
+                          onDelete(conversation)
+                        }}
+                        aria-label={`删除会话：${conversation.title}`}
+                        title="删除会话"
+                        className="absolute right-1.5 top-2 inline-flex h-7 w-7 items-center justify-center rounded-md text-subtle opacity-100 transition-opacity hover:bg-danger-soft hover:text-danger focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-danger sm:opacity-0 sm:group-hover:opacity-100"
+                      >
+                        <Trash2 aria-hidden className="h-3.5 w-3.5" />
+                      </button>
+                    </>
+                  )}
                 </li>
               )
             })}

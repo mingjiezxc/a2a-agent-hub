@@ -1,0 +1,90 @@
+# 控制台页面核验矩阵
+
+> 范围：`web/` 控制台全部路由与主要交互。本文件记录**当前已实现能力、后端 API、权限、自动化覆盖**以及已知 P2 缺口。
+> 状态：T9a 前端先行部分（2026-12-10）。后端 T3–T6（Agent ACL、飞书多 Agent 运行时、Chat/MCP 强制门禁）尚在开发中，相关断言以 TODO 标注。
+
+## 1. 环境与命令
+
+| 项 | 命令 | 状态 |
+|---|---|---|
+| 组件/单元测试 | `cd web && pnpm test` | ✅ 10 文件 / 52 用例通过 |
+| 类型检查 | `cd web && pnpm typecheck` | ✅ `tsc -b` 无错误 |
+| 代码规范 | `cd web && pnpm lint` | ✅ ESLint 0 error / 0 warning |
+| 页面 e2e（需浏览器 + 后端） | `cd e2e && E2E_UI=1 pnpm test tests/console.spec.ts` | ⏳ 本阶段只做加载校验（`playwright test --list`），不跑完整套件 |
+
+> e2e 说明：`console.spec.ts` 默认 `test.skip`，仅在 `E2E_UI=1` 且 Chromium 已安装时执行；所有写操作使用临时 SQLite（`e2e/playwright.config.ts`），不触碰生产数据。
+
+## 2. 页面矩阵
+
+| 路由 | 页面能力 | 主要 API | 权限 | 自动化覆盖 | 缺口 / P2 |
+|---|---|---|---|---|---|
+| `/login` | 飞书 OAuth 启动、开发登录、错误/过期提示 | `GET /api/auth/config`、`POST /api/auth/dev-login`、`GET /api/auth/lark/start` | 公开 | `App.test`（未登录跳转/登录页）、`console.spec`（未登录守卫 + 无 console 错误） | — |
+| `/` 对话 | Agent 选择、发送/流式回复、停止/取消、会话新建/**重命名**/删除、撤销访问提示、空态文案 | `GET /api/agents`；`GET/POST /api/conversations`；`GET/PATCH/DELETE /api/conversations/{id}`；`POST /api/conversations/{id}/turns`；`POST /api/turns/{id}/cancel` | 成员（管理员额外看到受限 Agent） | `App.test`；`ConversationPanel.test`（重命名 5 例）；`AgentAccessPanel.test`（撤销提示/空态）；`console.spec`（发送/重命名/删除） | 重命名仅行内键盘（Enter 保存 / Esc 取消）；P2：双击标题、右键菜单、移动端长按 |
+| `/agents` | 列表、搜索、状态筛选、新增、编辑、刷新卡片、删除、**受限徽标** | `GET/POST /api/agents`；`PATCH/DELETE /api/agents/{id}`；`POST /api/agents/{id}/refresh` | 读取：成员；增删改：管理员 | `console.spec`（Agents 增删改）；受限徽标由 `AgentAccessPanel.test` 覆盖 | 受限徽标 e2e 待 T3（`GET /api/agents` 返回 `access_mode`）合并后补 |
+| `/agents/:id` | 概览/技能/接口/原始 Card/能力；MCP Servers 增删改、刷新缓存；**访问控制 tab（管理员）** | `GET /api/agents/{id}`；`GET/POST /api/agents/{id}/mcp-servers`；`PATCH/DELETE /api/mcp-servers/{id}`；`POST /api/mcp-servers/{id}/refresh`；`GET/PUT /api/agents/{id}/access` | 详情读取：成员；MCP/访问控制：管理员 | `McpServersPanel.test`（编辑 2 例）；`AgentAccessPanel.test`（面板 3 例）；`console.spec` 路由矩阵 | 访问控制 e2e 待 T3/T4；MCP Headers 只能覆盖、不能显式清空（P2：新增“清除 Headers”动作） |
+| `/lark` | 应用列表/添加/编辑（多 Agent、默认 Agent、品牌、`app_id`）/测试连接/**发送测试消息**/启用/停用/重启/配置清单 | `GET/POST /api/lark/apps`；`PATCH/DELETE /api/lark/apps/{id}`；`POST /api/lark/apps/{id}/{test,test-message,enable,disable,restart}` | 管理员（`AdminGate`） | `LarkAppDialog.test`（9 例）；`console.spec` 假应用编辑保存（PATCH 200 + toast） | 假应用编辑在 T5 合并前会因 PATCH 未知字段 `agent_ids` 返回 400；未绑定 enable 400、多 Agent 运行时断言待 T5/T6 |
+| `/credentials` | 创建令牌、一次性展示/复制、撤销、作用域说明 | `GET/POST /api/credentials`；`DELETE /api/credentials/{id}` | 成员（仅自己的令牌） | `TokenRevealDialog.test`（2 例）；`console.spec`（创建/一次性展示/撤销） | — |
+| `/audit` | 动作/结果/操作者/日期筛选、分页、详情展开、CSV 导出 | `GET /api/audit`；`GET /api/audit/export.csv` | 管理员（`AdminGate`） | `AuditFilterBar.test`（2 例）；`console.spec`（筛选 + CSV href 携带筛选） | 筛选/分页未写入 URL 深链接（P2） |
+| `/observability` | 时间范围预设、Agent/用户筛选、KPI、按 Agent/工具/用户聚合、事件表 | `GET /api/usage/summary`；`GET /api/usage/events` | 成员（服务端按权限过滤） | `console.spec`（预设切换 + 聚合区渲染） | 事件游标未写入 URL（P2） |
+| `/settings` | 账号信息、版本与健康（`/healthz`、`/readyz`）、MCP 接入片段、Grafana 地址（本地配置）、主题切换、快捷入口 | `GET /api/me`、`GET /healthz`、`GET /readyz` | 成员 | `console.spec`（主题切换 + 健康区） | Grafana 基础地址仅存浏览器本地，缺服务端下发（P2） |
+| `/404`（未匹配路由） | 未匹配地址回退页、返回对话 | — | 公开 | `console.spec` 路由矩阵 | — |
+
+## 3. 审计动作标签覆盖
+
+后端契约 `internal/audit/contract.go` 共 23 个 action；前端 `web/src/lib/labels.ts` 的 `AUDIT_ACTION_OPTIONS` 已全部覆盖，审计页筛选下拉与列表标签复用同一份映射。
+
+| Action | 前端标签 | 触发入口 |
+|---|---|---|
+| `auth.login.start` | 登录发起 | `/login` 飞书 OAuth 启动 |
+| `auth.login.success` / `auth.login.failure` | 登录成功 / 登录失败 | 飞书回调 |
+| `auth.logout` | 退出登录 | 顶栏用户菜单 |
+| `auth.admin.bootstrap` | 管理员初始化 | 首次管理员引导 |
+| `credential.create` / `credential.revoke` | 创建访问令牌 / 撤销访问令牌 | `/credentials` |
+| `agent.create` / `agent.update` / `agent.delete` | 新增/更新/删除 Agent | `/agents` 与 `/agents/:id` |
+| `agent.refresh` | 刷新 Agent 卡片 | Agents 列表/详情“刷新卡片” |
+| `agent.access.update` | 更新 Agent 访问控制 | `/agents/:id` → 访问控制 tab |
+| `lark_app.create` / `update` / `delete` | 新建/更新/删除飞书应用 | `/lark` |
+| `lark_app.enable` / `disable` / `test` | 启用/停用/测试飞书应用 | `/lark` 配置清单 |
+| `mcp.authenticate.success` / `failure` | MCP 认证成功 / 失败 | `/mcp` |
+| `mcp.tool.call` | MCP 工具调用 | `/mcp` |
+| `lark.bot.message` | 飞书机器人消息 | 飞书消息入口 |
+| `lark.card.error` | 飞书卡片错误 | 飞书卡片渲染 |
+
+## 4. 自动化覆盖清单
+
+### Vitest（10 文件 / 52 用例）
+
+| 文件 | 用例 | 覆盖点 |
+|---|---|---|
+| `src/App.test.tsx` | 2 | 未登录重定向、登录页、登录后外壳与空态 |
+| `src/components/lark/LarkAppDialog.test.tsx` | 9 | `app_id` 回传、改 App ID 无 Secret 拦截、多 Agent/默认序列化、测试消息成功/失败、服务端 `webhook_url`、未绑定禁用启用 |
+| `src/components/agents/AgentAccessPanel.test.tsx` | 6 | 访问模式保存、黑白名单互斥、管理员放行/黑名单优先文案、受限徽标、撤销会话提示与禁用发送、无可用 Agent 文案 |
+| `src/components/chat/ConversationPanel.test.tsx` | 5 | 行内重命名（Enter/Esc/空标题）、ChatPage PATCH + 列表/详情刷新、失败 toast |
+| `src/components/agents/McpServersPanel.test.tsx` | 2 | 编辑名称/URL/enabled、Headers 留空保留、Headers 覆盖 |
+| `src/components/audit/AuditFilterBar.test.tsx` | 2 | 筛选草稿与统一应用、重置 |
+| `src/components/credentials/TokenRevealDialog.test.tsx` | 2 | 一次性令牌展示/复制、列表不回显 |
+| `src/lib/{api,audit,sse}.test.ts` | 9 / 4 / 11 | 请求信封与错误、审计查询串、SSE 解析 |
+
+### Playwright（`e2e/tests/console.spec.ts`，`E2E_UI=1`）
+
+| 用例 | 覆盖 |
+|---|---|
+| 路由矩阵无页面错误 | `/`、`/agents`、`/agents/:id`、`/lark`、`/credentials`、`/audit`、`/observability`、`/settings`、`/404` 逐路由断言无 `pageerror` / `console.error` |
+| 未登录守卫 | `/login` 渲染、访问受保护路由跳转 `/login` |
+| Agents 增删改 | UI 创建 → 编辑名称 → 删除，均校验列表变化 |
+| Chat 发送/重命名/删除 | 发送消息收到 echo、行内重命名（PATCH）、删除会话 |
+| 飞书假应用编辑保存 | API 创建 `enabled:false` 假应用 → UI 编辑保存断言 PATCH 200 + toast + 请求体含 `app_id` |
+| 凭证 | 创建令牌、一次性展示 `ahub_…`、撤销后消失 |
+| 审计 | 按 `agent.create` 过滤、CSV 链接携带筛选参数 |
+| 可观测 / 设置 | 时间范围预设切换、主题深色切换与健康区渲染 |
+
+## 5. 已知缺口 / TODO（P2）
+
+1. **ACL e2e 断言（等 T3/T4）**：访问控制 tab 保存 `PUT /api/agents/{id}/access`、Agents 列表“受限”徽标、成员访问受限 Agent 的 403 空态、撤销后的 Chat 提示与发送禁用。
+2. **飞书多 Agent e2e（等 T5/T6）**：PATCH `agent_ids` 往返、未绑定 `enable` 400、`/agents`、`/agent` 命令、测试消息错误桩。
+3. **MCP Headers 显式清空**：当前“留空 = 保留”，无法清空已配置 Headers；后续可加“清除 Headers”开关。
+4. **会话重命名交互**：仅行内 Enter/Esc；未提供双击/右键/移动端长按入口。
+5. **筛选状态不可分享**：`/audit` 与 `/observability` 的筛选/游标未写入 URL，刷新后丢失。
+6. **Grafana 基础地址**：仅浏览器本地存储，缺少服务端配置端点；`VITE_GRAFANA_BASE_URL` 需构建期注入。
+7. **用户管理页**：按实施计划第 7 节不做角色修改 UI，仅 ACL 用户选择器。
+8. **不做**：生产部署、域名/证书变更、A2A 入站 ACL、飞书 OAuth 登录/租户白名单改造。

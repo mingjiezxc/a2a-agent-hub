@@ -184,6 +184,37 @@ export default function ChatPage() {
     element.scrollTop = element.scrollHeight
   }, [messages.length, pending, stream.state.text, stream.state.tools.length])
 
+  const renameMutation = useMutation({
+    mutationFn: ({ id, title }: { id: string; title: string }) =>
+      apiRequest(`/api/conversations/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        body: { title },
+        schema: conversationSchema,
+      }),
+    onSuccess: (updated) => {
+      void queryClient.invalidateQueries({ queryKey: ['conversations'] })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.conversation(updated.id) })
+      notify({ title: '会话已重命名', variant: 'success' })
+    },
+    onError: (error) => {
+      notify({
+        title: '重命名失败',
+        description: describeApiError(error),
+        variant: 'error',
+      })
+    },
+  })
+
+  async function handleRename(conversation: Conversation, title: string): Promise<boolean> {
+    try {
+      await renameMutation.mutateAsync({ id: conversation.id, title })
+      return true
+    } catch {
+      // The mutation already surfaced a toast; keep the inline editor open.
+      return false
+    }
+  }
+
   const deleteMutation = useMutation({
     mutationFn: (id: string) =>
       apiRequest<null>(`/api/conversations/${encodeURIComponent(id)}`, { method: 'DELETE' }),
@@ -583,6 +614,7 @@ export default function ChatPage() {
             onSelect={openConversation}
             onNew={() => startNewChat()}
             onDelete={requestDelete}
+            onRename={handleRename}
           />
         </aside>
 
@@ -712,6 +744,7 @@ export default function ChatPage() {
               startNewChat()
             }}
             onDelete={requestDelete}
+            onRename={handleRename}
             showHeader={false}
           />
         </div>

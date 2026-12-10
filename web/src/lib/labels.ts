@@ -155,6 +155,7 @@ export const AUDIT_ACTION_OPTIONS = [
   { value: 'agent.update', label: '更新 Agent' },
   { value: 'agent.delete', label: '删除 Agent' },
   { value: 'agent.refresh', label: '刷新 Agent 卡片' },
+  { value: 'agent.access.update', label: '更新 Agent 访问控制' },
   { value: 'lark_app.create', label: '新建飞书应用' },
   { value: 'lark_app.update', label: '更新飞书应用' },
   { value: 'lark_app.delete', label: '删除飞书应用' },

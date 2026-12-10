@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Plus, RefreshCw, Server, Trash2 } from 'lucide-react'
+import { Pencil, Plus, RefreshCw, Server, Trash2 } from 'lucide-react'
 import { apiRequest, describeApiError, toApiError } from '../../lib/api'
 import { zodFieldErrors, type FieldErrors } from '../../lib/forms'
 import { queryKeys } from '../../lib/query-keys'
@@ -18,6 +18,7 @@ import { Button } from '../ui/Button'
 import { ConfirmDialog, Modal } from '../ui/Dialog'
 import { EmptyState, ErrorState, InlineAlert, Skeleton } from '../ui/Feedback'
 import { Field, Input } from '../ui/Field'
+import { SwitchField } from '../ui/Switch'
 import { CopyableValue } from '../ui/Copy'
 import { SectionHeader } from '../ui/Surface'
 import { useToast } from '../ui/Toast'
@@ -39,6 +40,8 @@ export function McpServersPanel({ agentId }: { agentId: string }) {
   const queryClient = useQueryClient()
   const { notify } = useToast()
   const [dialogOpen, setDialogOpen] = useState(false)
+  const [editing, setEditing] = useState<MCPServer | null>(null)
+  const [enabled, setEnabled] = useState(true)
   const [deleteTarget, setDeleteTarget] = useState<MCPServer | null>(null)
   const [form, setForm] = useState<McpForm>(EMPTY_FORM)
   const [errors, setErrors] = useState<FieldErrors>({})
@@ -70,6 +73,26 @@ export function McpServersPanel({ agentId }: { agentId: string }) {
     },
     onError: (error) => {
       setServerError(describeApiError(error, '添加 MCP Server 失败'))
+    },
+  })
+
+  const updateMutation = useMutation({
+    mutationFn: (body: Record<string, unknown>) =>
+      apiRequest(`/api/mcp-servers/${encodeURIComponent(editing?.id ?? '')}`, {
+        method: 'PATCH',
+        body,
+        schema: mcpServerSchema,
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.mcpServers(agentId) })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.agent(agentId) })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.agents })
+      setDialogOpen(false)
+      setEditing(null)
+      notify({ title: 'MCP Server 已更新', variant: 'success' })
+    },
+    onError: (error) => {
+      setServerError(describeApiError(error, '更新 MCP Server 失败'))
     },
   })
 
@@ -107,7 +130,18 @@ export function McpServersPanel({ agentId }: { agentId: string }) {
   })
 
   function openCreateDialog() {
+    setEditing(null)
+    setEnabled(true)
     setForm(EMPTY_FORM)
+    setErrors({})
+    setServerError('')
+    setDialogOpen(true)
+  }
+
+  function openEditDialog(server: MCPServer) {
+    setEditing(server)
+    setEnabled(server.enabled)
+    setForm({ name: server.name, url: server.url, headerName: 'Authorization', headerValue: '' })
     setErrors({})
     setServerError('')
     setDialogOpen(true)
@@ -130,6 +164,18 @@ export function McpServersPanel({ agentId }: { agentId: string }) {
       headers[values.headerName.trim()] = values.headerValue.trim()
     }
     setServerError('')
+    if (editing) {
+      const body: Record<string, unknown> = {
+        name: values.name.trim(),
+        url: values.url.trim(),
+        enabled,
+      }
+      // Blank header fields keep the stored credentials (the API only replaces
+      // headers when the map is present).
+      if (Object.keys(headers).length > 0) body.headers = headers
+      updateMutation.mutate(body)
+      return
+    }
     createMutation.mutate({
       name: values.name.trim(),
       url: values.url.trim(),
@@ -214,6 +260,16 @@ export function McpServersPanel({ agentId }: { agentId: string }) {
                   </p>
                 </div>
                 <div className="flex shrink-0 items-center gap-0.5">
+                  <Tooltip label="编辑">
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label={`编辑 ${server.name}`}
+                      onClick={() => openEditDialog(server)}
+                    >
+                      <Pencil aria-hidden className="h-3.5 w-3.5" />
+                    </Button>
+                  </Tooltip>
                   <Tooltip label="刷新工具缓存">
                     <Button
                       variant="ghost"
@@ -273,20 +329,31 @@ export function McpServersPanel({ agentId }: { agentId: string }) {
 
       <Modal
         open={dialogOpen}
-        onOpenChange={setDialogOpen}
-        title="添加 MCP Server"
-        description="填写 Streamable HTTP MCP Server 地址。认证 Header 会加密保存，不会回显。"
+        onOpenChange={(open) => {
+          setDialogOpen(open)
+          if (!open) setEditing(null)
+        }}
+        title={editing ? '编辑 MCP Server' : '添加 MCP Server'}
+        description={
+          editing
+            ? '修改名称、URL 或启用状态；认证 Header 留空表示保留现有值。'
+            : '填写 Streamable HTTP MCP Server 地址。认证 Header 会加密保存，不会回显。'
+        }
         footer={
           <>
             <Button
               variant="ghost"
               onClick={() => setDialogOpen(false)}
-              disabled={createMutation.isPending}
+              disabled={createMutation.isPending || updateMutation.isPending}
             >
               取消
             </Button>
-            <Button variant="primary" onClick={handleSubmit} loading={createMutation.isPending}>
-              添加
+            <Button
+              variant="primary"
+              onClick={handleSubmit}
+              loading={createMutation.isPending || updateMutation.isPending}
+            >
+              {editing ? '保存修改' : '添加'}
             </Button>
           </>
         }
@@ -318,7 +385,12 @@ export function McpServersPanel({ agentId }: { agentId: string }) {
             />
           </Field>
           <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="认证 Header（可选）" htmlFor="mcp-header-name" error={errors.headerName}>
+            <Field
+              label="认证 Header（可选）"
+              htmlFor="mcp-header-name"
+              error={errors.headerName}
+              hint={editing ? '留空保留现有 Headers。' : undefined}
+            >
               <Input
                 id="mcp-header-name"
                 value={form.headerName}
@@ -332,11 +404,21 @@ export function McpServersPanel({ agentId }: { agentId: string }) {
                 type="password"
                 value={form.headerValue}
                 onChange={(event) => update('headerValue', event.target.value)}
-                placeholder="Bearer …"
+                placeholder={editing ? '••••••（留空保留）' : 'Bearer …'}
                 autoComplete="new-password"
               />
             </Field>
           </div>
+
+          {editing ? (
+            <SwitchField
+              id="mcp-enabled"
+              label="启用"
+              description="停用后该 Server 的工具不会暴露给 MCP 客户端。"
+              checked={enabled}
+              onCheckedChange={setEnabled}
+            />
+          ) : null}
         </div>
       </Modal>
 
