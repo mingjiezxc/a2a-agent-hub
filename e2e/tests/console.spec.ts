@@ -333,7 +333,7 @@ test.describe.serial('console page audit', () => {
       allow_user_ids: [adminUserId],
       deny_user_ids: [],
     })
-    await expect(page.getByText('访问控制已保存')).toBeVisible()
+    await expect(page.getByText('访问控制已保存', { exact: true })).toBeVisible()
 
     await page.goto('/agents')
     await expect(page.getByRole('heading', { name: 'Agents' })).toBeVisible()
