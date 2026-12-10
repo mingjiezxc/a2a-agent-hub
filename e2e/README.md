@@ -2,7 +2,7 @@
 
 Playwright suite that runs the real hub server (`cmd/server`), the real
 fixtures (`cmd/dev-agent`, `cmd/dev-mcp`) and the MCP client CLI
-(`cmd/mcp-smoke`) against a throwaway SQLite database.
+(`cmd/mcp-smoke`) against a throwaway PostgreSQL database (`a2a_hub_e2e`, TimescaleDB-enabled).
 
 ## What is covered
 
@@ -38,6 +38,8 @@ tenant (DM the bot, switch agents, and deny a member) before a release.
 ```bash
 cd e2e
 pnpm install                            # once
+# PG-backed run (required): E2E_DATABASE_URL points at a disposable PG database
+E2E_DATABASE_URL="$(genc dec ../.deploy/pg_e2e_dsn.genc)" pnpm test
 pnpm exec playwright install chromium   # only if ~/.cache/ms-playwright has none
 pnpm test                               # API + fixture suite (no browser needed)
 E2E_UI=1 pnpm test                      # add the console page audit + authenticated UI smoke

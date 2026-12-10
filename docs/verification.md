@@ -485,13 +485,48 @@ extension is preserved because only tables are dropped.
 - CI still has no E2E job; the Playwright suite is run locally (or by the
   release gate) against `a2a_hub_e2e`.
 
-### Known gaps / pending
+### Data migration tool and production cutover (2026-12-10)
 
-- `cmd/migrate-sqlite-to-pg` (T22) is documented in `docs/deployment.md` but
-  was still in progress when this section was written; the production cutover
-  (T24) must not start until its row-count checks pass on a staging copy.
-- The production `.env` still needs the `DATABASE_URL` switch and a verified
-  `pg_dump` backup (T24, human-confirmed window); SQLite remains the rollback
-  image only.
-- `E2E_DATABASE_URL` is now mandatory for Playwright runs (`E2E=0` disables
-  the suite); the local E2E DB was prepared with the TimescaleDB extension.
+T22 `8fed3b4` added `cmd/migrate-sqlite-to-pg`. The staging rehearsal copied
+the production snapshot into `a2a_hub_stage` with **93 rows** across 16 tables
+(users 1, agents 1, lark_apps 1, conversations 6, messages 18, turns 9,
+sessions 2, oauth_states 1, lark_events 14, tool_calls 5, usage_events 9,
+audit_logs 26); a second run without `-truncate` was refused and a
+`-truncate` rerun matched the counts. The PostgreSQL schema had the three
+Timescale hypertables.
+
+Production cutover executed after the interim SQLite deployment:
+
+1. Tagged the running SQLite image `a2a-agent-hub:sqlite-identity` and backed
+   up the production SQLite database (`.data/backup-20261210-215347/a2a.db`).
+2. Stopped the hub, took a consistent snapshot
+   (`.data/legacy/a2a-cutover.db`) and ran
+   `cmd/migrate-sqlite-to-pg -sqlite … -postgres "$(genc dec …)"` into the empty
+   `a2a_hub` database: **93 rows verified**, all 16 tables.
+3. Rendered `.deploy/env` with `DATABASE_URL` (no `DB_PATH`) via
+   `scripts/render-env.sh`, tagged the PG image (`pg-candidate`, built from
+   `8ffb54c`, server code incl. T20/T21/T23) as `a2a-agent-hub:local`, and
+   recreated the container.
+4. Verified `/healthz` and `/readyz` 200, the public console root 200, Lark
+   long connection `active` (the app was bound to `sre-signoz` during the
+   interim release), and PostgreSQL data: users 1, agents 1, lark_apps 1,
+   conversations 6, messages 18, turns 9, audit_logs 26, usage_events 9,
+   tool_calls 5; hypertables `audit_logs`, `usage_events`, `tool_calls`.
+   A fresh `GET /api/auth/lark/start?return_to=/` then wrote a new
+   `auth.login.start` audit row and `oauth_states` row, proving runtime writes
+   land in PostgreSQL rather than the migrated snapshot.
+5. Backups before/after: SQLite snapshot, `.deploy/env.bak-pre-pg`,
+   `.deploy/env` (PG), `a2a-agent-hub:sqlite-identity`, and
+   `pg_dump` at `.data/pg-backups/a2a_hub-after-cutover.sql`. Rollback:
+   stop the container, restore `env.bak-pre-pg`, tag/run
+   `sqlite-identity`, restart; writes made after cutover are PG-only and would
+   be lost, so restore the SQLite snapshot if that matters.
+
+Known remaining gaps:
+
+- Real Lark tenant checks (DM `/agents`, `/agent`, denied-member reply and
+  first-message name resolution) still need a human; the bot is connected and
+  the logic is covered by `internal/lark` tests.
+- `E2E_DATABASE_URL` is mandatory for Playwright runs (`E2E=0` disables the
+  suite); the local E2E DB was prepared with the TimescaleDB extension.
+- CI has the Timescale service and runs Go tests, but still has no E2E job.
