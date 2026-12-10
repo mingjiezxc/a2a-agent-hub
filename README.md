@@ -25,9 +25,11 @@ MCP clients ──┘        │                  └─ upstream MCP tools
   token usage, cancellation, history, and `INPUT_REQUIRED` continuation.
 - **Lark OAuth** — sign in with a Lark/Feishu app; server-side sessions, CSRF,
   admin/member roles, and an append-only auth/management audit trail.
-- **Lark bots** — register an app bot, bind it to an agent, receive events over
-  long connection (or webhook), and stream the answer into a CardKit card with
-  a typewriter effect. Agent reasoning and tool calls fold into a collapsed
+- **Lark bots** — register an app bot, bind it to one or more agents, receive
+  events over long connection (or webhook), and stream the answer into a
+  CardKit card with a typewriter effect. `/agents` lists only the app's bound
+  agents and `/agent` switches within that set, so one app can serve several
+  agents. Agent reasoning and tool calls fold into a collapsed
   **思考与工具** panel (expandable, with counts) so only the final answer is
   shown; command replies (`/new`, `/agents`, `/agent`, `/cancel`, `/whoami`,
   `/help`) are Markdown cards too.
@@ -78,10 +80,14 @@ Use one custom app for both web login and the bot. You need:
 - user scope `contact:user.base:readonly`;
 - app scopes `im:message`, `im:message:send_as_bot`, `cardkit:card:write`;
 - event subscription `im.message.receive_v1` over **long connection**;
-- a published app version approved by a tenant admin.
+- a published app version approved by a tenant admin;
+- one or more agents bound to the app in 控制台 → 飞书应用 (an app without
+  bindings is saved but never starts).
 
-The full checklist is in [docs/lark-setup.md](docs/lark-setup.md). App secrets
-are encrypted with AES-256-GCM at rest and never returned by the API.
+One app can serve multiple agents: the bot replies with the agents bound to it,
+and `/agents` / `/agent` only expose that bound set. The full checklist is in
+[docs/lark-setup.md](docs/lark-setup.md). App secrets are encrypted with
+AES-256-GCM at rest and never returned by the API.
 
 ## MCP client example
 
@@ -183,7 +189,6 @@ deploy                  Docker/Nginx/local runbook
 
 ## Limitations
 
-- Single tenant; no per-agent ACL beyond token allowlists.
 - Card buttons/callbacks are not implemented; use `/cancel` in chat.
 - Token usage and agent-internal tools require the agent to report them.
 - A2A v0.3 is best-effort via the SDK compatibility layer.

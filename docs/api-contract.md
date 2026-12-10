@@ -141,29 +141,71 @@ every 15s.
 
 ## Lark apps (admin)
 
+App object (`agents` resolves each binding; a deleted agent stays listed with
+`missing: true`):
+
 ```json
 {
   "id": "la_...", "name": "A2A Bot", "app_id": "cli_...", "mode": "ws",
-  "use_for_login": true, "default_agent_id": "ag_...", "default_agent_name": "Research Agent",
+  "brand": "feishu", "use_for_login": true,
+  "agent_ids": ["ag_...", "ag_..."],
+  "agents": [
+    { "id": "ag_...", "name": "Research Agent", "missing": false }
+  ],
+  "default_agent_id": "ag_...", "default_agent_name": "Research Agent",
   "bot_name": "A2A", "bot_open_id": "ou_...", "enabled": true,
   "status": "active", "status_detail": "",
   "redirect_url": "https://a2a.majorc.eu.org/api/auth/lark/callback",
+  "webhook_url": "https://a2a.majorc.eu.org/api/lark/events/cli_...",
   "required_scopes": ["contact:user.base:readonly", "im:message", "im:message:send_as_bot", "cardkit:card:write"],
   "event_keys": ["im.message.receive_v1"],
+  "has_app_secret": true, "has_verification_token": false, "has_encrypt_key": false,
   "created_at": "...", "updated_at": "..."
 }
 ```
 
+`agent_ids` is the bound agent set (at most 50, trimmed and de-duplicated);
+`agents` is the same set resolved against the agent table. `default_agent_id`
+is omitted when nothing is bound. `webhook_url` is derived from
+`PUBLIC_BASE_URL` and `app_id`. Secret columns never appear in responses; the
+`has_*` booleans report whether a value is stored.
+
 | Method | Path | Body | Notes |
 |---|---|---|---|
 | GET | `/api/lark/apps` | — | admin; returns `{ "items": [...], "total": n }`, secrets masked |
-| POST | `/api/lark/apps` | `{ "name", "app_id", "app_secret", "mode": "ws\|webhook", "verification_token"?, "encrypt_key"?, "use_for_login", "default_agent_id"? }` | admin; encrypted at rest |
-| PATCH | `/api/lark/apps/{id}` | same, secret fields omitted = keep | admin |
+| POST | `/api/lark/apps` | `{ "name", "app_id", "app_secret", "mode": "ws\|webhook", "brand"?: "feishu\|lark", "agent_ids"?: [...], "verification_token"?, "encrypt_key"?, "use_for_login", "default_agent_id"?, "enabled"? }` | admin; encrypted at rest; `agent_ids` omitted binds `default_agent_id` (legacy clients) |
+| PATCH | `/api/lark/apps/{id}` | same fields, all optional; omitted secret fields keep their value | admin; `app_id` is accepted — a changed value requires a non-empty `app_secret` in the same request (400 `修改 App ID 时需同时填写新的 App Secret`), an unchanged value is ignored; conflicting values return 409 `该 App ID 已存在` |
 | DELETE | `/api/lark/apps/{id}` | — | admin |
 | POST | `/api/lark/apps/{id}/test` | — | fetch tenant token + bot info |
-| POST | `/api/lark/apps/{id}/enable` / `disable` / `restart` | — | manage WS client |
+| POST | `/api/lark/apps/{id}/enable` | — | admin; 400 `启用前请先绑定至少一个 Agent` when the app has no bound agent |
+| POST | `/api/lark/apps/{id}/disable` / `restart` | — | manage WS client |
 | POST | `/api/lark/events/{appID}` | Lark webhook envelope | optional webhook mode; challenge/verify/decrypt |
 | POST | `/api/lark/apps/{id}/test-message` | `{ "chat_id" }` | admin; sends a CardKit test card to verify scopes |
+
+### Agent bindings
+
+- `agent_ids` is trimmed and de-duplicated. Every id must exist
+  (400 `agent_ids 包含不存在的 Agent`) and the list is capped at 50
+  (400 `agent_ids 最多绑定 50 个 Agent`).
+- A non-empty `default_agent_id` must be part of `agent_ids`
+  (400 `default_agent_id 必须包含在 agent_ids 中`). When a non-empty set is
+  saved without one, the current default is kept if it is still bound;
+  otherwise the first bound agent becomes the default. An empty set clears the
+  default, so `agent_ids: []` clears the binding and the default in the same
+  write.
+- An explicit `enabled: true` (on create or update) requires at least one
+  bound agent (400 `启用前请先绑定至少一个 Agent`); the same check guards
+  `/api/lark/apps/{id}/enable`. An app may be stored without bindings, but it
+  never starts.
+- Legacy rows written before multi-agent bindings store an empty
+  `agent_ids` array and fall back to their single `default_agent_id`. New
+  records always persist the full set, so an explicitly cleared binding stays
+  empty.
+- Status reflects binding health: an app with no binding reports `error` with
+  `未绑定 Agent，机器人不会启动`; when every bound agent has been deleted it
+  reports `error` with `绑定的 Agent 已不存在，请重新绑定 Agent` (individual
+  entries are flagged with `agents[].missing`). Unbound apps never open a
+  connection, even when `enabled` is true.
 
 ## Credentials (personal access tokens)
 

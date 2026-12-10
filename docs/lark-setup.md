@@ -4,6 +4,28 @@ Use one Lark/Feishu custom app for both web login and the bot. The local
 deployment reuses the app already configured for this host; the App Secret is
 read from a 0600 environment file and is never committed or printed.
 
+## Bind agents before use
+
+A Lark app only works once it is bound to at least one hub agent:
+
+- **Binding is mandatory.** An app can be saved without bindings, but the bot
+  never starts: the console shows status `error` with
+  「未绑定 Agent，机器人不会启动」, and enabling it returns
+  「启用前请先绑定至少一个 Agent」. Bind agents in 控制台 → 飞书应用 → 编辑,
+  or with `agent_ids` on `POST`/`PATCH /api/lark/apps` (up to 50 per app).
+- **One app can serve several agents.** Every selected agent is bound to the
+  same bot. The **default Agent** handles new chats; when no default is chosen
+  the current default is kept if it is still bound, otherwise the first bound
+  agent is used. The default must be one of the bound agents.
+- **The bot only answers with bound agents.** `/agents` lists just the agents
+  bound to this app (and still existing), and `/agent <名称或ID>` switches
+  only within that set. A per-chat switch is ignored when its agent was
+  unbound, deleted or disabled, and the bot falls back to the default (or the
+  first available bound agent).
+- **Deleted agents stay visible.** A binding whose agent record was deleted is
+  marked 已删除 (`agents[].missing: true`) and the app reports
+  「绑定的 Agent 已不存在，请重新绑定 Agent」 until it is rebound.
+
 ## App console checklist
 
 App ID used in this deployment: `cli_a8d2473d27b0d00c`.
