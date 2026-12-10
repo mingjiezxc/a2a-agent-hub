@@ -68,11 +68,13 @@ type AgentProvider interface {
 	DefaultAgent(ctx context.Context) (domain.Agent, error)
 }
 
-// AgentAccess reports whether a hub user may use one agent. It mirrors the
-// per-agent ACL from internal/agents; a nil implementation keeps the pre-ACL
-// behavior (every user may use every bound agent).
+// AgentAccess enforces the per-agent ACL from internal/agents. FilterAllowed is
+// the per-message batch path (one user + ACL lookup for a whole agent list);
+// CanUseAgent stays available for single-agent checks. A nil implementation
+// keeps the pre-ACL behavior (every user may use every bound agent).
 type AgentAccess interface {
 	CanUseAgent(ctx context.Context, userID, agentID string) (bool, error)
+	FilterAllowed(ctx context.Context, userID string, agents []domain.Agent) ([]domain.Agent, error)
 }
 
 // ConversationStore owns Lark chat bindings and conversations. The default

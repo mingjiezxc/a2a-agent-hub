@@ -576,41 +576,49 @@ func (h *Handler) resolveAgent(ctx context.Context, app domain.LarkApp, chatID s
 }
 
 // availableAgents returns the app's bound agents that still exist and that the
-// user may use, in binding order.
+// user may use, in binding order. It costs one Agents.List plus one batched
+// FilterAllowed per message instead of two round trips per bound agent.
 func (h *Handler) availableAgents(ctx context.Context, app domain.LarkApp, user domain.User) ([]domain.Agent, error) {
 	bound := BoundAgentIDs(app)
 	if len(bound) == 0 {
 		return nil, ErrNoBoundAgent
 	}
-	available := make([]domain.Agent, 0, len(bound))
+	all, err := h.opts.Agents.List(ctx)
+	if err != nil {
+		h.opts.Logger.Warn("lark: list agents failed", "err", err)
+		return nil, ErrNoAgentAccess
+	}
+	byID := make(map[string]domain.Agent, len(all))
+	for _, agent := range all {
+		if agent.ID != "" {
+			byID[agent.ID] = agent
+		}
+	}
+	candidates := make([]domain.Agent, 0, len(bound))
 	for _, id := range bound {
-		agent, err := h.opts.Agents.Get(ctx, id)
-		if err != nil || agent.ID == "" {
+		agent, ok := byID[id]
+		if !ok {
 			h.opts.Logger.Warn("lark: bound agent unavailable", "agent_id", id)
 			continue
 		}
-		allowed, aerr := h.canUseAgent(ctx, user.ID, agent.ID)
-		if aerr != nil {
-			h.opts.Logger.Warn("lark: agent access check failed", "agent_id", agent.ID, "err", aerr)
-			continue
-		}
-		if !allowed {
-			h.opts.Logger.Debug("lark: agent denied for user", "agent_id", agent.ID, "user_id", user.ID)
-			continue
-		}
-		available = append(available, agent)
+		candidates = append(candidates, agent)
 	}
-	if len(available) == 0 {
+	if len(candidates) == 0 {
 		return nil, ErrNoAgentAccess
 	}
-	return available, nil
-}
-
-func (h *Handler) canUseAgent(ctx context.Context, userID, agentID string) (bool, error) {
-	if h.opts.Access == nil {
-		return true, nil
+	if h.opts.Access != nil {
+		allowed, ferr := h.opts.Access.FilterAllowed(ctx, user.ID, candidates)
+		if ferr != nil {
+			// Fail closed: a broken ACL lookup must not route the message.
+			h.opts.Logger.Warn("lark: agent access filter failed", "err", ferr, "user_id", user.ID)
+			return nil, ErrNoAgentAccess
+		}
+		candidates = allowed
 	}
-	return h.opts.Access.CanUseAgent(ctx, userID, agentID)
+	if len(candidates) == 0 {
+		return nil, ErrNoAgentAccess
+	}
+	return candidates, nil
 }
 
 // agentUnavailableText explains why an app cannot answer for this sender.

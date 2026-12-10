@@ -664,18 +664,23 @@ func TestHandlerTurnRendersThoughtsInActivityPanel(t *testing.T) {
 }
 
 // fakeAccess denies the listed agent ids (or whole users); everything else is
-// allowed. It records every check so tests can assert who was evaluated.
+// allowed. It counts batched and per-agent checks so tests can assert the
+// routing path stays batched.
 type fakeAccess struct {
-	mu     sync.Mutex
-	deny   map[string]bool
-	denyUs map[string]bool
-	err    error
-	checks []string
+	mu        sync.Mutex
+	deny      map[string]bool
+	denyUs    map[string]bool
+	err       error
+	filterErr error
+	checks    []string
+	filters   int
+	cans      int
 }
 
 func (f *fakeAccess) CanUseAgent(_ context.Context, userID, agentID string) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.cans++
 	f.checks = append(f.checks, userID+":"+agentID)
 	if f.err != nil {
 		return false, f.err
@@ -686,10 +691,71 @@ func (f *fakeAccess) CanUseAgent(_ context.Context, userID, agentID string) (boo
 	return true, nil
 }
 
+func (f *fakeAccess) FilterAllowed(_ context.Context, userID string, agents []domain.Agent) ([]domain.Agent, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.filters++
+	f.checks = append(f.checks, userID+":filter")
+	if f.filterErr != nil {
+		return nil, f.filterErr
+	}
+	if f.err != nil {
+		return nil, f.err
+	}
+	out := make([]domain.Agent, 0, len(agents))
+	for _, agent := range agents {
+		if f.deny[agent.ID] || f.denyUs[userID] {
+			continue
+		}
+		out = append(out, agent)
+	}
+	return out, nil
+}
+
 func (f *fakeAccess) calls() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]string(nil), f.checks...)
+}
+
+func (f *fakeAccess) filterCalls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.filters
+}
+
+func (f *fakeAccess) canCalls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.cans
+}
+
+// countingAgents counts provider lookups while delegating to fakeAgents.
+type countingAgents struct {
+	*fakeAgents
+	mu        sync.Mutex
+	listCalls int
+	getCalls  int
+}
+
+func (c *countingAgents) List(ctx context.Context) ([]domain.Agent, error) {
+	c.mu.Lock()
+	c.listCalls++
+	c.mu.Unlock()
+	return c.fakeAgents.List(ctx)
+}
+
+func (c *countingAgents) Get(ctx context.Context, id string) (domain.Agent, error) {
+	c.mu.Lock()
+	c.getCalls++
+	c.mu.Unlock()
+	return c.fakeAgents.Get(ctx, id)
+}
+
+func (c *countingAgents) counts() (list, get int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.listCalls, c.getCalls
 }
 
 func TestHandlerListsOnlyBoundAndAllowedAgents(t *testing.T) {
@@ -897,5 +963,123 @@ func TestHandlerPerChatBindingFallsBack(t *testing.T) {
 				t.Fatalf("runner inputs = %+v", calls)
 			}
 		})
+	}
+}
+
+func TestHandlerBatchesAgentAccessChecks(t *testing.T) {
+	ctx := context.Background()
+	agents := &countingAgents{fakeAgents: &fakeAgents{
+		agents: []domain.Agent{
+			testAgent("ag_1", "Research Agent"),
+			testAgent("ag_2", "Writer Bot"),
+			testAgent("ag_3", "Third Agent"),
+		},
+		def: "ag_1",
+	}}
+	access := &fakeAccess{deny: map[string]bool{"ag_2": true}}
+	f := newHandlerFixture(t, func(o *HandlerOptions) {
+		o.Agents = agents
+		o.Access = access
+	})
+
+	if err := f.h.HandleMessage(ctx, f.rt, f.msg("你好")); err != nil {
+		t.Fatal(err)
+	}
+	if list, get := agents.counts(); list != 1 || get != 0 {
+		t.Errorf("agent lookups = list %d get %d, want 1/0 (batched)", list, get)
+	}
+	if got := access.filterCalls(); got != 1 {
+		t.Errorf("FilterAllowed calls = %d, want 1", got)
+	}
+	if got := access.canCalls(); got != 0 {
+		t.Errorf("CanUseAgent calls = %d, want 0 (batched)", got)
+	}
+	calls := f.runner.calls()
+	if len(calls) != 1 || calls[0].AgentID != "ag_1" {
+		t.Fatalf("runner inputs = %+v", calls)
+	}
+
+	// The /agents command takes the same batched path.
+	if err := f.h.HandleMessage(ctx, f.rt, f.msg("/agents")); err != nil {
+		t.Fatal(err)
+	}
+	if list, get := agents.counts(); list != 2 || get != 0 {
+		t.Errorf("agent lookups after /agents = list %d get %d, want 2/0", list, get)
+	}
+	if got := access.filterCalls(); got != 2 {
+		t.Errorf("FilterAllowed calls after /agents = %d, want 2", got)
+	}
+	if got := access.canCalls(); got != 0 {
+		t.Errorf("CanUseAgent calls after /agents = %d, want 0", got)
+	}
+}
+
+func TestHandlerFilterAllowedErrorFailsClosed(t *testing.T) {
+	ctx := context.Background()
+	access := &fakeAccess{filterErr: errors.New("acl db down")}
+	f := newHandlerFixture(t, func(o *HandlerOptions) { o.Access = access })
+
+	err := f.h.HandleMessage(ctx, f.rt, p2pMessage("你好"))
+	if !errors.Is(err, ErrNoAgentAccess) {
+		t.Fatalf("err = %v, want ErrNoAgentAccess", err)
+	}
+	if len(f.runner.calls()) != 0 {
+		t.Error("a failed ACL lookup must not route the message")
+	}
+	assertCardReply(t, f, "acl error", "你没有权限使用该飞书应用绑定的 Agent")
+
+	if err := f.h.HandleMessage(ctx, f.rt, f.msg("/agents")); err != nil {
+		t.Fatal(err)
+	}
+	if raw := lastCardMarkdown(t, f); !strings.Contains(raw, "你没有权限使用该飞书应用绑定的 Agent") {
+		t.Errorf("agents card = %s", raw)
+	}
+}
+
+func TestHandlerPreservesBindingOrderAfterFilter(t *testing.T) {
+	ctx := context.Background()
+	inner := &fakeAgents{
+		agents: []domain.Agent{
+			testAgent("ag_1", "Research Agent"),
+			testAgent("ag_2", "Writer Bot"),
+		},
+		def: "ag_1",
+	}
+	// Binding order differs from the agent table order; listing must follow
+	// the binding order.
+	f := newHandlerFixture(t, func(o *HandlerOptions) {
+		o.Agents = inner
+		o.Access = &fakeAccess{}
+	})
+	f.rt.App.AgentIDsJSON = `["ag_2","ag_1"]`
+	if err := f.h.HandleMessage(ctx, f.rt, p2pMessage("/agents")); err != nil {
+		t.Fatal(err)
+	}
+	raw := lastCardMarkdown(t, f)
+	iWriter := strings.Index(raw, "Writer Bot")
+	iResearch := strings.Index(raw, "Research Agent")
+	if iWriter < 0 || iResearch < 0 || iWriter > iResearch {
+		t.Fatalf("agents must follow binding order: %s", raw)
+	}
+	if !strings.Contains(raw, "Research Agent（ag_1） ← 当前") {
+		t.Errorf("default marker = %s", raw)
+	}
+
+	// Denying the default keeps the binding order of what remains and moves
+	// the current marker to the first allowed agent.
+	f2 := newHandlerFixture(t, func(o *HandlerOptions) {
+		o.Agents = inner
+		o.Access = &fakeAccess{deny: map[string]bool{"ag_1": true}}
+	})
+	f2.rt.App.AgentIDsJSON = `["ag_2","ag_1"]`
+	if err := f2.h.HandleMessage(ctx, f2.rt, p2pMessage("/agents")); err != nil {
+		t.Fatal(err)
+	}
+	raw = lastCardMarkdown(t, f2)
+	if strings.Contains(raw, "Research Agent") {
+		t.Errorf("denied default must not be listed: %s", raw)
+	}
+	if !strings.Contains(raw, "Writer Bot（ag_2） ← 当前") {
+		t.Errorf("first allowed agent must be current: %s", raw)
 	}
 }
