@@ -362,6 +362,25 @@ func (s *Service) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		app.Name = name
 		changed["name"] = true
 	}
+	if req.AppID != nil {
+		appID := strings.TrimSpace(*req.AppID)
+		// The console always sends app_id on edit; an unchanged value is a
+		// no-op, while a new value needs matching credentials.
+		if appID != "" && appID != app.AppID {
+			secret := ""
+			if req.AppSecret != nil {
+				secret = strings.TrimSpace(*req.AppSecret)
+			}
+			if secret == "" {
+				httpx.WriteError(w, r, apperr.Invalid("修改 App ID 时需同时填写新的 App Secret"))
+				return
+			}
+			changed["app_id_changed"] = true
+			changed["old_app_id"] = app.AppID
+			changed["new_app_id"] = appID
+			app.AppID = appID
+		}
+	}
 	if req.Mode != nil {
 		mode, ok := normalizeMode(*req.Mode)
 		if !ok {

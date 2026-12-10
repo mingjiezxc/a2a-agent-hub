@@ -177,11 +177,11 @@ func (r *LarkAppRepo) Update(ctx context.Context, app domain.LarkApp) (domain.La
 		}
 	}
 	res, err := tx.ExecContext(ctx, `UPDATE lark_apps SET
-			name = ?, app_secret_enc = ?, verification_token_enc = ?, encrypt_key_enc = ?,
+			name = ?, app_id = ?, app_secret_enc = ?, verification_token_enc = ?, encrypt_key_enc = ?,
 			mode = ?, brand = ?, use_for_login = ?, default_agent_id = ?, bot_open_id = ?,
 			bot_name = ?, status = ?, status_detail = ?, enabled = ?, updated_at = ?
 		WHERE id = ?`,
-		app.Name, app.AppSecretEnc, app.VerificationTokenEnc, app.EncryptKeyEnc,
+		app.Name, app.AppID, app.AppSecretEnc, app.VerificationTokenEnc, app.EncryptKeyEnc,
 		app.Mode, app.Brand, boolToLarkInt(app.UseForLogin), nullableLarkString(app.DefaultAgentID),
 		app.BotOpenID, app.BotName, app.Status, app.StatusDetail, boolToLarkInt(app.Enabled),
 		domain.MS(app.UpdatedAt), app.ID,

@@ -109,8 +109,13 @@ type createAppRequest struct {
 
 // updateAppRequest is the PATCH /api/lark/apps/{id} body. Omitted secret fields
 // keep the stored value.
+//
+// The console dialog always sends app_id on edit; an unchanged value is
+// ignored, while a new value must be paired with a new app_secret because
+// credentials belong to one Lark app.
 type updateAppRequest struct {
 	Name              *string `json:"name"`
+	AppID             *string `json:"app_id"`
 	Mode              *string `json:"mode"`
 	Brand             *string `json:"brand"`
 	AppSecret         *string `json:"app_secret"`

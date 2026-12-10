@@ -326,6 +326,200 @@ func TestServiceUpdateKeepsSecretsAndAudits(t *testing.T) {
 	}
 }
 
+// TestUpdateAppAcceptsFrontendBody is the regression test for the console's
+// "edit Lark app and save" flow. LarkAppDialog always sends app_id and omits
+// app_secret when the operator leaves the field empty, so the PATCH DTO must
+// accept app_id and ignore it when it did not change.
+func TestUpdateAppAcceptsFrontendBody(t *testing.T) {
+	f := newServiceFixture(t)
+	app := f.createApp(map[string]any{
+		"name": "before", "app_id": "cli_front_keep", "app_secret": "old-secret", "use_for_login": true,
+	})
+
+	// Exact body built by LarkAppDialog.handleSubmit when editing: no
+	// app_secret because the dialog left it blank.
+	body := map[string]any{
+		"name":             "A2A Bot",
+		"app_id":           "cli_front_keep",
+		"mode":             "ws",
+		"use_for_login":    true,
+		"default_agent_id": f.agent2.ID,
+	}
+	rec := f.do(http.MethodPatch, "/api/lark/apps/"+app.ID, body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("patch status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	updated := decodeData[AppDTO](t, rec)
+	if updated.AppID != "cli_front_keep" || updated.Name != "A2A Bot" {
+		t.Errorf("updated = %+v", updated)
+	}
+	if updated.DefaultAgent != f.agent2.ID || !updated.UseForLogin {
+		t.Errorf("updated bindings = %+v", updated)
+	}
+
+	stored, err := f.store.Get(context.Background(), app.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.AppID != "cli_front_keep" {
+		t.Errorf("app_id = %q, want unchanged", stored.AppID)
+	}
+	if plain, err := f.box.Decrypt(stored.AppSecretEnc); err != nil || plain != "old-secret" {
+		t.Fatalf("secret changed on unchanged-app_id patch: %q err=%v", plain, err)
+	}
+
+	// An unchanged app_id is not reported as a change.
+	audits := f.audit.actions(audit.ActionLarkAppUpdate)
+	if len(audits) != 1 {
+		t.Fatalf("update audits = %d", len(audits))
+	}
+	detail := decodeAuditDetail(t, audits[0])
+	if _, ok := detail["app_id_changed"]; ok {
+		t.Errorf("app_id_changed must be absent for an unchanged app_id: %v", detail)
+	}
+}
+
+// TestUpdateAppRequiresSecretWhenAppIDChanges covers the product rule: a new
+// app_id is only accepted together with a fresh app_secret.
+func TestUpdateAppRequiresSecretWhenAppIDChanges(t *testing.T) {
+	f := newServiceFixture(t)
+	app := f.createApp(map[string]any{"name": "keep", "app_id": "cli_orig", "app_secret": "old-secret"})
+
+	for _, tc := range []struct {
+		name string
+		body map[string]any
+	}{
+		{"missing secret", map[string]any{"app_id": "cli_changed"}},
+		{"blank secret", map[string]any{"app_id": "cli_changed", "app_secret": "   "}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := f.do(http.MethodPatch, "/api/lark/apps/"+app.ID, tc.body)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400 body=%s", rec.Code, rec.Body.String())
+			}
+			env := testutil.ReadEnvelope(t, rec)
+			if env.Message != "修改 App ID 时需同时填写新的 App Secret" {
+				t.Errorf("message = %q", env.Message)
+			}
+		})
+	}
+
+	stored, err := f.store.Get(context.Background(), app.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.AppID != "cli_orig" {
+		t.Errorf("app_id = %q, want unchanged after rejected patches", stored.AppID)
+	}
+	if plain, err := f.box.Decrypt(stored.AppSecretEnc); err != nil || plain != "old-secret" {
+		t.Fatalf("secret changed after rejected patches: %q err=%v", plain, err)
+	}
+	if audits := f.audit.actions(audit.ActionLarkAppUpdate); len(audits) != 0 {
+		t.Errorf("update audits = %d, want 0", len(audits))
+	}
+}
+
+// TestUpdateAppChangesAppIDWithSecret verifies the new app_id lands in the
+// row, the new secret replaces the old ciphertext and the audit trail records
+// old/new ids without ever storing a secret.
+func TestUpdateAppChangesAppIDWithSecret(t *testing.T) {
+	f := newServiceFixture(t)
+	app := f.createApp(map[string]any{"name": "migrate", "app_id": "cli_old", "app_secret": "old-secret"})
+	connsBefore := f.ws.count()
+
+	rec := f.do(http.MethodPatch, "/api/lark/apps/"+app.ID, map[string]any{
+		"name": "migrate", "app_id": "cli_new", "app_secret": "new-secret",
+		"mode": "ws", "use_for_login": false, "default_agent_id": "",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("patch status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	updated := decodeData[AppDTO](t, rec)
+	if updated.AppID != "cli_new" {
+		t.Errorf("response app_id = %q", updated.AppID)
+	}
+
+	// The bot connection is restarted against the new credentials.
+	if got := f.ws.count(); got != connsBefore+1 {
+		t.Errorf("bot connections = %d, want %d (restarted)", got, connsBefore+1)
+	}
+	if last := f.ws.last(); last == nil || last.appID != "cli_new" {
+		t.Errorf("restarted connection app id = %+v, want cli_new", last)
+	}
+
+	stored, err := f.store.Get(context.Background(), app.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.AppID != "cli_new" {
+		t.Errorf("stored app_id = %q", stored.AppID)
+	}
+	if plain, err := f.box.Decrypt(stored.AppSecretEnc); err != nil || plain != "new-secret" {
+		t.Fatalf("stored secret = %q err=%v", plain, err)
+	}
+	if _, err := f.store.GetByAppID(context.Background(), "cli_new"); err != nil {
+		t.Errorf("GetByAppID(cli_new): %v", err)
+	}
+
+	audits := f.audit.actions(audit.ActionLarkAppUpdate)
+	if len(audits) != 1 {
+		t.Fatalf("update audits = %d", len(audits))
+	}
+	detail := decodeAuditDetail(t, audits[0])
+	if detail["app_id_changed"] != true {
+		t.Errorf("app_id_changed = %v, want true", detail["app_id_changed"])
+	}
+	if detail["old_app_id"] != "cli_old" || detail["new_app_id"] != "cli_new" {
+		t.Errorf("audit old/new = %v/%v", detail["old_app_id"], detail["new_app_id"])
+	}
+	for _, secret := range []string{"old-secret", "new-secret"} {
+		if strings.Contains(audits[0].DetailJSON, secret) {
+			t.Fatalf("audit detail leaked %q: %s", secret, audits[0].DetailJSON)
+		}
+	}
+}
+
+// TestUpdateAppDuplicateAppIDConflicts maps a unique violation on the new
+// app_id to 409 and leaves the stored row untouched.
+func TestUpdateAppDuplicateAppIDConflicts(t *testing.T) {
+	f := newServiceFixture(t)
+	f.createApp(map[string]any{"name": "taken", "app_id": "cli_taken", "app_secret": "s"})
+	app := f.createApp(map[string]any{"name": "mine", "app_id": "cli_mine", "app_secret": "s"})
+
+	rec := f.do(http.MethodPatch, "/api/lark/apps/"+app.ID, map[string]any{
+		"app_id": "cli_taken", "app_secret": "new-secret",
+	})
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("status = %d, want 409 body=%s", rec.Code, rec.Body.String())
+	}
+	if code := testutil.ErrorCode(t, rec); code != 1005 {
+		t.Errorf("envelope code = %d, want 1005", code)
+	}
+	env := testutil.ReadEnvelope(t, rec)
+	if env.Message != "该 App ID 已存在" {
+		t.Errorf("message = %q", env.Message)
+	}
+	stored, err := f.store.Get(context.Background(), app.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.AppID != "cli_mine" {
+		t.Errorf("app_id = %q, want unchanged after conflict", stored.AppID)
+	}
+}
+
+func decodeAuditDetail(t *testing.T, e audit.Event) map[string]any {
+	t.Helper()
+	out := map[string]any{}
+	if e.DetailJSON == "" {
+		return out
+	}
+	if err := json.Unmarshal([]byte(e.DetailJSON), &out); err != nil {
+		t.Fatalf("decode audit detail %q: %v", e.DetailJSON, err)
+	}
+	return out
+}
+
 func TestServiceDeleteApp(t *testing.T) {
 	f := newServiceFixture(t)
 	app := f.createApp(map[string]any{"name": "gone", "app_id": "cli_del", "app_secret": "s"})
