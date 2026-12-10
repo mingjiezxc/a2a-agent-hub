@@ -93,6 +93,7 @@ func newHandlerFixture(t *testing.T, tweak func(*HandlerOptions)) *handlerFixtur
 			Name:           "A2A Bot",
 			BotOpenID:      "ou_bot",
 			BotName:        "A2A",
+			AgentIDsJSON:   `["ag_1","ag_2"]`,
 			DefaultAgentID: "ag_1",
 			Mode:           domain.LarkAppModeWS,
 			Enabled:        true,
@@ -477,20 +478,20 @@ func TestHandlerCancelStopsRunningTurn(t *testing.T) {
 	waitFor(t, time.Second, func() bool { return f.h.Running() == 0 })
 }
 
-func TestHandlerNoAgentsConfigured(t *testing.T) {
+func TestHandlerNoAvailableAgentsConfigured(t *testing.T) {
 	f := newHandlerFixture(t, func(o *HandlerOptions) {
 		o.Agents = &fakeAgents{}
 	})
 	ctx := context.Background()
 	if err := f.h.HandleMessage(ctx, f.rt, p2pMessage("你好")); err != nil {
-		if !errors.Is(err, ErrNoAgent) {
-			t.Fatalf("err = %v, want ErrNoAgent", err)
+		if !errors.Is(err, ErrNoAgentAccess) {
+			t.Fatalf("err = %v, want ErrNoAgentAccess", err)
 		}
 	}
 	if len(f.runner.calls()) != 0 {
 		t.Error("no turn may start without an agent")
 	}
-	assertCardReply(t, f, "no agent", "尚未配置")
+	assertCardReply(t, f, "no agent", "你没有权限使用该飞书应用绑定的 Agent")
 }
 
 func TestHandlerUserUpsertFailure(t *testing.T) {
@@ -552,14 +553,18 @@ func TestHandlerAgentBindingOverridesAppDefault(t *testing.T) {
 	}
 }
 
-func TestHandlerFallsBackToDefaultAgentWhenAppDefaultMissing(t *testing.T) {
+// TestHandlerDoesNotFallBackToGlobalDefaultAgent reverses the old behavior:
+// an app default that no longer exists must not silently fall back to the hub
+// default agent outside the app's bound set.
+func TestHandlerDoesNotFallBackToGlobalDefaultAgent(t *testing.T) {
 	f := newHandlerFixture(t, nil)
 	f.rt.App.DefaultAgentID = "ag_missing"
+	f.rt.App.AgentIDsJSON = `["ag_2"]`
 	if err := f.h.HandleMessage(context.Background(), f.rt, p2pMessage("你好")); err != nil {
 		t.Fatal(err)
 	}
 	calls := f.runner.calls()
-	if len(calls) != 1 || calls[0].AgentID != "ag_1" {
+	if len(calls) != 1 || calls[0].AgentID != "ag_2" {
 		t.Fatalf("runner inputs = %+v", calls)
 	}
 }
@@ -655,5 +660,242 @@ func TestHandlerTurnRendersThoughtsInActivityPanel(t *testing.T) {
 	}
 	if strings.Contains(answer, "内部推理") {
 		t.Error("reasoning leaked into the answer")
+	}
+}
+
+// fakeAccess denies the listed agent ids (or whole users); everything else is
+// allowed. It records every check so tests can assert who was evaluated.
+type fakeAccess struct {
+	mu     sync.Mutex
+	deny   map[string]bool
+	denyUs map[string]bool
+	err    error
+	checks []string
+}
+
+func (f *fakeAccess) CanUseAgent(_ context.Context, userID, agentID string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.checks = append(f.checks, userID+":"+agentID)
+	if f.err != nil {
+		return false, f.err
+	}
+	if f.deny[agentID] || f.denyUs[userID] {
+		return false, nil
+	}
+	return true, nil
+}
+
+func (f *fakeAccess) calls() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.checks...)
+}
+
+func TestHandlerListsOnlyBoundAndAllowedAgents(t *testing.T) {
+	threeAgents := func() *fakeAgents {
+		return &fakeAgents{
+			agents: []domain.Agent{
+				testAgent("ag_1", "Research Agent"),
+				testAgent("ag_2", "Writer Bot"),
+				testAgent("ag_3", "Third Agent"),
+			},
+			def: "ag_1",
+		}
+	}
+	ctx := context.Background()
+
+	t.Run("bound set only", func(t *testing.T) {
+		f := newHandlerFixture(t, func(o *HandlerOptions) { o.Agents = threeAgents() })
+		if err := f.h.HandleMessage(ctx, f.rt, p2pMessage("/agents")); err != nil {
+			t.Fatal(err)
+		}
+		raw := lastCardMarkdown(t, f)
+		for _, want := range []string{"Research Agent", "Writer Bot", "← 当前"} {
+			if !strings.Contains(raw, want) {
+				t.Errorf("card missing %q: %s", want, raw)
+			}
+		}
+		if strings.Contains(raw, "Third Agent") {
+			t.Errorf("unbound agent must not be listed: %s", raw)
+		}
+	})
+
+	t.Run("acl filtered", func(t *testing.T) {
+		f := newHandlerFixture(t, func(o *HandlerOptions) {
+			o.Agents = threeAgents()
+			o.Access = &fakeAccess{deny: map[string]bool{"ag_2": true}}
+		})
+		if err := f.h.HandleMessage(ctx, f.rt, p2pMessage("/agents")); err != nil {
+			t.Fatal(err)
+		}
+		raw := lastCardMarkdown(t, f)
+		if !strings.Contains(raw, "Research Agent") {
+			t.Errorf("allowed agent missing: %s", raw)
+		}
+		if strings.Contains(raw, "Writer Bot") {
+			t.Errorf("denied agent must not be listed: %s", raw)
+		}
+		if !strings.Contains(raw, "← 当前") {
+			t.Errorf("default allowed agent must be marked current: %s", raw)
+		}
+	})
+}
+
+func TestHandlerAgentSwitchOnlyWithinAvailableSet(t *testing.T) {
+	ctx := context.Background()
+	f := newHandlerFixture(t, func(o *HandlerOptions) {
+		o.Agents = &fakeAgents{
+			agents: []domain.Agent{
+				testAgent("ag_1", "Research Agent"),
+				testAgent("ag_2", "Writer Bot"),
+				testAgent("ag_3", "Third Agent"),
+			},
+			def: "ag_1",
+		}
+	})
+
+	// ag_3 exists but is not bound to this app.
+	if err := f.h.HandleMessage(ctx, f.rt, p2pMessage("/agent Third Agent")); err != nil {
+		t.Fatal(err)
+	}
+	assertCardReply(t, f, "unbound switch", "未找到 Agent")
+	if _, err := f.convs.GetBinding(ctx, "la_1", "oc_p2p_1"); err == nil {
+		t.Fatal("switching to an unbound agent must not store a binding")
+	}
+
+	// A denied agent is treated as unavailable even when bound.
+	f2 := newHandlerFixture(t, func(o *HandlerOptions) {
+		o.Access = &fakeAccess{deny: map[string]bool{"ag_2": true}}
+	})
+	if err := f2.h.HandleMessage(ctx, f2.rt, p2pMessage("/agent writer bot")); err != nil {
+		t.Fatal(err)
+	}
+	assertCardReply(t, f2, "denied switch", "未找到 Agent")
+	if _, err := f2.convs.GetBinding(ctx, "la_1", "oc_p2p_1"); err == nil {
+		t.Fatal("switching to a denied agent must not store a binding")
+	}
+
+	// A bound and allowed agent switches normally.
+	f3 := newHandlerFixture(t, nil)
+	if err := f3.h.HandleMessage(ctx, f3.rt, p2pMessage("/agent writer bot")); err != nil {
+		t.Fatal(err)
+	}
+	binding, err := f3.convs.GetBinding(ctx, "la_1", "oc_p2p_1")
+	if err != nil || binding.AgentID != "ag_2" {
+		t.Fatalf("binding = %+v err=%v", binding, err)
+	}
+	assertCardReply(t, f3, "allowed switch", "已切换")
+}
+
+func TestHandlerUnboundAppDoesNotRun(t *testing.T) {
+	f := newHandlerFixture(t, nil)
+	f.rt.App.AgentIDsJSON = "[]"
+	f.rt.App.DefaultAgentID = ""
+
+	err := f.h.HandleMessage(context.Background(), f.rt, p2pMessage("你好"))
+	if !errors.Is(err, ErrNoBoundAgent) {
+		t.Fatalf("err = %v, want ErrNoBoundAgent", err)
+	}
+	if len(f.runner.calls()) != 0 {
+		t.Error("an unbound app must not start a turn")
+	}
+	assertCardReply(t, f, "unbound", "该飞书应用尚未绑定 Agent")
+}
+
+func TestHandlerAccessDeniedDoesNotRun(t *testing.T) {
+	access := &fakeAccess{deny: map[string]bool{"ag_1": true, "ag_2": true}}
+	f := newHandlerFixture(t, func(o *HandlerOptions) { o.Access = access })
+	ctx := context.Background()
+
+	err := f.h.HandleMessage(ctx, f.rt, p2pMessage("你好"))
+	if !errors.Is(err, ErrNoAgentAccess) {
+		t.Fatalf("err = %v, want ErrNoAgentAccess", err)
+	}
+	if len(f.runner.calls()) != 0 {
+		t.Error("a denied user must not start a turn")
+	}
+	// The ACL is evaluated for the just-in-time provisioned hub user.
+	for _, check := range access.calls() {
+		if !strings.HasPrefix(check, "u_ou_user_1:") {
+			t.Errorf("ACL check used the wrong user: %s", check)
+		}
+	}
+	if len(access.calls()) == 0 {
+		t.Error("ACL was not consulted")
+	}
+	assertCardReply(t, f, "denied", "你没有权限使用该飞书应用绑定的 Agent")
+
+	// /agents explains the denial instead of leaking an empty list.
+	if err := f.h.HandleMessage(ctx, f.rt, f.msg("/agents")); err != nil {
+		t.Fatal(err)
+	}
+	if raw := lastCardMarkdown(t, f); !strings.Contains(raw, "你没有权限使用该飞书应用绑定的 Agent") {
+		t.Errorf("agents card = %s", raw)
+	}
+}
+
+func TestHandlerDefaultAgentDeniedUsesAllowedAgent(t *testing.T) {
+	f := newHandlerFixture(t, func(o *HandlerOptions) {
+		// The app default (ag_1) is denied; ag_2 is still allowed.
+		o.Access = &fakeAccess{deny: map[string]bool{"ag_1": true}}
+	})
+	if err := f.h.HandleMessage(context.Background(), f.rt, p2pMessage("你好")); err != nil {
+		t.Fatal(err)
+	}
+	calls := f.runner.calls()
+	if len(calls) != 1 || calls[0].AgentID != "ag_2" {
+		t.Fatalf("runner inputs = %+v", calls)
+	}
+}
+
+func TestHandlerPerChatBindingFallsBack(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name  string
+		setup func(f *handlerFixture)
+	}{
+		{
+			name: "agent removed",
+			setup: func(f *handlerFixture) {
+				f.agents.mu.Lock()
+				kept := f.agents.agents[:0]
+				for _, a := range f.agents.agents {
+					if a.ID != "ag_2" {
+						kept = append(kept, a)
+					}
+				}
+				f.agents.agents = kept
+				f.agents.mu.Unlock()
+			},
+		},
+		{
+			name: "agent no longer bound",
+			setup: func(f *handlerFixture) {
+				f.rt.App.AgentIDsJSON = `["ag_1"]`
+			},
+		},
+		{
+			name: "agent denied",
+			setup: func(f *handlerFixture) {
+				f.h.opts.Access = &fakeAccess{deny: map[string]bool{"ag_2": true}}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newHandlerFixture(t, nil)
+			if err := f.convs.SetBindingAgent(ctx, "la_1", "oc_p2p_1", "u_ou_user_1", "ag_2"); err != nil {
+				t.Fatal(err)
+			}
+			tc.setup(f)
+			if err := f.h.HandleMessage(ctx, f.rt, p2pMessage("你好")); err != nil {
+				t.Fatal(err)
+			}
+			calls := f.runner.calls()
+			if len(calls) != 1 || calls[0].AgentID != "ag_1" {
+				t.Fatalf("runner inputs = %+v", calls)
+			}
+		})
 	}
 }

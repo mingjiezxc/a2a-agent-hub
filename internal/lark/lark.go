@@ -37,6 +37,9 @@ var (
 	ErrNoAgent = errors.New("lark: no agent available")
 	// ErrNoBoundAgent reports that an app has no bound agent and must not run.
 	ErrNoBoundAgent = errors.New("lark: no bound agent")
+	// ErrNoAgentAccess reports that none of an app's bound agents is available
+	// to the sender (missing, unbound or not allowed by the agent ACL).
+	ErrNoAgentAccess = errors.New("lark: no agent accessible")
 	// ErrNotConfigured reports a missing dependency during construction.
 	ErrNotConfigured = errors.New("lark: service not configured")
 )
@@ -63,6 +66,13 @@ type AgentProvider interface {
 	Get(ctx context.Context, id string) (domain.Agent, error)
 	List(ctx context.Context) ([]domain.Agent, error)
 	DefaultAgent(ctx context.Context) (domain.Agent, error)
+}
+
+// AgentAccess reports whether a hub user may use one agent. It mirrors the
+// per-agent ACL from internal/agents; a nil implementation keeps the pre-ACL
+// behavior (every user may use every bound agent).
+type AgentAccess interface {
+	CanUseAgent(ctx context.Context, userID, agentID string) (bool, error)
 }
 
 // ConversationStore owns Lark chat bindings and conversations. The default

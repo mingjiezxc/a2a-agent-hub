@@ -3,6 +3,7 @@ package lark
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/url"
@@ -28,6 +29,8 @@ type HandlerOptions struct {
 	Users UserProvider
 	// Agents resolves agent routing.
 	Agents AgentProvider
+	// Access enforces per-agent user ACLs (nil keeps the pre-ACL behavior).
+	Access AgentAccess
 	// Conversations owns chat bindings and conversations.
 	Conversations ConversationStore
 	// Events de-duplicates redelivered events.
@@ -138,7 +141,7 @@ func (h *Handler) HandleMessage(ctx context.Context, rt *AppRuntime, msg Inbound
 	case CommandWhoAmI:
 		return h.reply(ctx, rt, msg, whoamiText(user))
 	case CommandAgents:
-		return h.handleAgents(ctx, rt, msg)
+		return h.handleAgents(ctx, rt, msg, user)
 	case CommandAgent:
 		return h.handleAgent(ctx, rt, msg, user, cmd.Arg)
 	case CommandNew:
@@ -274,16 +277,12 @@ func whoamiText(user domain.User) string {
 		name, role, user.LarkOpenID, user.ID)
 }
 
-func (h *Handler) handleAgents(ctx context.Context, rt *AppRuntime, msg InboundMessage) error {
-	agents, err := h.opts.Agents.List(ctx)
+func (h *Handler) handleAgents(ctx context.Context, rt *AppRuntime, msg InboundMessage, user domain.User) error {
+	agents, err := h.availableAgents(ctx, rt.App, user)
 	if err != nil {
-		_ = h.reply(ctx, rt, msg, "获取 Agent 列表失败，请稍后重试。")
-		return fmt.Errorf("lark: list agents: %w", err)
+		return h.reply(ctx, rt, msg, agentUnavailableText(err))
 	}
-	if len(agents) == 0 {
-		return h.reply(ctx, rt, msg, "尚未配置任何 Agent，请联系管理员在后台添加。")
-	}
-	current := h.currentAgentID(ctx, rt.App, msg.ChatID)
+	current := h.currentAgentID(ctx, rt.App, msg.ChatID, agents)
 	var b strings.Builder
 	b.WriteString("**可用 Agent**\n")
 	for _, a := range agents {
@@ -297,21 +296,31 @@ func (h *Handler) handleAgents(ctx context.Context, rt *AppRuntime, msg InboundM
 	return h.reply(ctx, rt, msg, b.String())
 }
 
-// currentAgentID reports the agent selected for this chat, falling back to the
-// app default and then the hub default.
-func (h *Handler) currentAgentID(ctx context.Context, app domain.LarkApp, chatID string) string {
-	if h.opts.Conversations != nil {
-		if b, err := h.opts.Conversations.GetBinding(ctx, app.ID, chatID); err == nil && b.AgentID != "" {
-			return b.AgentID
-		}
-	}
-	if app.DefaultAgentID != "" {
-		return app.DefaultAgentID
-	}
-	if agent, err := h.opts.Agents.DefaultAgent(ctx); err == nil {
+// currentAgentID reports the agent selected for this chat, restricted to the
+// available set (bound, existing and allowed).
+func (h *Handler) currentAgentID(ctx context.Context, app domain.LarkApp, chatID string, available []domain.Agent) string {
+	if agent, ok := h.chatBindingAgent(ctx, app, chatID, available); ok {
 		return agent.ID
 	}
+	if agent, ok := findAvailableAgent(available, app.DefaultAgentID); ok {
+		return agent.ID
+	}
+	if len(available) > 0 {
+		return available[0].ID
+	}
 	return ""
+}
+
+// chatBindingAgent returns the per-chat selection when it is still available.
+func (h *Handler) chatBindingAgent(ctx context.Context, app domain.LarkApp, chatID string, available []domain.Agent) (domain.Agent, bool) {
+	if h.opts.Conversations == nil {
+		return domain.Agent{}, false
+	}
+	binding, err := h.opts.Conversations.GetBinding(ctx, app.ID, chatID)
+	if err != nil || binding.AgentID == "" {
+		return domain.Agent{}, false
+	}
+	return findAvailableAgent(available, binding.AgentID)
 }
 
 func (h *Handler) handleAgent(ctx context.Context, rt *AppRuntime, msg InboundMessage, user domain.User, arg string) error {
@@ -319,7 +328,11 @@ func (h *Handler) handleAgent(ctx context.Context, rt *AppRuntime, msg InboundMe
 	if arg == "" {
 		return h.reply(ctx, rt, msg, "用法：`/agent <名称或ID>`。可先用 `/agents` 查看可选项。")
 	}
-	agent, ok := h.findAgent(ctx, arg)
+	available, err := h.availableAgents(ctx, rt.App, user)
+	if err != nil {
+		return h.reply(ctx, rt, msg, agentUnavailableText(err))
+	}
+	agent, ok := matchAvailableAgent(available, arg)
 	if !ok {
 		_ = h.reply(ctx, rt, msg, fmt.Sprintf("未找到 Agent「%s」。\n可先用 `/agents` 查看可选项。", arg))
 		return nil
@@ -332,31 +345,45 @@ func (h *Handler) handleAgent(ctx context.Context, rt *AppRuntime, msg InboundMe
 	return h.reply(ctx, rt, msg, fmt.Sprintf("已切换到 Agent：%s\n下一条消息将使用该 Agent（会开启新的对话上下文）。", displayAgentName(agent)))
 }
 
-// findAgent resolves an agent by id, exact name (case-insensitive) or unique
-// name prefix.
-func (h *Handler) findAgent(ctx context.Context, arg string) (domain.Agent, bool) {
-	if agent, err := h.opts.Agents.Get(ctx, arg); err == nil && agent.ID != "" {
-		return agent, true
-	}
-	agents, err := h.opts.Agents.List(ctx)
-	if err != nil {
-		h.opts.Logger.Warn("lark: list agents for match failed", "err", err)
+// matchAvailableAgent resolves an agent by id, exact name (case-insensitive) or
+// unique name prefix, only within the available set.
+func matchAvailableAgent(available []domain.Agent, arg string) (domain.Agent, bool) {
+	want := strings.ToLower(strings.TrimSpace(arg))
+	if want == "" {
 		return domain.Agent{}, false
 	}
-	want := strings.ToLower(strings.TrimSpace(arg))
-	for _, a := range agents {
+	for _, a := range available {
+		if strings.EqualFold(strings.TrimSpace(a.ID), want) {
+			return a, true
+		}
+	}
+	for _, a := range available {
 		if strings.ToLower(strings.TrimSpace(a.Name)) == want {
 			return a, true
 		}
 	}
 	var matches []domain.Agent
-	for _, a := range agents {
+	for _, a := range available {
 		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(a.Name)), want) {
 			matches = append(matches, a)
 		}
 	}
 	if len(matches) == 1 {
 		return matches[0], true
+	}
+	return domain.Agent{}, false
+}
+
+// findAvailableAgent returns the agent with the given id from the available set.
+func findAvailableAgent(available []domain.Agent, id string) (domain.Agent, bool) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return domain.Agent{}, false
+	}
+	for _, a := range available {
+		if a.ID == id {
+			return a, true
+		}
 	}
 	return domain.Agent{}, false
 }
@@ -415,9 +442,9 @@ func (h *Handler) runTurn(ctx context.Context, rt *AppRuntime, msg InboundMessag
 	if text == "" {
 		return nil
 	}
-	agent, err := h.resolveAgent(ctx, rt.App, msg.ChatID)
+	agent, err := h.resolveAgent(ctx, rt.App, msg.ChatID, user)
 	if err != nil {
-		_ = h.reply(ctx, rt, msg, "尚未配置可用的 Agent，请联系管理员在后台添加。")
+		_ = h.reply(ctx, rt, msg, agentUnavailableText(err))
 		return err
 	}
 	conv, _, err := h.conversation(ctx, rt, user, agent, msg, text)
@@ -518,25 +545,80 @@ func (h *Handler) runTurn(ctx context.Context, rt *AppRuntime, msg InboundMessag
 	return nil
 }
 
-func (h *Handler) resolveAgent(ctx context.Context, app domain.LarkApp, chatID string) (domain.Agent, error) {
+// resolveAgent picks the agent for one message: the per-chat selection when it
+// is still available, then the app default, then the first available bound
+// agent. It never falls back to the hub-wide default agent.
+func (h *Handler) resolveAgent(ctx context.Context, app domain.LarkApp, chatID string, user domain.User) (domain.Agent, error) {
+	available, err := h.availableAgents(ctx, app, user)
+	if err != nil {
+		return domain.Agent{}, err
+	}
+	bindingID := ""
 	if h.opts.Conversations != nil {
-		if b, err := h.opts.Conversations.GetBinding(ctx, app.ID, chatID); err == nil && b.AgentID != "" {
-			if agent, err := h.opts.Agents.Get(ctx, b.AgentID); err == nil && agent.ID != "" {
-				return agent, nil
-			}
-			h.opts.Logger.Warn("lark: bound agent unavailable", "agent_id", b.AgentID)
+		if binding, berr := h.opts.Conversations.GetBinding(ctx, app.ID, chatID); berr == nil {
+			bindingID = strings.TrimSpace(binding.AgentID)
 		}
 	}
-	if app.DefaultAgentID != "" {
-		if agent, err := h.opts.Agents.Get(ctx, app.DefaultAgentID); err == nil && agent.ID != "" {
+	if bindingID != "" {
+		if agent, ok := findAvailableAgent(available, bindingID); ok {
 			return agent, nil
 		}
-		h.opts.Logger.Warn("lark: app default agent unavailable", "agent_id", app.DefaultAgentID)
+		h.opts.Logger.Warn("lark: per-chat agent unavailable, falling back",
+			"agent_id", bindingID, "user_id", user.ID)
 	}
-	if agent, err := h.opts.Agents.DefaultAgent(ctx); err == nil && agent.ID != "" {
+	if agent, ok := findAvailableAgent(available, app.DefaultAgentID); ok {
 		return agent, nil
 	}
-	return domain.Agent{}, ErrNoAgent
+	if app.DefaultAgentID != "" {
+		h.opts.Logger.Warn("lark: app default agent unavailable", "agent_id", app.DefaultAgentID)
+	}
+	return available[0], nil
+}
+
+// availableAgents returns the app's bound agents that still exist and that the
+// user may use, in binding order.
+func (h *Handler) availableAgents(ctx context.Context, app domain.LarkApp, user domain.User) ([]domain.Agent, error) {
+	bound := BoundAgentIDs(app)
+	if len(bound) == 0 {
+		return nil, ErrNoBoundAgent
+	}
+	available := make([]domain.Agent, 0, len(bound))
+	for _, id := range bound {
+		agent, err := h.opts.Agents.Get(ctx, id)
+		if err != nil || agent.ID == "" {
+			h.opts.Logger.Warn("lark: bound agent unavailable", "agent_id", id)
+			continue
+		}
+		allowed, aerr := h.canUseAgent(ctx, user.ID, agent.ID)
+		if aerr != nil {
+			h.opts.Logger.Warn("lark: agent access check failed", "agent_id", agent.ID, "err", aerr)
+			continue
+		}
+		if !allowed {
+			h.opts.Logger.Debug("lark: agent denied for user", "agent_id", agent.ID, "user_id", user.ID)
+			continue
+		}
+		available = append(available, agent)
+	}
+	if len(available) == 0 {
+		return nil, ErrNoAgentAccess
+	}
+	return available, nil
+}
+
+func (h *Handler) canUseAgent(ctx context.Context, userID, agentID string) (bool, error) {
+	if h.opts.Access == nil {
+		return true, nil
+	}
+	return h.opts.Access.CanUseAgent(ctx, userID, agentID)
+}
+
+// agentUnavailableText explains why an app cannot answer for this sender.
+func agentUnavailableText(err error) string {
+	if errors.Is(err, ErrNoBoundAgent) {
+		return "该飞书应用尚未绑定 Agent，请联系管理员在控制台绑定。"
+	}
+	return "你没有权限使用该飞书应用绑定的 Agent，请联系管理员授权。"
 }
 
 func (h *Handler) conversation(ctx context.Context, rt *AppRuntime, user domain.User, agent domain.Agent, msg InboundMessage, text string) (domain.Conversation, bool, error) {

@@ -48,6 +48,8 @@ type ServiceOptions struct {
 	Users UserProvider
 	// Agents resolves agent routing.
 	Agents AgentProvider
+	// Access enforces per-agent user ACLs for bot messages (optional).
+	Access AgentAccess
 	// Runner executes turns.
 	Runner turn.Runner
 	// Manager runs the long-connection bots.
@@ -110,6 +112,7 @@ func NewService(o ServiceOptions) (*Service, error) {
 		h, err := NewHandler(HandlerOptions{
 			Users:         o.Users,
 			Agents:        o.Agents,
+			Access:        o.Access,
 			Conversations: o.Conversations,
 			Events:        o.Events,
 			Runner:        o.Runner,
