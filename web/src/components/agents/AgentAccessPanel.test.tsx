@@ -206,11 +206,15 @@ describe('AgentAccessPanel', () => {
       mode: 'restricted',
       allow: [ZHANG],
       deny: [],
+      allow_groups: [],
+      deny_groups: [],
     })
     queryClient.setQueryData<AgentAccess>(queryKeys.agentAccess('ag_2'), {
       mode: 'open',
       allow: [],
       deny: [],
+      allow_groups: [],
+      deny_groups: [],
     })
 
     function Harness() {

@@ -149,10 +149,38 @@ export const userSummarySchema = z.object({
 
 export type UserSummary = z.infer<typeof userSummarySchema>
 
+export const groupBriefSchema = z.object({
+  id: z.string(),
+  name: z.string().default(''),
+  member_count: count.default(0),
+})
+
+export type GroupBrief = z.infer<typeof groupBriefSchema>
+
+export const groupSchema = groupBriefSchema.extend({
+  description: z.string().default(''),
+  // Default groups receive every newly created hub user.
+  is_default: boolField,
+  agent_count: count.default(0),
+  members: z.preprocess(jsonValue, z.array(userSummarySchema).default([])),
+  created_at: timestamp,
+  updated_at: timestamp,
+})
+
+export type GroupSummary = z.infer<typeof groupSchema>
+
+export const groupListSchema = z.union([
+  z.array(groupSchema),
+  z.object({ items: z.array(groupSchema) }).transform((value) => value.items),
+  z.object({ groups: z.array(groupSchema) }).transform((value) => value.groups),
+])
+
 export const agentAccessSchema = z.object({
   mode: z.enum(['open', 'restricted']).catch('open'),
   allow: z.preprocess(jsonValue, z.array(userSummarySchema).default([])),
   deny: z.preprocess(jsonValue, z.array(userSummarySchema).default([])),
+  allow_groups: z.preprocess(jsonValue, z.array(groupBriefSchema).default([])),
+  deny_groups: z.preprocess(jsonValue, z.array(groupBriefSchema).default([])),
 })
 
 export type AgentAccess = z.infer<typeof agentAccessSchema>

@@ -21,3 +21,21 @@ export function useUsersQuery(search: string, limit = 50) {
     staleTime: 30_000,
   })
 }
+
+/**
+ * Full user directory for the admin user-management page. The picker above stays
+ * disabled until a keyword is typed, so both can share the ['users', ''] key
+ * without racing: only this query fetches the unfiltered list.
+ */
+export function useUserDirectoryQuery(limit = 500) {
+  return useQuery({
+    queryKey: queryKeys.users(''),
+    queryFn: ({ signal }) =>
+      apiRequest('/api/users', {
+        schema: userListSchema,
+        query: { limit },
+        signal,
+      }),
+    staleTime: 30_000,
+  })
+}

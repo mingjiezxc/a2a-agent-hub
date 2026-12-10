@@ -5,6 +5,8 @@ export const queryKeys = {
   agents: ['agents'] as const,
   agent: (id: string) => ['agents', id] as const,
   agentAccess: (agentId: string) => ['agents', agentId, 'access'] as const,
+  groups: ['groups'] as const,
+  group: (id: string) => ['groups', id] as const,
   mcpServers: (agentId: string) => ['agents', agentId, 'mcp-servers'] as const,
   conversations: (agentId: string) => ['conversations', agentId || 'all'] as const,
   conversation: (id: string) => ['conversation', id] as const,
