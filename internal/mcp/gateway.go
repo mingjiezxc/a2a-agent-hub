@@ -41,6 +41,13 @@ type AgentProvider interface {
 	Get(ctx context.Context, id string) (*domain.Agent, error)
 }
 
+// AgentAccess enforces the per-agent user ACL (implemented by agents.Service).
+// A nil dependency keeps the historical token-only behavior.
+type AgentAccess interface {
+	CanUseAgent(ctx context.Context, userID, agentID string) (bool, error)
+	FilterAllowed(ctx context.Context, userID string, agents []domain.Agent) ([]domain.Agent, error)
+}
+
 // TaskProvider optionally supplies live A2A task lookup and cancellation.
 // When nil, the gateway serves task state remembered from send_message calls.
 type TaskProvider interface {
@@ -50,9 +57,12 @@ type TaskProvider interface {
 
 // Options collects the gateway dependencies.
 type Options struct {
-	DB             *sql.DB
-	Credentials    *credentials.Service
-	Agents         AgentProvider
+	DB          *sql.DB
+	Credentials *credentials.Service
+	Agents      AgentProvider
+	// Access enforces the per-agent user ACL on top of the token allowlist.
+	// Nil disables the check.
+	Access         AgentAccess
 	Runner         turn.Runner
 	Tasks          TaskProvider
 	Recorder       usage.Recorder
@@ -72,6 +82,7 @@ type Options struct {
 type Gateway struct {
 	creds    *credentials.Service
 	agents   AgentProvider
+	access   AgentAccess
 	runner   turn.Runner
 	tasks    TaskProvider
 	recorder usage.Recorder
@@ -135,6 +146,7 @@ func NewGateway(opts Options) *Gateway {
 	g := &Gateway{
 		creds:    opts.Credentials,
 		agents:   opts.Agents,
+		access:   opts.Access,
 		runner:   opts.Runner,
 		tasks:    opts.Tasks,
 		recorder: usageRec,
@@ -306,7 +318,33 @@ func (g *Gateway) allowedAgents(ctx context.Context, p auth.Principal) ([]domain
 			out = append(out, a)
 		}
 	}
+	if g.access != nil {
+		filtered, err := g.access.FilterAllowed(ctx, p.User.ID, out)
+		if err != nil {
+			return nil, apperr.Internal(err)
+		}
+		out = filtered
+	}
 	return out, nil
+}
+
+// ensureAgentAccess applies the token allowlist and then the user ACL to one
+// agent-scoped tool call. A nil Access keeps the token-only behavior.
+func (g *Gateway) ensureAgentAccess(ctx context.Context, p auth.Principal, agentID string) error {
+	if !p.AllowsAgent(agentID) {
+		return apperr.Forbidden("凭据无权访问该 Agent")
+	}
+	if g.access == nil {
+		return nil
+	}
+	allowed, err := g.access.CanUseAgent(ctx, p.User.ID, agentID)
+	if err != nil {
+		return apperr.Internal(err)
+	}
+	if !allowed {
+		return apperr.Forbidden("无权访问该 Agent（用户未被授权）")
+	}
+	return nil
 }
 
 // ── Result helpers ──────────────────────────────────────────────────────────

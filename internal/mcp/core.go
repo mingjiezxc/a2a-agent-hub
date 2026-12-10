@@ -138,8 +138,8 @@ func (g *Gateway) handleGetAgentCard(ctx context.Context, req *sdkmcp.CallToolRe
 		if err != nil {
 			return errorResult(err.Error()), nil
 		}
-		if !p.AllowsAgent(a.ID) {
-			return errorResult("凭据无权访问该 Agent"), nil
+		if err := g.ensureAgentAccess(ctx, p, a.ID); err != nil {
+			return errorResult(err.Error()), nil
 		}
 		out := map[string]any{
 			"agent_id":         a.ID,
@@ -182,8 +182,8 @@ func (g *Gateway) handleSendMessage(ctx context.Context, req *sdkmcp.CallToolReq
 		if err != nil {
 			return errorResult(err.Error()), nil
 		}
-		if !p.AllowsAgent(a.ID) {
-			return errorResult("凭据无权访问该 Agent"), nil
+		if err := g.ensureAgentAccess(ctx, p, a.ID); err != nil {
+			return errorResult(err.Error()), nil
 		}
 		if g.runner == nil {
 			return errorResult("聊天服务未配置"), nil
@@ -253,8 +253,8 @@ func (g *Gateway) handleGetTask(ctx context.Context, req *sdkmcp.CallToolRequest
 		if err != nil {
 			return errorResult(err.Error()), nil
 		}
-		if !p.AllowsAgent(a.ID) {
-			return errorResult("凭据无权访问该 Agent"), nil
+		if err := g.ensureAgentAccess(ctx, p, a.ID); err != nil {
+			return errorResult(err.Error()), nil
 		}
 		view, err := g.getTask(ctx, p.User.ID, a.ID, taskID)
 		if err != nil {
@@ -286,8 +286,8 @@ func (g *Gateway) handleCancelTask(ctx context.Context, req *sdkmcp.CallToolRequ
 		if err != nil {
 			return errorResult(err.Error()), nil
 		}
-		if !p.AllowsAgent(a.ID) {
-			return errorResult("凭据无权访问该 Agent"), nil
+		if err := g.ensureAgentAccess(ctx, p, a.ID); err != nil {
+			return errorResult(err.Error()), nil
 		}
 		view, err := g.cancelTask(ctx, p.User.ID, a.ID, taskID)
 		if err != nil {

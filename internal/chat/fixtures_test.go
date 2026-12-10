@@ -284,6 +284,7 @@ func newTestEnvWithOptions(t *testing.T, agentURL string, opts envOptions) *test
 	chatSvc := chat.NewService(chat.Deps{
 		DB:             sqlDB,
 		Agents:         agentsSvc,
+		Access:         agentsSvc,
 		A2A:            factory,
 		Usage:          recorder,
 		Config:         cfg,

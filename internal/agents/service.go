@@ -304,8 +304,18 @@ func (s *Service) FilterAllowed(ctx context.Context, userID string, agents []dom
 	if err != nil {
 		return nil, apperr.Internal(err)
 	}
+	// The stored mode is authoritative; the caller-provided value is only a
+	// fallback for synthetic lists that are not backed by the agents table.
+	modes, err := db.ListAgentAccessModes(ctx, s.db, ids)
+	if err != nil {
+		return nil, apperr.Internal(err)
+	}
 	for _, agent := range agents {
-		if accessAllowed(agent.AccessMode, grouped[agent.ID], user.ID) {
+		mode := modes[agent.ID]
+		if mode == "" {
+			mode = agent.AccessMode
+		}
+		if accessAllowed(mode, grouped[agent.ID], user.ID) {
 			out = append(out, agent)
 		}
 	}

@@ -575,3 +575,38 @@ func TestLarkAppAgentIDsJSON(t *testing.T) {
 		t.Fatal("lark_apps.agent_ids_json accepted NULL")
 	}
 }
+
+func TestListAgentAccessModes(t *testing.T) {
+	sqlDB := testutil.NewDB(t)
+	ctx := context.Background()
+	openAgent := testutil.SeedAgent(t, sqlDB, "open mode agent")
+	restrictedAgent := testutil.SeedAgent(t, sqlDB, "restricted mode agent")
+	if err := db.ReplaceAgentAccess(ctx, sqlDB, restrictedAgent.ID, domain.AgentAccessRestricted, nil); err != nil {
+		t.Fatalf("restrict agent: %v", err)
+	}
+
+	modes, err := db.ListAgentAccessModes(ctx, sqlDB, []string{openAgent.ID, restrictedAgent.ID, openAgent.ID, "ag_missing"})
+	if err != nil {
+		t.Fatalf("list access modes: %v", err)
+	}
+	if len(modes) != 2 {
+		t.Fatalf("modes = %v, want 2 entries", modes)
+	}
+	if modes[openAgent.ID] != domain.AgentAccessOpen {
+		t.Fatalf("open agent mode = %q", modes[openAgent.ID])
+	}
+	if modes[restrictedAgent.ID] != domain.AgentAccessRestricted {
+		t.Fatalf("restricted agent mode = %q", modes[restrictedAgent.ID])
+	}
+	if _, ok := modes["ag_missing"]; ok {
+		t.Fatalf("missing agent must be absent: %v", modes)
+	}
+
+	empty, err := db.ListAgentAccessModes(ctx, sqlDB, nil)
+	if err != nil {
+		t.Fatalf("list access modes without ids: %v", err)
+	}
+	if empty == nil || len(empty) != 0 {
+		t.Fatalf("empty selection = %v, want empty map", empty)
+	}
+}

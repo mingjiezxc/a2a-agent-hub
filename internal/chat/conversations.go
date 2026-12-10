@@ -74,6 +74,9 @@ func (s *Service) CreateConversation(ctx context.Context, userID string, in Crea
 	if err != nil {
 		return nil, err
 	}
+	if err := s.ensureAgentAccess(ctx, userID, agent.ID); err != nil {
+		return nil, err
+	}
 	conv, err := s.createConversation(ctx, ConversationParams{
 		UserID:  userID,
 		AgentID: agentID,

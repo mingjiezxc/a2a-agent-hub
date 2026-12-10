@@ -40,10 +40,18 @@ type AgentProvider interface {
 	Auth(ctx context.Context, a *domain.Agent) (a2a.Auth, error)
 }
 
+// AgentAccess enforces the per-agent user ACL (implemented by agents.Service).
+// A nil dependency keeps the historical behavior without ACL checks.
+type AgentAccess interface {
+	CanUseAgent(ctx context.Context, userID, agentID string) (bool, error)
+}
+
 // Deps are the chat service collaborators.
 type Deps struct {
 	DB     *sql.DB
 	Agents AgentProvider
+	// Access enforces the per-agent user ACL. Nil disables the check.
+	Access AgentAccess
 	A2A    *a2a.Factory
 	Usage  usage.Recorder
 	Audit  audit.Recorder
@@ -62,6 +70,7 @@ type Service struct {
 	db          *sql.DB
 	repo        repo
 	agents      AgentProvider
+	access      AgentAccess
 	a2a         *a2a.Factory
 	usage       usage.Recorder
 	audit       audit.Recorder
@@ -100,6 +109,7 @@ func NewService(d Deps) *Service {
 		db:          d.DB,
 		repo:        repo{db: d.DB},
 		agents:      d.Agents,
+		access:      d.Access,
 		a2a:         d.A2A,
 		usage:       recorder,
 		audit:       log,
@@ -249,6 +259,22 @@ func (s *Service) EnsureConversation(ctx context.Context, p ConversationParams) 
 	return conv, nil
 }
 
+// ensureAgentAccess rejects a user without ACL access to the agent. A nil
+// Access dependency keeps the historical behavior.
+func (s *Service) ensureAgentAccess(ctx context.Context, userID, agentID string) error {
+	if s.access == nil {
+		return nil
+	}
+	allowed, err := s.access.CanUseAgent(ctx, userID, agentID)
+	if err != nil {
+		return apperr.Internal(err)
+	}
+	if !allowed {
+		return apperr.Forbidden("无权使用该 Agent，请联系管理员授权")
+	}
+	return nil
+}
+
 func (s *Service) createConversation(ctx context.Context, p ConversationParams) (*domain.Conversation, error) {
 	now := s.now()
 	title := strings.TrimSpace(p.Title)
@@ -291,6 +317,13 @@ func (s *Service) begin(ctx context.Context, in turn.Input) (*turnState, error) 
 	if in.Source != turn.SourceWeb && in.Source != turn.SourceLark && in.Source != turn.SourceMCP {
 		return nil, apperr.Invalid("不支持的会话来源：" + string(in.Source))
 	}
+	// Check the requested agent before resolveConversation so a denied user
+	// never gets an empty conversation row created for them.
+	if agentID := strings.TrimSpace(in.AgentID); agentID != "" {
+		if err := s.ensureAgentAccess(ctx, in.UserID, agentID); err != nil {
+			return nil, err
+		}
+	}
 
 	conversation, err := s.resolveConversation(ctx, &in)
 	if err != nil {
@@ -298,6 +331,11 @@ func (s *Service) begin(ctx context.Context, in turn.Input) (*turnState, error) 
 	}
 	agent, err := s.agents.Get(ctx, conversation.AgentID)
 	if err != nil {
+		return nil, err
+	}
+	// Re-check the conversation's own agent before any message or turn row is
+	// written, covering existing conversations and concurrent ACL changes.
+	if err := s.ensureAgentAccess(ctx, in.UserID, agent.ID); err != nil {
 		return nil, err
 	}
 	auth, err := s.agents.Auth(ctx, agent)

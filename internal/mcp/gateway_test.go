@@ -15,6 +15,7 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
+	agentsvc "github.com/mingjiezxc/a2a-agent-hub/internal/agents"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/audit"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/credentials"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/db"
@@ -164,6 +165,7 @@ type fixture struct {
 	runner *fakeRunner
 	audit  *recordingAudit
 	usage  *recordingUsage
+	access *agentsvc.Service
 	creds  *credentials.Service
 	gw     *Gateway
 	srv    *httptest.Server
@@ -194,6 +196,7 @@ func newFixture(t *testing.T) *fixture {
 		sdktrace.WithSyncer(exp),
 		sdktrace.WithSampler(sdktrace.AlwaysSample()),
 	)
+	accessSvc := agentsvc.NewService(agentsvc.Deps{DB: sqlDB, Config: cfg, Audit: rec})
 	runner := &fakeRunner{result: turn.Result{
 		MessageID: "msg_1", TaskID: "task_1", ContextID: "ctx_1", State: turn.StateCompleted,
 		Text: "agent reply", Usage: turn.Usage{InputTokens: 10, OutputTokens: 5, TotalTokens: 15, Source: "reported"},
@@ -204,6 +207,7 @@ func newFixture(t *testing.T) *fixture {
 		DB:             sqlDB,
 		Credentials:    creds,
 		Agents:         agents,
+		Access:         accessSvc,
 		Runner:         runner,
 		Recorder:       usageRec,
 		Audit:          rec,
@@ -216,21 +220,40 @@ func newFixture(t *testing.T) *fixture {
 	t.Cleanup(srv.Close)
 
 	return &fixture{
-		t: t, db: sqlDB, user: user, user2: user2, agents: agents, runner: runner,
+		t: t, db: sqlDB, user: user, user2: user2, access: accessSvc, agents: agents, runner: runner,
 		audit: rec, usage: usageRec, creds: creds, gw: gw, srv: srv, exp: exp, tp: tp,
 		agentA: agentA, agentB: agentB,
 	}
 }
 
 func (f *fixture) token(scopes []string, agentIDs []string) string {
+	return f.tokenFor(f.user.ID, scopes, agentIDs)
+}
+
+func (f *fixture) tokenFor(userID string, scopes []string, agentIDs []string) string {
 	f.t.Helper()
-	created, err := f.creds.Create(context.Background(), f.user.ID, credentials.CreateInput{
+	created, err := f.creds.Create(context.Background(), userID, credentials.CreateInput{
 		Name: "test", Scopes: scopes, AgentIDs: agentIDs,
 	})
 	if err != nil {
 		f.t.Fatalf("create token: %v", err)
 	}
 	return created.Token
+}
+
+// restrictAgent rewrites an agent ACL so tests can deny or allow specific users.
+func (f *fixture) restrictAgent(t *testing.T, agentID string, allow, deny []domain.User) {
+	t.Helper()
+	entries := make([]domain.AgentAccessEntry, 0, len(allow)+len(deny))
+	for _, u := range allow {
+		entries = append(entries, domain.AgentAccessEntry{AgentID: agentID, UserID: u.ID, Effect: domain.AgentAccessAllow})
+	}
+	for _, u := range deny {
+		entries = append(entries, domain.AgentAccessEntry{AgentID: agentID, UserID: u.ID, Effect: domain.AgentAccessDeny})
+	}
+	if err := db.ReplaceAgentAccess(context.Background(), f.db, agentID, domain.AgentAccessRestricted, entries); err != nil {
+		t.Fatalf("restrict agent: %v", err)
+	}
 }
 
 func (f *fixture) connect(token string) *sdkmcp.ClientSession {
@@ -667,4 +690,103 @@ func newFakeUpstream(t *testing.T) *httptest.Server {
 		&sdkmcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true},
 	)
 	return httptest.NewServer(h)
+}
+
+func TestMCPEnforcesUserACL(t *testing.T) {
+	f := newFixture(t)
+	// agentA is restricted to nobody: the member cannot use it, the admin can.
+	f.restrictAgent(t, f.agentA.ID, nil, nil)
+
+	scopes := []string{domain.ScopeAgentsRead, domain.ScopeChatWrite, domain.ScopeTasksRead, domain.ScopeMCPTools}
+
+	// Token allowlist ∩ user ACL: the token names agentA but the ACL denies it.
+	limited := f.connect(f.tokenFor(f.user2.ID, scopes, []string{f.agentA.ID}))
+	res := f.call(limited, "list_agents", map[string]any{})
+	if res.IsError {
+		t.Fatalf("list_agents error: %s", resText(t, res))
+	}
+	var intersection struct {
+		Agents []map[string]any `json:"agents"`
+	}
+	if err := json.Unmarshal([]byte(resText(t, res)), &intersection); err != nil {
+		t.Fatalf("decode list_agents: %v", err)
+	}
+	if len(intersection.Agents) != 0 {
+		t.Fatalf("token allowlist ∩ user ACL = %#v, want empty", intersection.Agents)
+	}
+
+	// Without the token allowlist the member only sees the open agentB.
+	member := f.connect(f.tokenFor(f.user2.ID, scopes, nil))
+	res = f.call(member, "list_agents", map[string]any{})
+	if res.IsError {
+		t.Fatalf("list_agents error: %s", resText(t, res))
+	}
+	var visible struct {
+		Agents []map[string]any `json:"agents"`
+	}
+	if err := json.Unmarshal([]byte(resText(t, res)), &visible); err != nil {
+		t.Fatalf("decode list_agents: %v", err)
+	}
+	if len(visible.Agents) != 1 || visible.Agents[0]["id"] != f.agentB.ID {
+		t.Fatalf("member agents = %#v, want only agentB", visible.Agents)
+	}
+
+	// All four agent-scoped tools reject the restricted agent.
+	deniedMessage := "无权访问该 Agent（用户未被授权）"
+	if res := f.call(member, "get_agent_card", map[string]any{"agent": f.agentA.ID}); !res.IsError || !strings.Contains(resText(t, res), deniedMessage) {
+		t.Fatalf("get_agent_card denied = %v %q", res.IsError, resText(t, res))
+	}
+	if res := f.call(member, "send_message", map[string]any{"agent": f.agentA.ID, "message": "x"}); !res.IsError || !strings.Contains(resText(t, res), deniedMessage) {
+		t.Fatalf("send_message denied = %v %q", res.IsError, resText(t, res))
+	}
+	if _, ran := f.runner.lastInput(); ran {
+		t.Fatal("runner must not run for a denied agent")
+	}
+	if res := f.call(member, "get_task", map[string]any{"agent": f.agentA.ID, "task_id": "task_1"}); !res.IsError || !strings.Contains(resText(t, res), deniedMessage) {
+		t.Fatalf("get_task denied = %v %q", res.IsError, resText(t, res))
+	}
+	if res := f.call(member, "cancel_task", map[string]any{"agent": f.agentA.ID, "task_id": "task_1"}); !res.IsError || !strings.Contains(resText(t, res), deniedMessage) {
+		t.Fatalf("cancel_task denied = %v %q", res.IsError, resText(t, res))
+	}
+
+	// The open agent stays usable for the same member.
+	if res := f.call(member, "get_agent_card", map[string]any{"agent": f.agentB.ID}); res.IsError {
+		t.Fatalf("open agent rejected: %s", resText(t, res))
+	}
+	if res := f.call(member, "send_message", map[string]any{"agent": f.agentB.ID, "message": "hi"}); res.IsError {
+		t.Fatalf("open agent send_message rejected: %s", resText(t, res))
+	}
+
+	// Admins bypass the user ACL.
+	admin := f.connect(f.token(scopes, nil))
+	if res := f.call(admin, "get_agent_card", map[string]any{"agent": f.agentA.ID}); res.IsError {
+		t.Fatalf("admin get_agent_card rejected: %s", resText(t, res))
+	}
+}
+
+func TestMCPUpstreamToolsRespectUserACL(t *testing.T) {
+	f := newFixture(t)
+	upstreamTools := newFakeUpstream(t)
+	defer upstreamTools.Close()
+	now := domain.Now()
+	if err := db.InsertMCPServer(context.Background(), f.db, domain.MCPServer{
+		ID: domain.NewID("mcps"), AgentID: f.agentA.ID, Name: "fake", URL: upstreamTools.URL,
+		Enabled: true, ToolsJSON: "[]", CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("insert mcp server: %v", err)
+	}
+	f.restrictAgent(t, f.agentA.ID, nil, nil)
+
+	scopes := []string{domain.ScopeAgentsRead, domain.ScopeChatWrite, domain.ScopeTasksRead, domain.ScopeMCPTools}
+	exposed := "mcp__research_agent__fake__echo"
+
+	member := f.connect(f.tokenFor(f.user2.ID, scopes, nil))
+	if f.toolNames(member)[exposed] {
+		t.Fatal("upstream tools of an ACL-denied agent must stay hidden")
+	}
+
+	admin := f.connect(f.token(scopes, nil))
+	if !f.toolNames(admin)[exposed] {
+		t.Fatal("admin must still see upstream tools of the restricted agent")
+	}
 }

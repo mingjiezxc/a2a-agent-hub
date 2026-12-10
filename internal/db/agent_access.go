@@ -120,6 +120,40 @@ func ListAgentAccessForAgents(ctx context.Context, q DBTX, agentIDs []string) (m
 	return grouped, nil
 }
 
+// ListAgentAccessModes returns the access mode of many agents keyed by agent
+// id. Agents that do not exist are absent from the map. Callers use this to
+// authorize against stored state instead of trusting an in-memory agent value.
+func ListAgentAccessModes(ctx context.Context, q DBTX, agentIDs []string) (map[string]string, error) {
+	modes := make(map[string]string)
+	ids := uniqueNonEmpty(agentIDs)
+	if len(ids) == 0 {
+		return modes, nil
+	}
+	placeholders := make([]string, len(ids))
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		placeholders[i] = "?"
+		args[i] = id
+	}
+	rows, err := q.QueryContext(ctx, `SELECT id, access_mode FROM agents WHERE id IN (`+
+		strings.Join(placeholders, ",")+`)`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list agent access modes: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, mode string
+		if err := rows.Scan(&id, &mode); err != nil {
+			return nil, fmt.Errorf("scan agent access mode: %w", err)
+		}
+		modes[id] = mode
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list agent access modes: %w", err)
+	}
+	return modes, nil
+}
+
 // ReplaceAgentAccess atomically replaces the whole ACL of one agent: it stores
 // the mode on the agents row and rewrites every allow/deny entry in one
 // transaction, so a partial policy is never visible. Duplicate

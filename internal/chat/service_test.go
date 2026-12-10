@@ -7,9 +7,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mingjiezxc/a2a-agent-hub/internal/a2a"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/apperr"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/chat"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/db"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/domain"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/testutil"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/turn"
 )
 
@@ -577,5 +580,142 @@ func TestCompletedTurnClearsConversationTaskID(t *testing.T) {
 	}
 	if got.TaskID == nil || *got.TaskID == "" {
 		t.Fatal("input_required turn did not persist its resumable task id")
+	}
+}
+
+// restrictFixtureAgent rewrites the fixture agent ACL for the ACL tests.
+func restrictFixtureAgent(t *testing.T, env *testEnv, allow, deny []domain.User) {
+	t.Helper()
+	entries := make([]domain.AgentAccessEntry, 0, len(allow)+len(deny))
+	for _, u := range allow {
+		entries = append(entries, domain.AgentAccessEntry{AgentID: env.agentID, UserID: u.ID, Effect: domain.AgentAccessAllow})
+	}
+	for _, u := range deny {
+		entries = append(entries, domain.AgentAccessEntry{AgentID: env.agentID, UserID: u.ID, Effect: domain.AgentAccessDeny})
+	}
+	if err := db.ReplaceAgentAccess(context.Background(), env.db, env.agentID, domain.AgentAccessRestricted, entries); err != nil {
+		t.Fatalf("restrict fixture agent: %v", err)
+	}
+}
+
+func countRows(t *testing.T, env *testEnv, table string) int {
+	t.Helper()
+	var n int
+	if err := env.db.QueryRow(`SELECT COUNT(*) FROM ` + table).Scan(&n); err != nil {
+		t.Fatalf("count %s: %v", table, err)
+	}
+	return n
+}
+
+func requireACLForbidden(t *testing.T, err error) {
+	t.Helper()
+	var ae *apperr.Error
+	if !errors.As(err, &ae) || ae.Code != apperr.CodeForbidden {
+		t.Fatalf("error = %v, want forbidden", err)
+	}
+	if msg := ae.Message; msg != "无权使用该 Agent，请联系管理员授权" {
+		t.Fatalf("message = %q", msg)
+	}
+}
+
+func TestRunDeniesAgentBeforeWritingMessages(t *testing.T) {
+	agentSrv := newFakeAgentServer(t, true)
+	env := newTestEnv(t, agentSrv.url)
+	restrictFixtureAgent(t, env, nil, nil)
+
+	_, err := env.svc.Run(context.Background(), turn.Input{
+		UserID:  env.user.ID,
+		AgentID: env.agentID,
+		Text:    "你好",
+		Source:  turn.SourceWeb,
+	}, &collectSink{})
+	requireACLForbidden(t, err)
+
+	if n := countRows(t, env, "conversations"); n != 0 {
+		t.Fatalf("conversations after denial = %d, want 0", n)
+	}
+	if n := countRows(t, env, "messages"); n != 0 {
+		t.Fatalf("messages after denial = %d, want 0", n)
+	}
+	if n := countRows(t, env, "turns"); n != 0 {
+		t.Fatalf("turns after denial = %d, want 0", n)
+	}
+	if _, sent := agentSrv.lastMessage(); sent {
+		t.Fatal("agent must not be called for a denied user")
+	}
+}
+
+func TestCreateConversationDeniesAgent(t *testing.T) {
+	agentSrv := newFakeAgentServer(t, true)
+	env := newTestEnv(t, agentSrv.url)
+	restrictFixtureAgent(t, env, nil, nil)
+
+	_, err := env.svc.CreateConversation(context.Background(), env.user.ID, chat.CreateConversationInput{AgentID: env.agentID})
+	requireACLForbidden(t, err)
+	if n := countRows(t, env, "conversations"); n != 0 {
+		t.Fatalf("conversations after denial = %d, want 0", n)
+	}
+
+	// Whitelisting the user makes the same call succeed.
+	restrictFixtureAgent(t, env, []domain.User{env.user}, nil)
+	conv, err := env.svc.CreateConversation(context.Background(), env.user.ID, chat.CreateConversationInput{AgentID: env.agentID})
+	if err != nil {
+		t.Fatalf("create conversation for allowed user: %v", err)
+	}
+	if conv.AgentID != env.agentID {
+		t.Fatalf("conversation agent = %q", conv.AgentID)
+	}
+}
+
+func TestRunAllowsWhitelistedMemberAndAdmin(t *testing.T) {
+	agentSrv := newFakeAgentServer(t, true)
+	env := newTestEnv(t, agentSrv.url)
+	admin := testutil.SeedUser(t, env.db, domain.RoleAdmin)
+	restrictFixtureAgent(t, env, []domain.User{env.user}, nil)
+
+	result, err := env.svc.Run(context.Background(), turn.Input{
+		UserID: env.user.ID, AgentID: env.agentID, Text: "白名单用户", Source: turn.SourceWeb,
+	}, &collectSink{})
+	if err != nil {
+		t.Fatalf("whitelisted run: %v", err)
+	}
+	if result.State != turn.StateCompleted {
+		t.Fatalf("state = %q", result.State)
+	}
+
+	// Admins bypass the ACL even when not listed.
+	result, err = env.svc.Run(context.Background(), turn.Input{
+		UserID: admin.ID, AgentID: env.agentID, Text: "管理员", Source: turn.SourceWeb,
+	}, &collectSink{})
+	if err != nil {
+		t.Fatalf("admin run: %v", err)
+	}
+	if result.State != turn.StateCompleted {
+		t.Fatalf("admin state = %q", result.State)
+	}
+	if n := countRows(t, env, "messages"); n != 4 {
+		t.Fatalf("messages = %d, want 4 (two turns)", n)
+	}
+}
+
+func TestAccessNilKeepsOldBehavior(t *testing.T) {
+	agentSrv := newFakeAgentServer(t, true)
+	env := newTestEnv(t, agentSrv.url)
+	restrictFixtureAgent(t, env, nil, nil)
+
+	factory := a2a.NewFactory(a2a.Config{AllowPrivate: true, CardTimeout: 5 * time.Second, TurnTimeout: 10 * time.Second})
+	legacy := chat.NewService(chat.Deps{
+		DB: env.db, Agents: env.agents, A2A: factory,
+		Usage: &recordingUsage{}, Config: testutil.NewConfig(t), TurnTimeout: 10 * time.Second,
+	})
+	conv, err := legacy.CreateConversation(context.Background(), env.user.ID, chat.CreateConversationInput{AgentID: env.agentID})
+	if err != nil {
+		t.Fatalf("CreateConversation without Access must keep old behavior: %v", err)
+	}
+	if _, err := legacy.Run(context.Background(), turn.Input{
+		UserID: env.user.ID, AgentID: env.agentID, ConversationID: conv.ID,
+		Text: "旧行为", Source: turn.SourceWeb,
+	}, &collectSink{}); err != nil {
+		t.Fatalf("Run without Access must keep old behavior: %v", err)
 	}
 }

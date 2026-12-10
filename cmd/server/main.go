@@ -119,7 +119,7 @@ func run() error {
 		DB: sqlDB, Box: box, A2A: a2aFactory, Audit: auditSvc, Config: cfg,
 	})
 	chatSvc := chat.NewService(chat.Deps{
-		DB: sqlDB, Agents: agentSvc, A2A: a2aFactory, Usage: usageSvc, Audit: auditSvc, Config: cfg,
+		DB: sqlDB, Agents: agentSvc, Access: agentSvc, A2A: a2aFactory, Usage: usageSvc, Audit: auditSvc, Config: cfg,
 		TracerProvider: tel.TracerProvider(), Metrics: tel.Metrics(),
 	})
 	credSvc := credentials.New(sqlDB, authSvc, auditSvc)
@@ -129,7 +129,7 @@ func run() error {
 		DB: sqlDB, Box: box, Cfg: cfg, Agents: agentSvc, Logger: log, Version: version,
 	})
 	mcpGateway := mcp.NewGateway(mcp.Options{
-		DB: sqlDB, Credentials: credSvc, Agents: agentSvc, Runner: chatSvc,
+		DB: sqlDB, Credentials: credSvc, Agents: agentSvc, Access: agentSvc, Runner: chatSvc,
 		Tasks:    chat.TaskBridge{Chat: chatSvc},
 		Recorder: usageSvc, Audit: auditSvc, Box: box, Cfg: cfg,
 		TracerProvider: tel.TracerProvider(), Metrics: tel.Metrics(),
