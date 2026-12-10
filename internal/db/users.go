@@ -236,9 +236,7 @@ func insertUser(ctx context.Context, q DBTX, u domain.User) (domain.User, error)
 }
 
 // isUserUniqueConflict reports a unique-constraint failure on users.
-func isUserUniqueConflict(err error) bool {
-	return err != nil && strings.Contains(strings.ToLower(err.Error()), "unique constraint failed")
-}
+func isUserUniqueConflict(err error) bool { return IsUniqueViolation(err) }
 
 // SetUserRole updates a user's role and reports whether the row changed.
 func SetUserRole(ctx context.Context, q DBTX, id, role string) (bool, error) {

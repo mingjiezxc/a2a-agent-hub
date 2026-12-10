@@ -233,7 +233,7 @@ func (s *UpstreamService) Create(ctx context.Context, agentID string, in MCPServ
 		srv.Enabled = *in.Enabled
 	}
 	if err := db.InsertMCPServer(ctx, s.db, srv); err != nil {
-		if strings.Contains(err.Error(), "UNIQUE") {
+		if db.IsUniqueViolation(err) {
 			return MCPServerView{}, apperr.Conflict("同名 MCP Server 已存在")
 		}
 		return MCPServerView{}, apperr.Internal(err)
@@ -282,7 +282,7 @@ func (s *UpstreamService) Update(ctx context.Context, id string, in MCPServerInp
 	}
 	srv.UpdatedAt = s.now()
 	if err := db.UpdateMCPServer(ctx, s.db, srv); err != nil {
-		if strings.Contains(err.Error(), "UNIQUE") {
+		if db.IsUniqueViolation(err) {
 			return MCPServerView{}, apperr.Conflict("同名 MCP Server 已存在")
 		}
 		return MCPServerView{}, apperr.Internal(err)

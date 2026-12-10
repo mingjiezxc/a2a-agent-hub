@@ -56,9 +56,7 @@ func scanLarkApp(row larkRowScanner) (domain.LarkApp, error) {
 	return app, nil
 }
 
-func isLarkUniqueError(err error) bool {
-	return err != nil && strings.Contains(strings.ToLower(err.Error()), "unique constraint failed")
-}
+func isLarkUniqueError(err error) bool { return IsUniqueViolation(err) }
 
 // List returns all apps ordered by creation time.
 func (r *LarkAppRepo) List(ctx context.Context) ([]domain.LarkApp, error) {

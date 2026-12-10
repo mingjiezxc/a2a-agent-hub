@@ -58,6 +58,11 @@ func applyMigrationFile(t *testing.T, sqlDB *sql.DB, name string) {
 	flush()
 }
 
+// TestMigration0003UserIdentity simulates the SQLite pre-0003 upgrade (empty and
+// duplicate union ids). PostgreSQL has no such intermediate state: the merged
+// migrations/postgres/0001_init.sql is asserted by TestMigratePostgres and
+// TestMigration0002Schema (lark_user_id column, unique union index), so the
+// pre-0003 path is kept here as SQLite rollback coverage only.
 func TestMigration0003UserIdentity(t *testing.T) {
 	sqlDB := openRawDB(t)
 	ctx := context.Background()

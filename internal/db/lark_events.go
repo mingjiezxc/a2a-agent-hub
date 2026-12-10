@@ -31,8 +31,9 @@ func (r *LarkEventRepo) Mark(ctx context.Context, key, appID, eventType string, 
 		ttl = DefaultLarkEventTTL
 	}
 	now := domain.Now()
-	res, err := r.db.ExecContext(ctx, `INSERT OR IGNORE INTO lark_events
-		(event_id, app_id, event_type, received_at, expires_at) VALUES (?,?,?,?,?)`,
+	res, err := r.db.ExecContext(ctx, `INSERT INTO lark_events
+		(event_id, app_id, event_type, received_at, expires_at) VALUES (?,?,?,?,?)
+		ON CONFLICT (event_id) DO NOTHING`,
 		key, appID, eventType, domain.MS(now), domain.MS(now.Add(ttl)))
 	if err != nil {
 		return false, fmt.Errorf("mark lark event: %w", err)

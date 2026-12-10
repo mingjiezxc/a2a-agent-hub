@@ -47,7 +47,7 @@ func (r *repo) getConversation(ctx context.Context, id string) (*conversationRow
 	row := r.db.QueryRowContext(ctx, `SELECT `+conversationColumns+`,
 		COALESCE(a.name, '') AS agent_name,
 		COALESCE((SELECT m.content FROM messages m WHERE m.conversation_id = c.id
-			ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1), '') AS last_message
+			ORDER BY m.created_at DESC, m.id DESC LIMIT 1), '') AS last_message
 		FROM conversations c LEFT JOIN agents a ON a.id = c.agent_id
 		WHERE c.id = ?`, id)
 	out, err := scanConversation(row)
@@ -64,7 +64,7 @@ func (r *repo) listConversations(ctx context.Context, userID, agentID string) ([
 	query := `SELECT ` + conversationColumns + `,
 		COALESCE(a.name, '') AS agent_name,
 		COALESCE((SELECT m.content FROM messages m WHERE m.conversation_id = c.id
-			ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1), '') AS last_message
+			ORDER BY m.created_at DESC, m.id DESC LIMIT 1), '') AS last_message
 		FROM conversations c LEFT JOIN agents a ON a.id = c.agent_id
 		WHERE c.user_id = ?`
 	args := []any{userID}
@@ -72,7 +72,7 @@ func (r *repo) listConversations(ctx context.Context, userID, agentID string) ([
 		query += ` AND c.agent_id = ?`
 		args = append(args, agentID)
 	}
-	query += ` ORDER BY c.updated_at DESC, c.rowid DESC`
+	query += ` ORDER BY c.updated_at DESC, c.id DESC`
 	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list conversations: %w", err)
@@ -95,7 +95,7 @@ func (r *repo) findLarkConversation(ctx context.Context, userID, appID, chatID, 
 	query := `SELECT ` + conversationColumns + `,
 		COALESCE(a.name, '') AS agent_name,
 		COALESCE((SELECT m.content FROM messages m WHERE m.conversation_id = c.id
-			ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1), '') AS last_message
+			ORDER BY m.created_at DESC, m.id DESC LIMIT 1), '') AS last_message
 		FROM conversations c LEFT JOIN agents a ON a.id = c.agent_id
 		WHERE c.lark_app_id = ? AND c.lark_chat_id = ?`
 	args := []any{appID, chatID}
@@ -107,7 +107,7 @@ func (r *repo) findLarkConversation(ctx context.Context, userID, appID, chatID, 
 		query += ` AND c.lark_thread_id = ?`
 		args = append(args, threadID)
 	}
-	query += ` ORDER BY c.updated_at DESC, c.rowid DESC LIMIT 1`
+	query += ` ORDER BY c.updated_at DESC, c.id DESC LIMIT 1`
 	row, err := scanConversation(r.db.QueryRowContext(ctx, query, args...))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -123,10 +123,10 @@ func (r *repo) findLatestBySource(ctx context.Context, userID, agentID, source s
 	row, err := scanConversation(r.db.QueryRowContext(ctx, `SELECT `+conversationColumns+`,
 		COALESCE(a.name, '') AS agent_name,
 		COALESCE((SELECT m.content FROM messages m WHERE m.conversation_id = c.id
-			ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1), '') AS last_message
+			ORDER BY m.created_at DESC, m.id DESC LIMIT 1), '') AS last_message
 		FROM conversations c LEFT JOIN agents a ON a.id = c.agent_id
 		WHERE c.user_id = ? AND c.agent_id = ? AND c.source = ?
-		ORDER BY c.updated_at DESC, c.rowid DESC LIMIT 1`, userID, agentID, source))
+		ORDER BY c.updated_at DESC, c.id DESC LIMIT 1`, userID, agentID, source))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -193,7 +193,7 @@ func (r *repo) insertMessage(ctx context.Context, m domain.Message) error {
 func (r *repo) listMessages(ctx context.Context, conversationID string) ([]domain.Message, error) {
 	rows, err := r.db.QueryContext(ctx, `SELECT id, conversation_id, role, content, parts_json,
 		a2a_task_id, trace_id, usage_json, tools_json, error_code, created_at
-		FROM messages WHERE conversation_id = ? ORDER BY created_at ASC, rowid ASC`, conversationID)
+		FROM messages WHERE conversation_id = ? ORDER BY created_at ASC, id ASC`, conversationID)
 	if err != nil {
 		return nil, fmt.Errorf("list messages: %w", err)
 	}
@@ -269,7 +269,7 @@ func (r *repo) listTurns(ctx context.Context, conversationID string, limit int) 
 	}
 	rows, err := r.db.QueryContext(ctx, `SELECT id, conversation_id, user_id, agent_id, state,
 		trace_id, task_id, context_id, started_at, ended_at FROM turns
-		WHERE conversation_id = ? ORDER BY started_at DESC, rowid DESC LIMIT ?`, conversationID, limit)
+		WHERE conversation_id = ? ORDER BY started_at DESC, id DESC LIMIT ?`, conversationID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list turns: %w", err)
 	}

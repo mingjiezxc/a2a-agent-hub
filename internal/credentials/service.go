@@ -212,7 +212,7 @@ func (s *Service) Create(ctx context.Context, userID string, in CreateInput) (Cr
 			break
 		}
 		// Prefix collisions are astronomically unlikely; retry with a new one.
-		if !strings.Contains(lastErr.Error(), "UNIQUE") {
+		if !db.IsUniqueViolation(lastErr) {
 			break
 		}
 		prefix, secret, err = newToken()

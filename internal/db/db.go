@@ -18,6 +18,19 @@ import (
 	"github.com/mingjiezxc/a2a-agent-hub/migrations"
 )
 
+// IsUniqueViolation reports whether err is a unique-constraint violation on
+// either supported backend: SQLite ("UNIQUE constraint failed: ...") or
+// PostgreSQL ("duplicate key value violates unique constraint", SQLSTATE 23505).
+func IsUniqueViolation(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "unique constraint failed") ||
+		strings.Contains(msg, "duplicate key value violates unique constraint") ||
+		strings.Contains(msg, "sqlstate 23505")
+}
+
 // Open opens the database for a DSN. postgres:// and postgresql:// DSNs use the
 // placeholder-rewriting pgx driver; everything else is treated as a SQLite file
 // path (legacy/rollback).

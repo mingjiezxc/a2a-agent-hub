@@ -72,7 +72,7 @@ func ListAuditLogs(ctx context.Context, q DBTX, aq AuditQuery) ([]AuditRow, erro
 	}
 	if aq.Actor != "" {
 		like := "%" + escapeLike(aq.Actor) + "%"
-		where = append(where, "(al.actor_user_id = ? OR u.name LIKE ? ESCAPE '\\' OR u.email LIKE ? ESCAPE '\\')")
+		where = append(where, "(al.actor_user_id = ? OR LOWER(u.name) LIKE LOWER(?) ESCAPE '\\' OR LOWER(u.email) LIKE LOWER(?) ESCAPE '\\')")
 		args = append(args, aq.Actor, like, like)
 	}
 	if aq.FromMS > 0 {

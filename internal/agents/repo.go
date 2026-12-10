@@ -65,7 +65,7 @@ func (r *repo) getByURL(ctx context.Context, url string) (*domain.Agent, error) 
 }
 
 func (r *repo) getByName(ctx context.Context, name string) (*domain.Agent, error) {
-	row := r.db.QueryRowContext(ctx, `SELECT `+agentColumns+` FROM agents WHERE name = ? COLLATE NOCASE ORDER BY created_at ASC LIMIT 1`, name)
+	row := r.db.QueryRowContext(ctx, `SELECT `+agentColumns+` FROM agents WHERE LOWER(name) = LOWER(?) ORDER BY created_at ASC LIMIT 1`, name)
 	a, err := scanAgent(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil

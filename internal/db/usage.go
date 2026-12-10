@@ -128,10 +128,10 @@ func SumUsage(ctx context.Context, sqlDB *sql.DB, q UsageQuery) (UsageTotals, er
 	var t UsageTotals
 	err := sqlDB.QueryRowContext(ctx, `SELECT
 			COUNT(*),
-			COALESCE(SUM(ue.input_tokens), 0),
-			COALESCE(SUM(ue.output_tokens), 0),
-			COALESCE(SUM(ue.total_tokens), 0),
-			COALESCE(SUM(CASE WHEN ue.usage_source = 'reported' THEN 1 ELSE 0 END), 0)
+			COALESCE(SUM(ue.input_tokens), 0)::BIGINT,
+			COALESCE(SUM(ue.output_tokens), 0)::BIGINT,
+			COALESCE(SUM(ue.total_tokens), 0)::BIGINT,
+			COALESCE(SUM(CASE WHEN ue.usage_source = 'reported' THEN 1 ELSE 0 END), 0)::BIGINT
 		FROM usage_events ue`+where, args...).Scan(
 		&t.Turns, &t.InputTokens, &t.OutputTokens, &t.TotalTokens, &t.ReportedTurns,
 	)
@@ -148,10 +148,10 @@ func UsageByAgent(ctx context.Context, sqlDB *sql.DB, q UsageQuery) ([]AgentUsag
 			COALESCE(ue.agent_id, ''),
 			COALESCE(a.name, ''),
 			COUNT(*),
-			COALESCE(SUM(ue.total_tokens), 0)
+			COALESCE(SUM(ue.total_tokens), 0)::BIGINT
 		FROM usage_events ue
 		LEFT JOIN agents a ON a.id = ue.agent_id`+where+`
-		GROUP BY ue.agent_id
+		GROUP BY ue.agent_id, a.name
 		ORDER BY COUNT(*) DESC, ue.agent_id
 		LIMIT 100`, args...)
 	if err != nil {
@@ -176,10 +176,10 @@ func UsageByUser(ctx context.Context, sqlDB *sql.DB, q UsageQuery) ([]UserUsageR
 			COALESCE(ue.user_id, ''),
 			COALESCE(u.name, ''),
 			COUNT(*),
-			COALESCE(SUM(ue.total_tokens), 0)
+			COALESCE(SUM(ue.total_tokens), 0)::BIGINT
 		FROM usage_events ue
 		LEFT JOIN users u ON u.id = ue.user_id`+where+`
-		GROUP BY ue.user_id
+		GROUP BY ue.user_id, u.name
 		ORDER BY COUNT(*) DESC, ue.user_id
 		LIMIT 100`, args...)
 	if err != nil {
