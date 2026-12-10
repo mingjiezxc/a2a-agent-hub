@@ -82,6 +82,29 @@ describe('McpServersPanel edit', () => {
     expect(await screen.findByText('MCP Server 已更新')).toBeInTheDocument()
   })
 
+  it('does not replace a customized header when an edit only fills the value', async () => {
+    const mock = stubServers(() => jsonResponse(SERVER))
+
+    renderWithProviders(<McpServersPanel agentId="ag_1" />)
+    expect(await screen.findByText('search')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '编辑 search' }))
+    const dialog = await screen.findByRole('dialog')
+    // Edit mode starts with both header fields blank so a stored custom header
+    // (e.g. X-Api-Key) is never silently rewritten to Authorization.
+    expect(within(dialog).getByLabelText('认证 Header（可选）')).toHaveValue('')
+
+    fireEvent.change(within(dialog).getByLabelText('Header 值'), {
+      target: { value: 'rotated-secret' },
+    })
+    fireEvent.click(within(dialog).getByRole('button', { name: '保存修改' }))
+
+    await waitFor(() => expect(mock.mock.calls.some((call) => call[1]?.method === 'PATCH')).toBe(true))
+    const call = mock.mock.calls.find((entry) => entry[1]?.method === 'PATCH')!
+    const body = JSON.parse(String(call[1]?.body)) as Record<string, unknown>
+    expect(body).not.toHaveProperty('headers')
+  })
+
   it('sends new headers only when both name and value are provided', async () => {
     const mock = stubServers(() => jsonResponse(SERVER))
 

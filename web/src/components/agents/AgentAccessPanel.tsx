@@ -328,5 +328,5 @@ export function AgentAccessPanel({ agentId }: { agentId: string }) {
     )
   }
 
-  return <AgentAccessForm agentId={agentId} initial={accessQuery.data} />
+  return <AgentAccessForm key={agentId} agentId={agentId} initial={accessQuery.data} />
 }

@@ -1,9 +1,12 @@
+import { useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { fireEvent, screen, waitFor } from '@testing-library/react'
+import { QueryClient } from '@tanstack/react-query'
 import { AgentAccessPanel } from './AgentAccessPanel'
+import { queryKeys } from '../../lib/query-keys'
 import AgentsPage from '../../pages/AgentsPage'
 import ChatPage from '../../pages/ChatPage'
-import { agentSchema, conversationSchema } from '../../lib/schemas'
+import { agentSchema, conversationSchema, type AgentAccess } from '../../lib/schemas'
 import { jsonResponse, renderWithProviders, urlOf } from '../../test/harness'
 
 const ZHANG = {
@@ -137,6 +140,52 @@ describe('AgentAccessPanel', () => {
       allow_user_ids: ['u_2'],
       deny_user_ids: ['u_1'],
     })
+  })
+
+  it('resets the form when the agent changes', async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        queries: {
+          retry: false,
+          staleTime: Infinity,
+          gcTime: Infinity,
+          refetchOnWindowFocus: false,
+        },
+        mutations: { retry: false },
+      },
+    })
+    queryClient.setQueryData<AgentAccess>(queryKeys.agentAccess('ag_1'), {
+      mode: 'restricted',
+      allow: [ZHANG],
+      deny: [],
+    })
+    queryClient.setQueryData<AgentAccess>(queryKeys.agentAccess('ag_2'), {
+      mode: 'open',
+      allow: [],
+      deny: [],
+    })
+
+    function Harness() {
+      const [agentId, setAgentId] = useState('ag_1')
+      return (
+        <div>
+          <AgentAccessPanel agentId={agentId} />
+          <button type="button" onClick={() => setAgentId('ag_2')}>
+            切换 Agent
+          </button>
+        </div>
+      )
+    }
+
+    renderWithProviders(<Harness />, { queryClient })
+
+    expect(await screen.findByRole('radio', { name: /受限/ })).toBeChecked()
+    expect(screen.getByRole('button', { name: '移出白名单 张三' })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '切换 Agent' }))
+
+    await waitFor(() => expect(screen.getByRole('radio', { name: /开放/ })).toBeChecked())
+    expect(screen.queryByRole('button', { name: '移出白名单 张三' })).not.toBeInTheDocument()
   })
 
   it('explains admin bypass, deny precedence and the empty allow list', async () => {

@@ -141,7 +141,10 @@ export function McpServersPanel({ agentId }: { agentId: string }) {
   function openEditDialog(server: MCPServer) {
     setEditing(server)
     setEnabled(server.enabled)
-    setForm({ name: server.name, url: server.url, headerName: 'Authorization', headerValue: '' })
+    // Both header fields start blank: blank means "keep the stored headers".
+    // Pre-filling a name would rewrite a customized header (e.g. X-Api-Key) to
+    // Authorization when the admin only rotates the value.
+    setForm({ name: server.name, url: server.url, headerName: '', headerValue: '' })
     setErrors({})
     setServerError('')
     setDialogOpen(true)
@@ -336,7 +339,7 @@ export function McpServersPanel({ agentId }: { agentId: string }) {
         title={editing ? '编辑 MCP Server' : '添加 MCP Server'}
         description={
           editing
-            ? '修改名称、URL 或启用状态；认证 Header 留空表示保留现有值。'
+            ? '修改名称、URL 或启用状态；认证 Header 名称与值都留空表示保留现有 Headers。'
             : '填写 Streamable HTTP MCP Server 地址。认证 Header 会加密保存，不会回显。'
         }
         footer={
@@ -389,7 +392,11 @@ export function McpServersPanel({ agentId }: { agentId: string }) {
               label="认证 Header（可选）"
               htmlFor="mcp-header-name"
               error={errors.headerName}
-              hint={editing ? '留空保留现有 Headers。' : undefined}
+              hint={
+                editing
+                  ? '名称与值都留空表示保留现有 Headers；两者都填写才会覆盖为单个 Header。'
+                  : undefined
+              }
             >
               <Input
                 id="mcp-header-name"
