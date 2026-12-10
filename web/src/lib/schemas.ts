@@ -200,6 +200,14 @@ export const conversationDetailSchema = z.union([
 
 export type ConversationDetail = z.infer<typeof conversationDetailSchema>
 
+export const larkAppAgentSchema = z.object({
+  id: z.string(),
+  name: z.string().default(''),
+  missing: boolField,
+})
+
+export type LarkAppAgent = z.infer<typeof larkAppAgentSchema>
+
 export const larkAppSchema = z.object({
   id: z.string(),
   name: z.string().default(''),
@@ -209,6 +217,9 @@ export const larkAppSchema = z.object({
   use_for_login: boolField,
   default_agent_id: z.string().nullish().transform((value) => value ?? ''),
   default_agent_name: z.string().default(''),
+  agent_ids: z.preprocess(jsonValue, z.array(z.string()).default([])),
+  agents: z.preprocess(jsonValue, z.array(larkAppAgentSchema).default([])),
+  webhook_url: z.string().default(''),
   bot_name: z.string().default(''),
   bot_open_id: z.string().default(''),
   enabled: boolField,
@@ -222,6 +233,13 @@ export const larkAppSchema = z.object({
 })
 
 export type LarkApp = z.infer<typeof larkAppSchema>
+
+export const larkTestMessageSchema = z.object({
+  ok: boolField,
+  message_id: z.string().default(''),
+})
+
+export type LarkTestMessage = z.infer<typeof larkTestMessageSchema>
 
 export const credentialSchema = z.object({
   id: z.string(),
@@ -444,9 +462,11 @@ export const larkAppFormSchema = z.object({
   appId: z.string().trim().min(1, '请输入 App ID'),
   appSecret: z.string(),
   mode: z.enum(['ws', 'webhook']),
+  brand: z.enum(['feishu', 'lark']),
   verificationToken: z.string(),
   encryptKey: z.string(),
   useForLogin: z.boolean(),
+  agentIds: z.array(z.string()),
   defaultAgentId: z.string(),
 })
 

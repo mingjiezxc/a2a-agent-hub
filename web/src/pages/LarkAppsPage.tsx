@@ -192,8 +192,25 @@ function LarkAppsContent() {
             {apps.map((app) => {
               const status = larkStatus(app.status)
               const pendingAction = pendingActionFor(app.id)
-              const defaultAgent =
-                agentsById.get(app.default_agent_id)?.name || app.default_agent_name
+              const boundIDs = app.agent_ids.length
+                ? app.agent_ids
+                : app.default_agent_id
+                  ? [app.default_agent_id]
+                  : []
+              const defaultBoundID =
+                app.default_agent_id && boundIDs.includes(app.default_agent_id)
+                  ? app.default_agent_id
+                  : (boundIDs[0] ?? '')
+              const boundAgents = boundIDs.map((id) => {
+                const brief = app.agents.find((agent) => agent.id === id)
+                const known = agentsById.get(id)?.name
+                const legacyName = id === app.default_agent_id ? app.default_agent_name : ''
+                return {
+                  id,
+                  name: known || brief?.name || legacyName || id,
+                  missing: Boolean(brief?.missing),
+                }
+              })
               return (
                 <article key={app.id} className="surface-card flex flex-col p-4">
                   <div className="flex items-start justify-between gap-3">
@@ -255,9 +272,28 @@ function LarkAppsContent() {
                   </div>
 
                   <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 border-t border-line pt-3 text-xs">
-                    <div>
-                      <dt className="text-subtle">默认 Agent</dt>
-                      <dd className="mt-0.5 truncate text-ink">{defaultAgent || '未绑定'}</dd>
+                    <div className="col-span-2">
+                      <dt className="text-subtle">绑定 Agent</dt>
+                      <dd className="mt-1">
+                        {boundAgents.length ? (
+                          <span className="flex flex-wrap gap-1.5">
+                            {boundAgents.map((agent) => (
+                              <Badge
+                                key={agent.id}
+                                variant={agent.id === defaultBoundID ? 'accent' : 'outline'}
+                              >
+                                <span>{agent.name}</span>
+                                {agent.id === defaultBoundID ? <span>默认</span> : null}
+                                {agent.missing ? (
+                                  <span className="text-danger">已删除</span>
+                                ) : null}
+                              </Badge>
+                            ))}
+                          </span>
+                        ) : (
+                          <span className="font-medium text-warning">未绑定</span>
+                        )}
+                      </dd>
                     </div>
                     <div>
                       <dt className="text-subtle">机器人</dt>
@@ -272,6 +308,12 @@ function LarkAppsContent() {
                       <dd className="mt-0.5 text-ink">{app.use_for_login ? '是' : '否'}</dd>
                     </div>
                   </dl>
+
+                  {boundAgents.length === 0 ? (
+                    <InlineAlert tone="warning" className="mt-3">
+                      未绑定 Agent 时机器人不会启动
+                    </InlineAlert>
+                  ) : null}
 
                   {app.status === 'error' && app.status_detail ? (
                     <InlineAlert tone="danger" className="mt-3">

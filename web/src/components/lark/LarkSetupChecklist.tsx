@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import {
   Copy,
   ExternalLink,
@@ -7,6 +7,7 @@ import {
   Play,
   Power,
   RefreshCw,
+  Send,
   ShieldCheck,
 } from 'lucide-react'
 import type { LarkApp } from '../../lib/schemas'
@@ -22,7 +23,9 @@ import { Badge, StatusBadge } from '../ui/Badge'
 import { Button } from '../ui/Button'
 import { CopyableValue } from '../ui/Copy'
 import { InlineAlert } from '../ui/Feedback'
+import { Tooltip } from '../ui/Tooltip'
 import { useToast } from '../ui/Toast'
+import { LarkTestMessageDialog } from './LarkTestMessageDialog'
 
 export type LarkAction = 'test' | 'enable' | 'disable' | 'restart'
 
@@ -37,6 +40,12 @@ function StepNumber({ children }: { children: ReactNode }) {
   )
 }
 
+/** Bound agent ids, tolerating older payloads that only carry a default agent. */
+function boundAgentIDs(app: LarkApp): string[] {
+  if (app.agent_ids.length) return app.agent_ids
+  return app.default_agent_id ? [app.default_agent_id] : []
+}
+
 export function LarkSetupChecklist({
   app,
   onAction,
@@ -47,11 +56,18 @@ export function LarkSetupChecklist({
   pendingAction: LarkAction | null
 }) {
   const { notify } = useToast()
+  const [testOpen, setTestOpen] = useState(false)
   const scopes = app.required_scopes.length ? app.required_scopes : LARK_DEFAULT_SCOPES
   const events = app.event_keys.length ? app.event_keys : LARK_DEFAULT_EVENTS
   const redirectURL = app.redirect_url || absoluteURL('/api/auth/lark/callback')
-  const webhookURL = absoluteURL(`/api/lark/events/${encodeURIComponent(app.app_id)}`)
+  // The server knows the deployment base URL; never rebuild it from the browser.
+  const webhookURL = app.webhook_url
   const status = larkStatus(app.status)
+  const boundIDs = boundAgentIDs(app)
+  const isBound = boundIDs.length > 0
+  const boundAgents = app.agents.length
+    ? app.agents
+    : boundIDs.map((id) => ({ id, name: id, missing: false }))
 
   async function copyScopes() {
     const ok = await copyText(scopes.join('\n'))
@@ -79,6 +95,26 @@ export function LarkSetupChecklist({
           {app.status_detail}
         </InlineAlert>
       ) : null}
+
+      {!isBound ? (
+        <InlineAlert tone="warning" title="未绑定 Agent">
+          未绑定 Agent 时机器人不会启动
+        </InlineAlert>
+      ) : (
+        <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted">
+          <span>已绑定 Agent：</span>
+          {boundAgents.map((agent) => (
+            <Badge
+              key={agent.id}
+              variant={agent.id === app.default_agent_id ? 'accent' : 'outline'}
+            >
+              <span>{agent.name || agent.id}</span>
+              {agent.id === app.default_agent_id ? <span>默认</span> : null}
+              {agent.missing ? <span className="text-danger">已删除</span> : null}
+            </Badge>
+          ))}
+        </div>
+      )}
 
       <ol className="space-y-4">
         <li className="flex gap-3">
@@ -135,7 +171,13 @@ export function LarkSetupChecklist({
             </div>
             {app.mode === 'webhook' ? (
               <div className="mt-2">
-                <CopyableValue value={webhookURL} label="复制事件回调 URL" />
+                {webhookURL ? (
+                  <CopyableValue value={webhookURL} label="复制事件回调 URL" />
+                ) : (
+                  <p className="text-xs text-subtle">
+                    保存应用后由服务端返回事件回调地址。
+                  </p>
+                )}
               </div>
             ) : null}
           </div>
@@ -146,7 +188,7 @@ export function LarkSetupChecklist({
           <div className="min-w-0 flex-1">
             <p className="text-sm font-medium text-ink">测试并发布启用</p>
             <p className="mt-0.5 text-xs leading-5 text-muted">
-              先测试凭证与机器人信息，确认无误后启用连接。修改配置后可重启连接。
+              先测试凭证与机器人信息，再发送一条测试消息确认权限；未绑定 Agent 时不能启用。
             </p>
             <div className="mt-2 flex flex-wrap gap-2">
               <Button
@@ -161,6 +203,15 @@ export function LarkSetupChecklist({
                   <Play aria-hidden className="h-3.5 w-3.5" />
                 )}
                 测试连接
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => setTestOpen(true)}
+                disabled={pendingAction !== null}
+              >
+                <Send aria-hidden className="h-3.5 w-3.5" />
+                发送测试消息
               </Button>
               {app.enabled ? (
                 <Button
@@ -177,19 +228,27 @@ export function LarkSetupChecklist({
                   停用
                 </Button>
               ) : (
-                <Button
-                  size="sm"
-                  variant="primary"
-                  onClick={() => onAction('enable')}
-                  disabled={pendingAction !== null}
+                <Tooltip
+                  label={
+                    isBound ? '启用应用并建立连接' : '请先在「编辑」中绑定至少一个 Agent'
+                  }
                 >
-                  {pendingAction === 'enable' ? (
-                    <Loader2 aria-hidden className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Power aria-hidden className="h-3.5 w-3.5" />
-                  )}
-                  启用
-                </Button>
+                  <span className="inline-flex">
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      onClick={() => onAction('enable')}
+                      disabled={pendingAction !== null || !isBound}
+                    >
+                      {pendingAction === 'enable' ? (
+                        <Loader2 aria-hidden className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Power aria-hidden className="h-3.5 w-3.5" />
+                      )}
+                      启用
+                    </Button>
+                  </span>
+                </Tooltip>
               )}
               <Button
                 size="sm"
@@ -229,6 +288,13 @@ export function LarkSetupChecklist({
           App ID：<code className="font-mono">{app.app_id}</code>
         </span>
       </div>
+
+      <LarkTestMessageDialog
+        open={testOpen}
+        onOpenChange={setTestOpen}
+        appId={app.id}
+        appName={app.name}
+      />
     </div>
   )
 }
