@@ -31,7 +31,7 @@ const (
 	// ActivityMaxBodyBytes bounds the collapsed panel body.
 	ActivityMaxBodyBytes = 4 * 1024
 	// ActivityMaxThoughtBytes bounds the reasoning excerpt inside the panel.
-	ActivityMaxThoughtBytes = 3 * 1024
+	ActivityMaxThoughtBytes = 1400
 	// ActivityMaxNotes and ActivityMaxTools bound the rendered lists.
 	ActivityMaxNotes = 40
 	ActivityMaxTools = 40
@@ -39,7 +39,7 @@ const (
 	ActivityMaxNoteBytes = 300
 	// Per-section budgets. Tools are rendered last but reserved first so the
 	// expandable panel never hides its tool list behind long notes.
-	activityThoughtsBudget = 1400
+	activityThoughtsBudget = ActivityMaxThoughtBytes
 	activityNotesBudget    = 1200
 	activityToolsBudget    = 1200
 
@@ -219,28 +219,38 @@ func BuildCard(spec CardSpec) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if len(raw) <= MaxCardJSONBytes {
-		return string(raw), nil
-	}
-
-	// Shrink the answer first, then the activity body, until the document fits.
-	over := len(raw) - MaxCardJSONBytes
-	for i, element := range doc.Body.Elements {
-		if markdown, ok := element.(cardMarkdown); ok && markdown.ElementID == CardElementAnswer {
-			markdown.Content = TruncateText(markdown.Content, maxInt(0, MaxAnswerBytes-over))
-			doc.Body.Elements[i] = markdown
+	// Shrink the answer first, then the activity body. The loop accounts for
+	// JSON escaping, which can make the marshalled document larger than the
+	// content budgets suggest.
+	for attempt := 0; attempt < 3 && len(raw) > MaxCardJSONBytes; attempt++ {
+		over := len(raw) - MaxCardJSONBytes
+		for i, element := range doc.Body.Elements {
+			switch typed := element.(type) {
+			case cardMarkdown:
+				if typed.ElementID != CardElementAnswer {
+					continue
+				}
+				if budget := len(typed.Content) - over; budget > 0 {
+					typed.Content = TruncateText(typed.Content, budget)
+				}
+				doc.Body.Elements[i] = typed
+			case cardPanel:
+				if len(typed.Elements) == 0 {
+					continue
+				}
+				if budget := len(typed.Elements[0].Content) - over; budget > 0 {
+					typed.Elements[0].Content = TruncateText(typed.Elements[0].Content, budget)
+				}
+				doc.Body.Elements[i] = typed
+			}
 		}
-		if panel, ok := element.(cardPanel); ok {
-			panel.Elements = []cardMarkdown{{
-				Tag:     "markdown",
-				Content: TruncateText(panel.Elements[0].Content, maxInt(0, ActivityMaxBodyBytes-over)),
-			}}
-			doc.Body.Elements[i] = panel
+		raw, err = marshalCard(doc)
+		if err != nil {
+			return "", err
 		}
 	}
-	raw, err = marshalCard(doc)
-	if err != nil {
-		return "", err
+	if len(raw) > MaxCardJSONBytes {
+		return "", fmt.Errorf("build card: %d bytes exceeds limit %d", len(raw), MaxCardJSONBytes)
 	}
 	return string(raw), nil
 }

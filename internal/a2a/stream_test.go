@@ -676,3 +676,96 @@ func TestAccumulatorIgnoresLateCallAfterResponse(t *testing.T) {
 		t.Fatalf("tools = %+v, want a single ok record", res.Tools)
 	}
 }
+
+func TestAccumulatorKeepsReasoningClassificationAcrossChunks(t *testing.T) {
+	sink := newThoughtSink()
+	acc := newAccumulator(sink)
+	ctx := context.Background()
+	first := artifactEvent("art-1", false, a2a.NewTextPart("第一段"))
+	first.Artifact.Name = "thoughts"
+	if err := acc.consume(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	// Streaming follow-ups often omit the artifact name.
+	second := artifactEvent("art-1", true, a2a.NewTextPart("第二段"))
+	if err := acc.consume(ctx, second); err != nil {
+		t.Fatal(err)
+	}
+	if err := acc.consume(ctx, artifactEvent("art-2", false, a2a.NewTextPart("答案"))); err != nil {
+		t.Fatal(err)
+	}
+	if got := sink.text(); got != "答案" {
+		t.Fatalf("answer = %q, want the answer only", got)
+	}
+	if got := sink.thoughtText(); got != "第一段第二段" {
+		t.Fatalf("thought = %q, want both chunks", got)
+	}
+}
+
+func TestAccumulatorKeepsBaselineWhenSnapshotOmitsChannel(t *testing.T) {
+	sink := newThoughtSink()
+	acc := newAccumulator(sink)
+	ctx := context.Background()
+	if err := acc.consume(ctx, artifactEvent("art-1", false, thoughtPart("想"), a2a.NewTextPart("答"))); err != nil {
+		t.Fatal(err)
+	}
+	// A snapshot with only the thought channel must not wipe the answer
+	// baseline, otherwise the final snapshot is re-emitted in full.
+	if err := acc.consume(ctx, artifactEvent("art-1", false, thoughtPart("想法"))); err != nil {
+		t.Fatal(err)
+	}
+	if err := acc.consume(ctx, artifactEvent("art-1", false, thoughtPart("想法"), a2a.NewTextPart("答案"))); err != nil {
+		t.Fatal(err)
+	}
+	if got := sink.text(); got != "答案" {
+		t.Fatalf("answer = %q, want no duplication", got)
+	}
+	if got := sink.thoughtText(); got != "想法" {
+		t.Fatalf("thought = %q", got)
+	}
+}
+
+func TestAccumulatorCorrelatesNameOnlyCallWithIdOnlyResponse(t *testing.T) {
+	sink := &recordingSink{}
+	acc := newAccumulator(sink)
+	ctx := context.Background()
+	call := a2a.NewDataPart(map[string]any{"name": "fetch"})
+	call.SetMeta(kagentPartTypeKey, partTypeFunctionCall)
+	response := a2a.NewDataPart(map[string]any{"id": "call-9"})
+	response.SetMeta(kagentPartTypeKey, partTypeFunctionResponse)
+	if err := acc.consume(ctx, artifactEvent("art-1", false, call)); err != nil {
+		t.Fatal(err)
+	}
+	if err := acc.consume(ctx, artifactEvent("art-1", false, response)); err != nil {
+		t.Fatal(err)
+	}
+	res, err := acc.finish(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Tools) != 1 || res.Tools[0].Name != "fetch" || res.Tools[0].Status != "ok" {
+		t.Fatalf("tools = %+v, want one correlated fetch/ok", res.Tools)
+	}
+}
+
+func TestAccumulatorCorrelatesIdCallWithNameOnlyResponse(t *testing.T) {
+	sink := &recordingSink{}
+	acc := newAccumulator(sink)
+	ctx := context.Background()
+	if err := acc.consume(ctx, artifactEvent("art-1", false,
+		functionPart("call-1", "lookup", partTypeFunctionCall))); err != nil {
+		t.Fatal(err)
+	}
+	response := a2a.NewDataPart(map[string]any{"name": "lookup"})
+	response.SetMeta(kagentPartTypeKey, partTypeFunctionResponse)
+	if err := acc.consume(ctx, artifactEvent("art-1", false, response)); err != nil {
+		t.Fatal(err)
+	}
+	res, err := acc.finish(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Tools) != 1 || res.Tools[0].Name != "lookup" || res.Tools[0].Status != "ok" {
+		t.Fatalf("tools = %+v, want one correlated lookup/ok", res.Tools)
+	}
+}

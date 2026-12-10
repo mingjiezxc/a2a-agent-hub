@@ -142,37 +142,47 @@ type accumulator struct {
 	seenMessages map[string]struct{}
 	// artifact text is de-duplicated per channel so one artifact can carry
 	// both reasoning and answer parts without polluting the other.
-	answerText  map[string]string
-	thoughtText map[string]string
-	reported    bool
-	tools       []turn.ToolCall
-	seenTools   map[string]struct{}
-	events      int
+	answerText         map[string]string
+	thoughtText        map[string]string
+	reasoningArtifacts map[string]struct{}
+	thoughtSink        turn.ThoughtSink
+	hasThoughtSink     bool
+	reported           bool
+	tools              []turn.ToolCall
+	seenTools          map[string]struct{}
+	events             int
 
 	// Function-call data parts are correlated with their responses by id (or
 	// name when the agent omits ids) so each tool is counted once.
-	pendingTools map[string]*pendingTool
-	toolOrder    []string
-	seenCalls    map[string]struct{}
-	seenResults  map[string]struct{}
+	pendingTools  map[string]*pendingTool
+	pendingByName map[string]*pendingTool
+	toolOrder     []string
+	seenCalls     map[string]struct{}
+	seenResults   map[string]struct{}
 }
 
 // pendingTool is a function call waiting for its response.
 type pendingTool struct {
+	key     string
 	name    string
 	started time.Time
 }
 
 func newAccumulator(sink turn.Sink) *accumulator {
+	thought, hasThought := turn.ResolveThoughtSink(sink)
 	return &accumulator{
-		sink:         sink,
-		seenMessages: make(map[string]struct{}),
-		answerText:   make(map[string]string),
-		thoughtText:  make(map[string]string),
-		seenTools:    make(map[string]struct{}),
-		pendingTools: make(map[string]*pendingTool),
-		seenCalls:    make(map[string]struct{}),
-		seenResults:  make(map[string]struct{}),
+		sink:               sink,
+		seenMessages:       make(map[string]struct{}),
+		answerText:         make(map[string]string),
+		thoughtText:        make(map[string]string),
+		reasoningArtifacts: make(map[string]struct{}),
+		thoughtSink:        thought,
+		hasThoughtSink:     hasThought,
+		seenTools:          make(map[string]struct{}),
+		pendingTools:       make(map[string]*pendingTool),
+		pendingByName:      make(map[string]*pendingTool),
+		seenCalls:          make(map[string]struct{}),
+		seenResults:        make(map[string]struct{}),
 	}
 }
 
@@ -358,7 +368,11 @@ func (a *accumulator) artifactUpdate(ctx context.Context, artifact *a2a.Artifact
 		key = artifact.Name
 	}
 	separate := a.separatesThoughts()
-	reasoning := separate && IsReasoningArtifact(artifact.Name)
+	if separate && IsReasoningArtifact(artifact.Name) && key != "" {
+		a.reasoningArtifacts[key] = struct{}{}
+	}
+	_, reasoning := a.reasoningArtifacts[key]
+	reasoning = separate && (reasoning || IsReasoningArtifact(artifact.Name))
 	var answer, thought strings.Builder
 	parts := make([]*a2a.Part, 0, len(artifact.Parts))
 	for _, part := range artifact.Parts {
@@ -419,6 +433,7 @@ func (a *accumulator) emitArtifactText(ctx context.Context, key string, seen map
 	}
 	old := seen[key]
 	var emit string
+	keepBaseline := false
 	switch {
 	case appendMode:
 		emit = full
@@ -427,14 +442,16 @@ func (a *accumulator) emitArtifactText(ctx context.Context, key string, seen map
 	case old == "":
 		emit = full
 	default:
-		// The agent replaced the artifact with unrelated content. There is no
-		// retraction primitive in turn.Sink; keep the old text instead of
-		// duplicating both versions.
+		// The agent replaced the artifact with unrelated content (or a later
+		// snapshot omits this channel). There is no retraction primitive in
+		// turn.Sink; keep the old text and its baseline instead of duplicating
+		// or re-emitting both versions.
 		emit = ""
+		keepBaseline = true
 	}
 	if appendMode {
 		seen[key] = old + full
-	} else {
+	} else if !keepBaseline {
 		seen[key] = full
 	}
 	if emit == "" {
@@ -457,10 +474,7 @@ func (a *accumulator) delta(ctx context.Context, text string) error {
 // separatesThoughts reports whether the sink can render reasoning separately.
 // Sinks without ThoughtSink keep the historical behaviour: everything streams
 // into the answer in part order.
-func (a *accumulator) separatesThoughts() bool {
-	_, ok := turn.ResolveThoughtSink(a.sink)
-	return ok
-}
+func (a *accumulator) separatesThoughts() bool { return a.hasThoughtSink }
 
 // thought forwards reasoning text to a sink that can render it separately; the
 // answer buffer stays clean. Sinks without ThoughtSink keep the old behaviour
@@ -469,8 +483,8 @@ func (a *accumulator) thought(ctx context.Context, text string) error {
 	if text == "" {
 		return nil
 	}
-	if sink, ok := turn.ResolveThoughtSink(a.sink); ok {
-		return sink.Thought(ctx, text)
+	if a.thoughtSink != nil {
+		return a.thoughtSink.Thought(ctx, text)
 	}
 	return a.delta(ctx, text)
 }
@@ -490,8 +504,17 @@ func (a *accumulator) callTool(id, name string) {
 		// second "called" record for an already completed invocation.
 		return
 	}
+	if name != "" {
+		if _, done := a.seenResults["name:"+name]; done {
+			return
+		}
+	}
 	a.seenCalls[key] = struct{}{}
-	a.pendingTools[key] = &pendingTool{name: name, started: time.Now()}
+	pending := &pendingTool{key: key, name: name, started: time.Now()}
+	a.pendingTools[key] = pending
+	if name != "" {
+		a.pendingByName[name] = pending
+	}
 	a.toolOrder = append(a.toolOrder, key)
 }
 
@@ -506,9 +529,9 @@ func (a *accumulator) resultTool(ctx context.Context, id, name string) error {
 	if _, seen := a.seenResults[key]; seen {
 		return nil
 	}
-	pending, hasPending := a.pendingTools[key]
+	pending := a.matchPending(id, name)
 	if name == "" {
-		if !hasPending {
+		if pending == nil {
 			// Nothing to correlate and no display name: ignore the response
 			// instead of surfacing a nameless tool.
 			return nil
@@ -517,13 +540,44 @@ func (a *accumulator) resultTool(ctx context.Context, id, name string) error {
 	}
 	a.seenResults[key] = struct{}{}
 	tool := turn.ToolCall{Name: name, Status: "ok", Source: "agent"}
-	if hasPending {
-		delete(a.pendingTools, key)
+	if pending != nil {
+		// Also remember the call's own key so a repeated call snapshot cannot
+		// start a second pending record.
+		a.seenResults[pending.key] = struct{}{}
+		delete(a.pendingTools, pending.key)
+		if p := a.pendingByName[pending.name]; p == pending {
+			delete(a.pendingByName, pending.name)
+		}
 		tool.Name = pending.name
 		tool.DurationMS = int(time.Since(pending.started).Milliseconds())
 	}
 	a.tools = append(a.tools, tool)
 	return a.sink.Tool(ctx, tool)
+}
+
+// matchPending correlates a response with an in-flight call. The id is the
+// primary key; a name or a single in-flight call covers responses that only
+// carry one side of the pair.
+func (a *accumulator) matchPending(id, name string) *pendingTool {
+	if id != "" {
+		if pending := a.pendingTools[id]; pending != nil {
+			return pending
+		}
+	}
+	if name != "" {
+		if pending := a.pendingByName[name]; pending != nil {
+			return pending
+		}
+		if pending := a.pendingTools["name:"+name]; pending != nil {
+			return pending
+		}
+	}
+	if len(a.pendingTools) == 1 {
+		for _, pending := range a.pendingTools {
+			return pending
+		}
+	}
+	return nil
 }
 
 // flushPendingTools emits calls that never received a response as "called".
@@ -536,6 +590,9 @@ func (a *accumulator) flushPendingTools(ctx context.Context) error {
 			continue
 		}
 		delete(a.pendingTools, key)
+		if p := a.pendingByName[pending.name]; p == pending {
+			delete(a.pendingByName, pending.name)
+		}
 		tool := turn.ToolCall{Name: pending.name, Status: "called", Source: "agent"}
 		a.tools = append(a.tools, tool)
 		if err := a.sink.Tool(ctx, tool); err != nil {

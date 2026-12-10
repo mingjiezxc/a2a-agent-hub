@@ -143,6 +143,9 @@ func (s *Sink) Status(_ context.Context, state turn.State, detail string) error 
 // recordNoteLocked appends one progress line for the activity panel, skipping
 // consecutive duplicates so repeated state updates do not flood the panel.
 func (s *Sink) recordNoteLocked(state turn.State, detail string) {
+	if state == "" {
+		state = s.state
+	}
 	if state == "" && detail == "" {
 		return
 	}
@@ -152,7 +155,7 @@ func (s *Sink) recordNoteLocked(state turn.State, detail string) {
 			return
 		}
 	}
-	if len(s.notes) >= ActivityMaxNotes*2 {
+	if len(s.notes) >= ActivityMaxNotes {
 		return
 	}
 	s.notes = append(s.notes, ActivityNote{
@@ -462,6 +465,11 @@ func (s *Sink) sendPlainLocked(ctx context.Context) error {
 	body := strings.TrimSpace(s.text.String())
 	if body == "" {
 		body = "（没有返回内容）"
+	}
+	if thoughts := strings.TrimSpace(s.thoughts.String()); thoughts != "" {
+		// A degraded turn has no panel, so keep the reasoning visible instead
+		// of silently dropping it.
+		body += "\n\n思考过程：\n" + thoughts
 	}
 	footer := plainStatusText(s.state, s.detail, s.usage, s.tools, s.traceID, s.opts.WebURL, s.elapsed)
 	text := TruncateText(body+"\n\n"+footer, 60*1024)

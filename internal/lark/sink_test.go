@@ -433,3 +433,26 @@ func TestSinkFinalCardStaysUnderPlatformLimit(t *testing.T) {
 		t.Errorf("assembled card is %d bytes, want <= %d", total, 30*1024)
 	}
 }
+
+func TestSinkDegradedKeepsThoughtsInPlainText(t *testing.T) {
+	card := &fakeCard{createErr: errors.New("lark cardkit.create: code=230099 permission denied")}
+	sink := newTestSink(card)
+	ctx := context.Background()
+	_ = sink.Open(ctx) // the create failure degrades the sink by design
+	if err := sink.Thought(ctx, "内部推理：先取服务列表"); err != nil {
+		t.Fatal(err)
+	}
+	_ = sink.Delta(ctx, "最终答案")
+	if err := sink.Finish(ctx, turn.Result{Text: "最终答案", State: turn.StateCompleted}); err != nil {
+		t.Fatalf("Finish: %v", err)
+	}
+	texts := card.callsOf("send_text")
+	if len(texts) != 1 {
+		t.Fatalf("send_text calls = %d", len(texts))
+	}
+	for _, want := range []string{"最终答案", "思考过程", "内部推理：先取服务列表"} {
+		if !strings.Contains(texts[0].Text, want) {
+			t.Errorf("fallback text missing %q: %q", want, texts[0].Text)
+		}
+	}
+}

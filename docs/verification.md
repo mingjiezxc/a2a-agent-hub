@@ -123,11 +123,11 @@ Automated gates rerun on this change:
 | Go vet | `go vet ./...` | clean |
 | Go race tests | `make test` | all packages ok |
 | Web lint/typecheck/tests | `pnpm lint && pnpm typecheck && pnpm test` | clean; 30 tests passed |
-| Docker image | `docker build -t a2a-agent-hub:local .` | ok (`bf570c3-dirty`) |
+| Docker image | `docker build -t a2a-agent-hub:local .` | ok (`5a4f9ee`) |
 
 Live CardKit schema probe (no message sent; the card entity expires on its
 own): using the deployment app credentials, the production helpers were run
-against `open.feishu.cn`:
+against `open.feishu.cn` (repeated after the review fixes):
 
 - `cardkit.create` with the streaming card JSON (collapsible panel + answer +
   status) → card entity created;
@@ -136,12 +136,29 @@ against `open.feishu.cn`:
 - `cardkit.content` streaming the answer into the `answer` element → ok;
 - `cardkit.settings` closing `streaming_mode` → ok.
 
+Code review (independent subagent on `e7a29ae`): verdict **with fixes**.
+
+- **Critical** — the chat runner decorates every sink with instrumentation and
+  task tracking, and both wrappers embedded `turn.Sink`, so the accumulator's
+  `ThoughtSink` assertion failed in production. Fixed with
+  `turn.SinkUnwrapper`/`turn.ResolveThoughtSink`, `Unwrap` on both wrappers and
+  an end-to-end test (`TestChatRunnerDeliversThoughtsToLarkSink`:
+  `chat.Service.Run` → A2A caller → Lark sink → fake CardKit).
+- **Important** — thought parts are excluded from the visible status detail;
+  the activity panel uses per-section budgets so the tool list always renders;
+  answer/panel/footer budgets keep the assembled card under the platform's
+  30 KB limit; id-only function responses correlate with their call and a late
+  call snapshot no longer double counts.
+- **Accepted trade-off** — metadata-declared tools and `function_call` data
+  parts use different identity schemes, so an agent reporting both can count
+  one invocation twice; the tool list is documented as an observation log.
+
 Deployment: container recreated from `a2a-agent-hub:local` with the same
 `--env-file .deploy/env`, `--volume /root/github/.a2a-agent-hub-data:/data` and
 `192.168.188.101:8788` binding; `/healthz` returns 200, the long connection
 logs `lark bot starting` (`cli_a8d2473d27b0d00c`, `mode=ws`) and the container
-is healthy. Previous image kept as `a2a-agent-hub:pre-activity-panel` for
-rollback.
+is healthy (`version 5a4f9ee`). Previous image kept as
+`a2a-agent-hub:pre-activity-panel` for rollback.
 
 The production composition (`chat.Service.Run` decorate the Lark sink with
 instrumentation + task tracking) is covered by
@@ -157,6 +174,32 @@ Pending human checks (need a Lark sender):
    reasoning, progress and tool calls; the answer contains only the final reply.
 3. `docker logs a2a-agent-hub` has no `lark card degraded`; the audit log has no
    new `lark.card.error` rows. The admin **发送测试消息** button returns a card.
+
+## OCR gate (2026-12-10)
+
+- `/usr/local/bin/ocr review --from bf570c3 --to HEAD --audience agent` completed
+  with exit code 0 under the launcher's 4G cgroup cap (peak 74 MiB, mode=cgroup).
+- Confirmed and fixed:
+  - **high** — reasoning classification was derived from the current event's
+    artifact name only, so chunked reasoning artifacts (name on the first chunk
+    only) split across the thought channel and the answer. Classification is now
+    persisted per artifact id.
+  - **medium** — the per-channel snapshot baseline was wiped when a later
+    snapshot omitted one channel, re-emitting content; the old baseline is kept.
+  - **medium** — name-only calls and id-only responses never correlated and
+    produced a bogus `called` entry. Pending calls are indexed by id and name
+    with a single-in-flight fallback.
+  - **medium** — `BuildCard`'s single shrink pass could zero the answer and
+    still return an oversized document. It now loops with guards and returns an
+    error so callers degrade to text.
+  - **medium** — a degraded card dropped buffered reasoning. The plain-text
+    fallback now appends it.
+  - **low** — thought/notes budgets were inconsistent with what the panel
+    renders; the buffers and render budgets now agree.
+- Accepted with rationale: generic `type` metadata aliases (only matched on data
+  parts with exact `function_call`/`function_response` values); repeated
+  same-name calls that omit ids collapse into one record; a `SendCard` failure
+  can theoretically fall back to text after delivery.
 
 ## OCR gate (2026-12-09)
 
