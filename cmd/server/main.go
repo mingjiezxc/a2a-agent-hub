@@ -21,6 +21,7 @@ import (
 	"github.com/mingjiezxc/a2a-agent-hub/internal/config"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/credentials"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/db"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/groups"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/httpx"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/lark"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/mcp"
@@ -115,6 +116,7 @@ func run() error {
 	})
 
 	usageSvc := usage.New(sqlDB)
+	groupsSvc := groups.NewService(groups.Deps{DB: sqlDB, Audit: auditSvc, Config: cfg})
 	agentSvc := agents.NewService(agents.Deps{
 		DB: sqlDB, Box: box, A2A: a2aFactory, Audit: auditSvc, Config: cfg,
 	})
@@ -178,6 +180,7 @@ func run() error {
 
 	authSvc.Register(mux)
 	auditSvc.Register(mux, auth.RequireAdmin)
+	groupsSvc.Register(mux)
 	agentSvc.Register(mux)
 	chatSvc.Register(mux)
 	larkSvc.Register(mux)
