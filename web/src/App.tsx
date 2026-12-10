@@ -18,6 +18,7 @@ const AgentsPage = lazy(() => import('./pages/AgentsPage'))
 const AgentDetailPage = lazy(() => import('./pages/AgentDetailPage'))
 const LarkAppsPage = lazy(() => import('./pages/LarkAppsPage'))
 const CredentialsPage = lazy(() => import('./pages/CredentialsPage'))
+const GroupsPage = lazy(() => import('./pages/GroupsPage'))
 const AuditPage = lazy(() => import('./pages/AuditPage'))
 const ObservabilityPage = lazy(() => import('./pages/ObservabilityPage'))
 const SettingsPage = lazy(() => import('./pages/SettingsPage'))
@@ -91,6 +92,7 @@ export default function App() {
                 <Route path="agents/:agentId" element={<AgentDetailPage />} />
                 <Route path="lark" element={<LarkAppsPage />} />
                 <Route path="credentials" element={<CredentialsPage />} />
+                <Route path="groups" element={<GroupsPage />} />
                 <Route path="audit" element={<AuditPage />} />
                 <Route path="observability" element={<ObservabilityPage />} />
                 <Route path="settings" element={<SettingsPage />} />
