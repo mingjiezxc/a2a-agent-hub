@@ -32,12 +32,42 @@ function mutate(api: APIRequestContext, csrf: string, path: string, payload: unk
   return api.post(path, { data: payload, headers: { 'X-CSRF-Token': csrf } })
 }
 
+function mutateWith(
+  api: APIRequestContext,
+  csrf: string,
+  method: 'PATCH' | 'PUT',
+  path: string,
+  payload: unknown,
+) {
+  const options = { data: payload, headers: { 'X-CSRF-Token': csrf } }
+  return method === 'PATCH' ? api.patch(path, options) : api.put(path, options)
+}
+
+/** Reads the envelope without throwing, for 4xx assertions. */
+async function envelope(res: APIResponse) {
+  const text = await res.text()
+  let body: any = {}
+  try {
+    body = JSON.parse(text)
+  } catch {
+    body = {}
+  }
+  return {
+    status: res.status(),
+    code: Number(body.code ?? 0),
+    message: String(body.message ?? ''),
+    data: body.data,
+  }
+}
+
 test.describe.serial('hub end-to-end workflow', () => {
   let api: APIRequestContext
   let csrf = ''
   let agentId = ''
   let conversationId = ''
   let token = ''
+  let myUserId = ''
+  let larkAppId = ''
 
   test.beforeAll(async ({ playwright }) => {
     api = await playwright.request.newContext({ baseURL: hubURL })
@@ -59,6 +89,7 @@ test.describe.serial('hub end-to-end workflow', () => {
     expect(meData.user?.id).toBeTruthy()
     expect(meData.user?.role).toBe('admin')
     expect(meData.features?.dev_login).toBe(true)
+    myUserId = meData.user.id
 
     csrf = meData.csrf_token ?? ''
     if (!csrf) {
@@ -285,5 +316,128 @@ test.describe.serial('hub end-to-end workflow', () => {
       runMCPSmoke(['-url', `${hubURL}/mcp`, '-token', 'invalid']).status,
       mcpSmokeBin,
     ).not.toBe(0)
+  })
+
+  test('lark app bindings round-trip without starting a bot', async () => {
+    // A disabled fake app never opens a Lark WS connection.
+    const created = await mutate(api, csrf, '/api/lark/apps', {
+      name: 'E2E Fake Lark',
+      app_id: 'cli_e2e_fake',
+      app_secret: 'e2e-fake-secret',
+      mode: 'ws',
+      enabled: false,
+    })
+    expect(created.status(), await created.text()).toBe(201)
+    const app = await data(created)
+    larkAppId = app.id
+    expect(larkAppId).toMatch(/^la_/)
+    expect(app.enabled).toBe(false)
+    expect(app.agent_ids).toEqual([])
+    expect(app.webhook_url).toBe(`${hubURL}/api/lark/events/cli_e2e_fake`)
+
+    // The console PATCH body: unchanged app_id, empty secret, bindings included.
+    const patched = await mutateWith(api, csrf, 'PATCH', `/api/lark/apps/${larkAppId}`, {
+      name: 'E2E Fake Lark',
+      app_id: 'cli_e2e_fake',
+      mode: 'ws',
+      brand: 'feishu',
+      use_for_login: false,
+      agent_ids: [agentId],
+    })
+    expect(patched.status(), await patched.text()).toBe(200)
+    const bound = await data(patched)
+    expect(bound.agent_ids).toEqual([agentId])
+    expect(bound.default_agent_id).toBe(agentId)
+    expect(bound.webhook_url.startsWith(hubURL)).toBe(true)
+    expect(bound.webhook_url).toContain('/api/lark/events/')
+    expect(bound.enabled).toBe(false)
+
+    // Clearing the bindings clears the default too and keeps the app stopped.
+    const cleared = await mutateWith(api, csrf, 'PATCH', `/api/lark/apps/${larkAppId}`, {
+      agent_ids: [],
+    })
+    expect(cleared.status(), await cleared.text()).toBe(200)
+    const unbound = await data(cleared)
+    expect(unbound.agent_ids).toEqual([])
+    expect(unbound.default_agent_id ?? '').toBe('')
+    expect(unbound.enabled).toBe(false)
+
+    // Enabling an unbound app is rejected before anything is persisted or started.
+    const rejected = await mutate(api, csrf, '/api/lark/apps', {
+      name: 'E2E Unbound Lark',
+      app_id: 'cli_e2e_unbound',
+      app_secret: 'e2e-fake-secret',
+      mode: 'ws',
+      enabled: true,
+      agent_ids: [],
+    })
+    const rejection = await envelope(rejected)
+    expect(rejection.status).toBe(400)
+    expect(rejection.code).toBe(1001)
+    expect(rejection.message).toContain('绑定至少一个 Agent')
+  })
+
+  test('agent access lists round-trip and reject conflicting entries', async () => {
+    const restricted = await mutateWith(api, csrf, 'PUT', `/api/agents/${agentId}/access`, {
+      mode: 'restricted',
+      allow_user_ids: [myUserId],
+      deny_user_ids: [],
+    })
+    expect(restricted.status(), await restricted.text()).toBe(200)
+    const view = await data(restricted)
+    expect(view.mode).toBe('restricted')
+    expect(view.allow.map((u: any) => u.id)).toContain(myUserId)
+    expect(view.deny).toEqual([])
+
+    const readback = await data(await api.get(`/api/agents/${agentId}/access`))
+    expect(readback.mode).toBe('restricted')
+    expect(readback.allow.map((u: any) => u.id)).toEqual([myUserId])
+
+    // The same user in both lists is rejected with the documented message.
+    const conflict = await mutateWith(api, csrf, 'PUT', `/api/agents/${agentId}/access`, {
+      mode: 'open',
+      allow_user_ids: [myUserId],
+      deny_user_ids: [myUserId],
+    })
+    const body = await envelope(conflict)
+    expect(body.status).toBe(400)
+    expect(body.message).toBe('同一用户不能同时出现在白名单和黑名单中')
+
+    // Restore the default open policy for the remaining checks.
+    const restored = await mutateWith(api, csrf, 'PUT', `/api/agents/${agentId}/access`, {
+      mode: 'open',
+      allow_user_ids: [],
+      deny_user_ids: [],
+    })
+    expect(restored.status(), await restored.text()).toBe(200)
+    expect((await data(restored)).mode).toBe('open')
+  })
+
+  test('user picker lists the current admin', async () => {
+    const filtered = await data(await api.get('/api/users', { params: { q: 'E2E Admin', limit: 20 } }))
+    expect(Array.isArray(filtered.items)).toBe(true)
+    const self = filtered.items.find((u: any) => u.id === myUserId)
+    expect(self).toBeTruthy()
+    expect(self.role).toBe('admin')
+    expect(self.status).toBe('active')
+    expect(self.open_id).toBeTruthy()
+    expect(self.created_at).toBeTruthy()
+
+    const all = await data(await api.get('/api/users'))
+    expect(all.items.some((u: any) => u.id === myUserId)).toBe(true)
+  })
+
+  test('audit records the agent access update', async () => {
+    const audit = await data(
+      await api.get('/api/audit', { params: { action: 'agent.access.update', limit: 50 } }),
+    )
+    const items: any[] = audit.items ?? []
+    expect(items.length).toBeGreaterThan(0)
+    expect(items.every((item) => item.action === 'agent.access.update')).toBe(true)
+    const forAgent = items.filter((item) => item.target_id === agentId)
+    expect(forAgent.length).toBeGreaterThan(0)
+    expect(forAgent[0].target_type).toBe('agent')
+    expect(forAgent.some((item) => item.detail?.mode === 'restricted')).toBe(true)
+    expect(forAgent.some((item) => item.detail?.mode === 'open')).toBe(true)
   })
 })

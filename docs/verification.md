@@ -229,3 +229,67 @@ Run `48195263150` on commit `567e8ee`: **success** — Go (gofmt, vet,
 `go test -race`, build), web (install, lint, typecheck, 30 tests, build), and
 Docker image build all green.
 <https://github.com/mingjiezxc/a2a-agent-hub/actions/runs/48195263150>
+
+## Lark app ACL, multi-agent bindings and console gaps (2026-12-10)
+
+Change set: T1 `5d6a62c`, T2 `fca447e`, T3 `f628285`, T4 `1a5236a`,
+T5 `716b9e1`, T6 `30af2a1`, T7 `077d9d7`, T8 `fa5895d`, console gaps `b64dbf4`;
+API/E2E regression in `test(e2e): cover lark bindings and agent ACL APIs`.
+
+### Automated gates
+
+Verified on a clean `git archive` of `30af2a1` (all backend tasks through T6
+plus the console/docs merges) together with this commit's E2E spec. The web
+gates also ran on `bd59145`; `web/` has not changed since.
+
+| gate | command | result |
+|---|---|---|
+| Go format | `gofmt -l` over tracked `*.go` | clean |
+| Go build | `go build ./...` | ok |
+| Go vet | `go vet ./...` | ok |
+| Go tests | `go test -count=1 ./internal/...` | all packages ok (`internal/lark`, `agents`, `auth`, `chat`, `mcp`, `db` included) |
+| Go race tests | `go test -race -count=1 ./internal/lark ./internal/agents ./internal/auth ./internal/chat ./internal/mcp ./internal/db` | all ok (10.1s / 8.1s / 7.0s / 8.1s / 4.7s / 2.9s) |
+| Web lint/typecheck/tests | `make web-check` | lint + typecheck clean; 10 files / 52 tests passed (3.4s) |
+| Playwright API E2E | `cd e2e && pnpm exec playwright test tests/hub.spec.ts` | **14 passed** (16.0s; also green before T6 merged, 1.3m cold) |
+
+### Package-level evidence
+
+| package | what the tests now assert |
+|---|---|
+| `internal/lark` | PATCH accepts an unchanged `app_id` with an empty secret (the reported `unknown field "app_id"` regression); changing `app_id` without a new secret is 400, with a secret it persists; multi-agent `agent_ids` are trimmed/de-duplicated/validated; `default_agent_id` must be in the set; enabling or creating with `enabled:true` and no bindings is 400; an unbound app is not started and exposes `status=error` with a binding hint; cleared bindings never inherit the legacy default fallback. T6 adds `resolveAgent` (bound ∩ user ACL, `ErrNoBoundAgent`/`ErrNoAgentAccess`, no global-default fallback), filtered `/agents` and `/agent`, and the deny/allow bypass rules for the bot path |
+| `internal/db` | migration `0002` is additive and idempotent; `agents.access_mode` CHECK, `agent_access_entries` PK/FK/index and cascade behavior; ACL replace/list round-trip (transactional, missing agent → `sql.ErrNoRows`, invalid mode/effect/unknown user rejected); `lark_apps.agent_ids_json` default `[]` and round-trip |
+| `internal/agents`, `internal/auth` | ACL semantics table (open/restricted, allow/deny, deny wins, admin bypass, disabled/unknown user denied); `SetAccess` validation with the exact overlap message; `GET /api/agents` member filtering + `access_mode`, detail 403 `无权访问该 Agent`; `GET/PUT /api/agents/{id}/access` admin-only; `agent.access.update` audit; `GET /api/users?q=&limit=` (admin, 200/500 bounds) returning `domain.UserBrief` with open_id/role/source/status/timestamps |
+| `internal/chat`, `internal/mcp` | ACL denial returns 403 before any conversation/message/turn row is written; whitelisted members and admins pass; `Access == nil` keeps the old behavior; MCP `allowedAgents` is the token allowlist ∩ user ACL, all four core tools share `ensureAgentAccess` (`无权访问该 Agent（用户未被授权）`), upstream tools of denied agents stay hidden, admins bypass |
+
+### E2E API regression (`e2e/tests/hub.spec.ts`)
+
+The existing serial workflow (dev-login → add agent → SSE chat → PAT →
+`mcp-smoke` → audit → usage → anonymous 401) stayed green and four API cases
+were added:
+
+1. **Lark bindings round-trip without starting a bot** — creates a fake app
+   with `enabled:false` (mode `ws`); PATCHes the console body (unchanged
+   `app_id`, empty secret, `agent_ids`); asserts 200 with `agent_ids`,
+   `default_agent_id` and `webhook_url` (`PUBLIC_BASE_URL + /api/lark/events/`);
+   PATCHes `agent_ids: []` and asserts 200 with empty bindings and default;
+   POSTs a second `enabled:true` app with no bindings and asserts 400
+   `启用前请先绑定至少一个 Agent`. No real Lark WS connection is attempted.
+2. **Agent access lists** — `PUT .../access` restricted + allow current admin →
+   200, `GET` readback matches; the same user in both lists with `mode:"open"`
+   → 400 `同一用户不能同时出现在白名单和黑名单中`; restores `open`.
+3. **User picker** — `GET /api/users?q=` returns `items` containing the
+   dev-login admin with role/status/open_id/timestamps.
+4. **ACL audit** — `GET /api/audit?action=agent.access.update` returns rows for
+   the agent with `detail.mode` `restricted` and `open`.
+
+### Known gaps / not verified here
+
+1. Real Lark long-connection/bot behavior is out of scope for E2E: the fake app
+   stays disabled and the 400 path never connects, so bound-agent switching and
+   allow/deny of a real Lark user are covered by `internal/lark` unit tests only
+   (T6, `30af2a1`). Human checks remain: DM `/agents`, switch with `/agent`, and
+   verify a denied member gets the no-access reply.
+2. `e2e/tests/console.spec.ts` (full console page matrix) and `E2E_UI=1`
+   browser checks were not run in this step.
+3. Full `go test -race ./...`, `make web` and the Docker image build are the
+   final T10 gates and were not rerun here.
