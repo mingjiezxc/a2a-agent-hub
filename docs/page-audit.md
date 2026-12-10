@@ -1,7 +1,7 @@
 # 控制台页面核验矩阵
 
 > 范围：`web/` 控制台全部路由与主要交互。本文件记录**当前已实现能力、后端 API、权限、自动化覆盖**以及已知 P2 缺口。
-> 状态：T9a 前端先行部分（2026-12-10）。后端 T3–T6（Agent ACL、飞书多 Agent 运行时、Chat/MCP 强制门禁）尚在开发中，相关断言以 TODO 标注。
+> 状态：T9a 前端先行部分（2026-12-10）。写作时后端 T3–T6 尚在开发中；成稿后 T3（Agent ACL API）、T4（Chat/MCP 强制门禁）、T5（飞书多 Agent 绑定）已合并，T6（飞书运行时 ACL）仍在进行。涉及这些能力的 e2e 断言仍以 TODO 保留，待 T6 与完整 e2e 运行补齐。
 
 ## 1. 环境与命令
 
@@ -10,7 +10,7 @@
 | 组件/单元测试 | `cd web && pnpm test` | ✅ 10 文件 / 52 用例通过 |
 | 类型检查 | `cd web && pnpm typecheck` | ✅ `tsc -b` 无错误 |
 | 代码规范 | `cd web && pnpm lint` | ✅ ESLint 0 error / 0 warning |
-| 页面 e2e（需浏览器 + 后端） | `cd e2e && E2E_UI=1 pnpm test tests/console.spec.ts` | ⏳ 本阶段只做加载校验（`playwright test --list`），不跑完整套件 |
+| 页面 e2e（需浏览器 + 后端） | `cd e2e && E2E_UI=1 pnpm test tests/console.spec.ts` | ⏳ 本阶段只做加载校验（`playwright test --list`，9 个用例可加载），不跑完整套件 |
 
 > e2e 说明：`console.spec.ts` 默认 `test.skip`，仅在 `E2E_UI=1` 且 Chromium 已安装时执行；所有写操作使用临时 SQLite（`e2e/playwright.config.ts`），不触碰生产数据。
 
@@ -20,9 +20,9 @@
 |---|---|---|---|---|---|
 | `/login` | 飞书 OAuth 启动、开发登录、错误/过期提示 | `GET /api/auth/config`、`POST /api/auth/dev-login`、`GET /api/auth/lark/start` | 公开 | `App.test`（未登录跳转/登录页）、`console.spec`（未登录守卫 + 无 console 错误） | — |
 | `/` 对话 | Agent 选择、发送/流式回复、停止/取消、会话新建/**重命名**/删除、撤销访问提示、空态文案 | `GET /api/agents`；`GET/POST /api/conversations`；`GET/PATCH/DELETE /api/conversations/{id}`；`POST /api/conversations/{id}/turns`；`POST /api/turns/{id}/cancel` | 成员（管理员额外看到受限 Agent） | `App.test`；`ConversationPanel.test`（重命名 5 例）；`AgentAccessPanel.test`（撤销提示/空态）；`console.spec`（发送/重命名/删除） | 重命名仅行内键盘（Enter 保存 / Esc 取消）；P2：双击标题、右键菜单、移动端长按 |
-| `/agents` | 列表、搜索、状态筛选、新增、编辑、刷新卡片、删除、**受限徽标** | `GET/POST /api/agents`；`PATCH/DELETE /api/agents/{id}`；`POST /api/agents/{id}/refresh` | 读取：成员；增删改：管理员 | `console.spec`（Agents 增删改）；受限徽标由 `AgentAccessPanel.test` 覆盖 | 受限徽标 e2e 待 T3（`GET /api/agents` 返回 `access_mode`）合并后补 |
-| `/agents/:id` | 概览/技能/接口/原始 Card/能力；MCP Servers 增删改、刷新缓存；**访问控制 tab（管理员）** | `GET /api/agents/{id}`；`GET/POST /api/agents/{id}/mcp-servers`；`PATCH/DELETE /api/mcp-servers/{id}`；`POST /api/mcp-servers/{id}/refresh`；`GET/PUT /api/agents/{id}/access` | 详情读取：成员；MCP/访问控制：管理员 | `McpServersPanel.test`（编辑 2 例）；`AgentAccessPanel.test`（面板 3 例）；`console.spec` 路由矩阵 | 访问控制 e2e 待 T3/T4；MCP Headers 只能覆盖、不能显式清空（P2：新增“清除 Headers”动作） |
-| `/lark` | 应用列表/添加/编辑（多 Agent、默认 Agent、品牌、`app_id`）/测试连接/**发送测试消息**/启用/停用/重启/配置清单 | `GET/POST /api/lark/apps`；`PATCH/DELETE /api/lark/apps/{id}`；`POST /api/lark/apps/{id}/{test,test-message,enable,disable,restart}` | 管理员（`AdminGate`） | `LarkAppDialog.test`（9 例）；`console.spec` 假应用编辑保存（PATCH 200 + toast） | 假应用编辑在 T5 合并前会因 PATCH 未知字段 `agent_ids` 返回 400；未绑定 enable 400、多 Agent 运行时断言待 T5/T6 |
+| `/agents` | 列表、搜索、状态筛选、新增、编辑、刷新卡片、删除、**受限徽标** | `GET/POST /api/agents`；`PATCH/DELETE /api/agents/{id}`；`POST /api/agents/{id}/refresh` | 读取：成员；增删改：管理员 | `console.spec`（Agents 增删改）；受限徽标由 `AgentAccessPanel.test` 覆盖 | 受限徽标后端 `access_mode` 已合并（T3）；e2e 断言待完整运行补入 |
+| `/agents/:id` | 概览/技能/接口/原始 Card/能力；MCP Servers 增删改、刷新缓存；**访问控制 tab（管理员）** | `GET /api/agents/{id}`；`GET/POST /api/agents/{id}/mcp-servers`；`PATCH/DELETE /api/mcp-servers/{id}`；`POST /api/mcp-servers/{id}/refresh`；`GET/PUT /api/agents/{id}/access` | 详情读取：成员；MCP/访问控制：管理员 | `McpServersPanel.test`（编辑 2 例）；`AgentAccessPanel.test`（面板 3 例）；`console.spec` 路由矩阵 | 访问控制后端 T3/T4 已合并，e2e 断言待完整运行补入；MCP Headers 只能覆盖、不能显式清空（P2：新增“清除 Headers”动作） |
+| `/lark` | 应用列表/添加/编辑（多 Agent、默认 Agent、品牌、`app_id`）/测试连接/**发送测试消息**/启用/停用/重启/配置清单 | `GET/POST /api/lark/apps`；`PATCH/DELETE /api/lark/apps/{id}`；`POST /api/lark/apps/{id}/{test,test-message,enable,disable,restart}` | 管理员（`AdminGate`） | `LarkAppDialog.test`（9 例）；`console.spec` 假应用编辑保存（PATCH 200 + toast） | 多 Agent 绑定后端 T5 已合并，假应用编辑断言待完整运行验证；未绑定 enable 400、`/agents`/`/agent` 运行时断言待 T6 |
 | `/credentials` | 创建令牌、一次性展示/复制、撤销、作用域说明 | `GET/POST /api/credentials`；`DELETE /api/credentials/{id}` | 成员（仅自己的令牌） | `TokenRevealDialog.test`（2 例）；`console.spec`（创建/一次性展示/撤销） | — |
 | `/audit` | 动作/结果/操作者/日期筛选、分页、详情展开、CSV 导出 | `GET /api/audit`；`GET /api/audit/export.csv` | 管理员（`AdminGate`） | `AuditFilterBar.test`（2 例）；`console.spec`（筛选 + CSV href 携带筛选） | 筛选/分页未写入 URL 深链接（P2） |
 | `/observability` | 时间范围预设、Agent/用户筛选、KPI、按 Agent/工具/用户聚合、事件表 | `GET /api/usage/summary`；`GET /api/usage/events` | 成员（服务端按权限过滤） | `console.spec`（预设切换 + 聚合区渲染） | 事件游标未写入 URL（P2） |
@@ -80,8 +80,8 @@
 
 ## 5. 已知缺口 / TODO（P2）
 
-1. **ACL e2e 断言（等 T3/T4）**：访问控制 tab 保存 `PUT /api/agents/{id}/access`、Agents 列表“受限”徽标、成员访问受限 Agent 的 403 空态、撤销后的 Chat 提示与发送禁用。
-2. **飞书多 Agent e2e（等 T5/T6）**：PATCH `agent_ids` 往返、未绑定 `enable` 400、`/agents`、`/agent` 命令、测试消息错误桩。
+1. **ACL e2e 断言（T3/T4 已合并，待 T9b 补用例）**：访问控制 tab 保存 `PUT /api/agents/{id}/access`、Agents 列表“受限”徽标、成员访问受限 Agent 的 403 空态、撤销后的 Chat 提示与发送禁用。
+2. **飞书多 Agent e2e（T5 已合并，运行时断言待 T6）**：PATCH `agent_ids` 往返、未绑定 `enable` 400、`/agents`、`/agent` 命令、测试消息错误桩。
 3. **MCP Headers 显式清空**：当前“留空 = 保留”，无法清空已配置 Headers；后续可加“清除 Headers”开关。
 4. **会话重命名交互**：仅行内 Enter/Esc；未提供双击/右键/移动端长按入口。
 5. **筛选状态不可分享**：`/audit` 与 `/observability` 的筛选/游标未写入 URL，刷新后丢失。
