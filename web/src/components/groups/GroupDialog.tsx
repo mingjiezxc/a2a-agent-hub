@@ -4,6 +4,7 @@ import { Search, X } from 'lucide-react'
 import { apiRequest, describeApiError, toApiError } from '../../lib/api'
 import { queryKeys } from '../../lib/query-keys'
 import { groupSchema, type GroupSummary, type UserSummary } from '../../lib/schemas'
+import { displayName, identityHint } from '../../lib/user'
 import { useGroupQuery } from '../../hooks/use-groups'
 import { useUsersQuery } from '../../hooks/use-users'
 import { Button } from '../ui/Button'
@@ -12,11 +13,6 @@ import { ErrorState, Skeleton } from '../ui/Feedback'
 import { Modal } from '../ui/Dialog'
 import { SwitchField } from '../ui/Switch'
 import { useToast } from '../ui/Toast'
-
-/** Name-first identity; open_id is never used as a label. */
-function displayName(user: UserSummary): string {
-  return user.name || user.email || user.union_id || user.lark_user_id || user.id
-}
 
 interface GroupDialogProps {
   open: boolean
@@ -107,6 +103,7 @@ function GroupForm({ groupId, initial, onOpenChange }: GroupFormProps) {
   const [description, setDescription] = useState(initial?.description ?? '')
   const [isDefault, setIsDefault] = useState(initial?.is_default ?? false)
   const [members, setMembers] = useState<UserSummary[]>(initial?.members ?? [])
+  const [membersDirty, setMembersDirty] = useState(false)
   const [search, setSearch] = useState('')
 
   const usersQuery = useUsersQuery(search)
@@ -118,11 +115,16 @@ function GroupForm({ groupId, initial, onOpenChange }: GroupFormProps) {
 
   const saveMutation = useMutation({
     mutationFn: () => {
-      const body = {
+      // A partial edit must not rewrite the whole member set: a default group can
+      // hold more than the 500-id request cap, and renaming it should not fail
+      // (or silently re-record who added each member).
+      const body: Record<string, unknown> = {
         name: name.trim(),
         description: description.trim(),
         is_default: isDefault,
-        member_ids: members.map((member) => member.id),
+      }
+      if (!editing || membersDirty) {
+        body.member_ids = members.map((member) => member.id)
       }
       return editing
         ? apiRequest(`/api/groups/${encodeURIComponent(groupId ?? '')}`, {
@@ -149,7 +151,13 @@ function GroupForm({ groupId, initial, onOpenChange }: GroupFormProps) {
     setMembers((current) =>
       current.some((item) => item.id === user.id) ? current : [...current, user],
     )
+    setMembersDirty(true)
     setSearch('')
+  }
+
+  function removeMember(id: string) {
+    setMembers((current) => current.filter((item) => item.id !== id))
+    setMembersDirty(true)
   }
 
   return (
@@ -223,11 +231,7 @@ function GroupForm({ groupId, initial, onOpenChange }: GroupFormProps) {
                     <button
                       type="button"
                       aria-label={`移除成员 ${displayName(member)}`}
-                      onClick={() =>
-                        setMembers((current) =>
-                          current.filter((item) => item.id !== member.id),
-                        )
-                      }
+                      onClick={() => removeMember(member.id)}
                       className="inline-flex h-4 w-4 items-center justify-center rounded-full text-subtle transition-colors hover:bg-surface hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                     >
                       <X aria-hidden className="h-3 w-3" />
@@ -269,7 +273,7 @@ function GroupForm({ groupId, initial, onOpenChange }: GroupFormProps) {
                     <span className="min-w-0">
                       <span className="block truncate text-xs text-ink">{displayName(user)}</span>
                       <span className="block truncate text-[11px] text-subtle">
-                        {user.email || user.union_id || user.lark_user_id || user.id}
+                        {identityHint(user)}
                       </span>
                     </span>
                     <Button

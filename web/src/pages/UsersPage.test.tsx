@@ -49,7 +49,18 @@ function stubUsers(
     const url = urlOf(input)
     const method = init?.method ?? 'GET'
     if (url.includes('/api/me')) return jsonResponse(ME)
-    if (method === 'GET' && url.includes('/api/users')) return jsonResponse({ items: rows })
+    if (method === 'GET' && url.includes('/api/users')) {
+      const query = new URL(url, 'http://localhost').searchParams.get('q') ?? ''
+      const keyword = query.trim().toLowerCase()
+      const items = keyword
+        ? rows.filter((row) =>
+            [row.name, row.email, row.union_id, row.lark_user_id]
+              .filter(Boolean)
+              .some((value) => String(value).toLowerCase().includes(keyword)),
+          )
+        : rows
+      return jsonResponse({ items })
+    }
     if (method === 'PATCH' && url.includes('/api/users/')) {
       if (options.lastAdminError) {
         return jsonResponse(null, 400, { code: 1001, message: '至少保留一名启用状态的管理员' })
@@ -111,6 +122,24 @@ describe('UsersPage', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: '启用用户 李四' }))
     await waitFor(() => expect(bodyOf(mock)).toEqual({ status: 'active' }))
+  })
+
+  it('searches the directory through the API so accounts beyond the cap are reachable', async () => {
+    const mock = stubUsers([ADMIN_ROW, ZHANG, LI])
+    renderWithProviders(<UsersPage />)
+
+    expect(await screen.findByText('张三')).toBeDefined()
+    fireEvent.change(screen.getByLabelText('搜索用户'), { target: { value: '李' } })
+
+    await waitFor(() => {
+      const call = mock.mock.calls.find((entry) => {
+        const url = new URL(String(urlOf(entry[0])), 'http://localhost')
+        return url.pathname === '/api/users' && url.searchParams.get('q') === '李'
+      })
+      expect(call).toBeTruthy()
+    })
+    await waitFor(() => expect(screen.queryByText('张三')).not.toBeInTheDocument())
+    expect(screen.getByText('李四')).toBeDefined()
   })
 
   it('surfaces the last-admin protection from the API', async () => {

@@ -10,6 +10,7 @@ import {
   type UserSummary,
 } from '../../lib/schemas'
 import { useUsersQuery } from '../../hooks/use-users'
+import { displayName, identityHint } from '../../lib/user'
 import { cn } from '../../lib/utils'
 import { GroupListSection } from './GroupListSection'
 import { Badge } from '../ui/Badge'
@@ -37,16 +38,6 @@ const MODE_OPTIONS: ReadonlyArray<{
     description: '只有白名单中的用户可以使用该 Agent。',
   },
 ]
-
-/** Name-first identity; open_id is never used as a label. */
-function displayName(user: UserSummary): string {
-  return user.name || user.email || user.union_id || user.lark_user_id || user.id
-}
-
-/** Secondary line for a user row: email or a Lark identity, never open_id. */
-function identityHint(user: UserSummary): string {
-  return user.email || user.union_id || user.lark_user_id || user.id
-}
 
 interface UserListSectionProps {
   title: string

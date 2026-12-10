@@ -238,7 +238,12 @@ describe('AgentAccessPanel', () => {
     stubAccess({ mode: 'restricted', allowGroups: [DEV_GROUP] })
     renderWithProviders(<AgentAccessPanel agentId="ag_1" />)
 
-    fireEvent.change(await screen.findByLabelText('搜索用户组加入黑名单'), { target: { value: '研' } })
+    fireEvent.change(await screen.findByLabelText('搜索用户组加入黑名单'), {
+      target: { value: '不存在的组' },
+    })
+    expect(await screen.findByText('没有匹配的用户组')).toBeInTheDocument()
+
+    fireEvent.change(screen.getByLabelText('搜索用户组加入黑名单'), { target: { value: '研' } })
     fireEvent.click(await screen.findByRole('button', { name: '添加 研发组 到组黑名单' }))
     expect(screen.queryByRole('button', { name: '移出组白名单 研发组' })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: '移出组黑名单 研发组' })).toBeInTheDocument()

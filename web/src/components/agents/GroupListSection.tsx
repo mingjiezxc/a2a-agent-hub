@@ -120,8 +120,12 @@ export function GroupListSection({
               </li>
             ))}
           </ul>
-        ) : directory.data && directory.data.length === 0 ? (
+        ) : directory.isPending ? (
+          <p className="text-xs text-subtle">用户组加载中…</p>
+        ) : directory.isError ? null : (directory.data ?? []).length === 0 ? (
           <p className="text-xs text-subtle">还没有用户组，先在「用户组」页面创建一个。</p>
+        ) : keyword ? (
+          <p className="text-xs text-subtle">没有匹配的用户组</p>
         ) : null}
       </div>
     </section>

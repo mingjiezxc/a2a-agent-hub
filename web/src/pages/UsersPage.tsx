@@ -5,27 +5,19 @@ import { apiRequest, describeApiError, toApiError } from '../lib/api'
 import { queryKeys } from '../lib/query-keys'
 import { userSummarySchema, type UserSummary } from '../lib/schemas'
 import { formatDateTime } from '../lib/format'
+import { displayName, identityHint } from '../lib/user'
 import { useCurrentUser } from '../hooks/use-me'
-import { useUserDirectoryQuery } from '../hooks/use-users'
+import { useUserDirectoryQuery, useUsersQuery } from '../hooks/use-users'
 import { AdminGate } from '../components/layout/AuthStates'
 import { Badge } from '../components/ui/Badge'
 import { Button } from '../components/ui/Button'
 import { ConfirmDialog } from '../components/ui/Dialog'
 import { EmptyState, ErrorState, Skeleton } from '../components/ui/Feedback'
+import { Input } from '../components/ui/Field'
 import { PageHeader, PageScroll, TableWrap } from '../components/ui/Surface'
 import { useToast } from '../components/ui/Toast'
 
 type UserPatch = { role?: 'admin' | 'member'; status?: 'active' | 'disabled' }
-
-/** Name-first identity; open_id is never used as a label. */
-function displayName(user: UserSummary): string {
-  return user.name || user.email || user.union_id || user.lark_user_id || user.id
-}
-
-/** Secondary line: email or a Lark identity, never open_id. */
-function identityHint(user: UserSummary): string {
-  return user.email || user.union_id || user.lark_user_id || user.id
-}
 
 export default function UsersPage() {
   return (
@@ -39,7 +31,13 @@ function UsersContent() {
   const queryClient = useQueryClient()
   const { notify } = useToast()
   const { user: currentUser } = useCurrentUser()
-  const usersQuery = useUserDirectoryQuery()
+  const [search, setSearch] = useState('')
+  const keyword = search.trim()
+  // The unfiltered directory is capped at 500 users (oldest first), so a keyword
+  // search is the way to reach anyone beyond the cap.
+  const directoryQuery = useUserDirectoryQuery()
+  const searchQuery = useUsersQuery(keyword, 500)
+  const usersQuery = keyword ? searchQuery : directoryQuery
   const [disableTarget, setDisableTarget] = useState<UserSummary | null>(null)
 
   const updateMutation = useMutation({
@@ -65,7 +63,8 @@ function UsersContent() {
     },
   })
 
-  const users = usersQuery.data ?? []
+  const users = (keyword ? searchQuery.data : directoryQuery.data) ?? []
+  const truncated = !keyword && users.length >= 500
 
   return (
     <PageScroll>
@@ -75,7 +74,21 @@ function UsersContent() {
         description="飞书 OAuth 与机器人首次接触的用户会自动出现在这里。管理员可以调整角色或禁用账号；不能修改自己，也不能移除最后一名启用状态的管理员。"
       />
 
-      <div className="mt-4">
+      <div className="mt-4 flex flex-wrap items-center gap-2">
+        <div className="relative w-full sm:w-72">
+          <Input
+            aria-label="搜索用户"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            placeholder="姓名 / 邮箱 / Union ID"
+          />
+        </div>
+        {truncated ? (
+          <p className="text-xs text-subtle">仅显示最早的 500 位用户，请用搜索定位其他账号。</p>
+        ) : null}
+      </div>
+
+      <div className="mt-3">
         {usersQuery.isPending ? (
           <div className="surface-card space-y-3 p-4" role="status" aria-label="用户加载中">
             {[0, 1, 2].map((row) => (

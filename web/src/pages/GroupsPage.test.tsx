@@ -145,7 +145,7 @@ describe('GroupsPage', () => {
     expect(await screen.findByText('用户组已创建')).toBeDefined()
   })
 
-  it('edits a group and keeps its members', async () => {
+  it('renames a group without rewriting its member set', async () => {
     const mock = stubApi([DEV_GROUP])
     renderWithProviders(<GroupsPage />)
 
@@ -158,7 +158,23 @@ describe('GroupsPage', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     const body = bodyOf(mock, 'PATCH')
     expect(body.name).toBe('研发中心')
-    expect(body.member_ids).toEqual(['u_1'])
+    // member_ids is omitted so a >500-member default group can still be renamed.
+    expect(body.member_ids).toBeUndefined()
+  })
+
+  it('sends the member set only when the members changed', async () => {
+    const mock = stubApi([DEV_GROUP])
+    renderWithProviders(<GroupsPage />)
+
+    fireEvent.click(await screen.findByRole('button', { name: '编辑用户组 研发组' }))
+    await waitFor(() =>
+      expect((screen.getByLabelText(/名称/) as HTMLInputElement).value).toBe('研发组'),
+    )
+    fireEvent.click(screen.getByRole('button', { name: '移除成员 张三' }))
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(bodyOf(mock, 'PATCH').member_ids).toEqual([])
   })
 
   it('toggles the default flag from the table', async () => {
