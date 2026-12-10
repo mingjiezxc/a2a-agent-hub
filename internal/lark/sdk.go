@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"strings"
 
 	lark "github.com/larksuite/oapi-sdk-go/v3"
@@ -290,4 +291,78 @@ func (o *OpenAPI) BotInfo(ctx context.Context) (BotInfo, error) {
 		AvatarURL:      payload.Data.Bot.AvatarURL,
 		ActivateStatus: payload.Data.Bot.ActivateStatus,
 	}, nil
+}
+
+// UserProfile is one contact-directory user resolved through the OpenAPI.
+// Name falls back to EnName when the tenant has no localized name.
+type UserProfile struct {
+	Name      string
+	EnName    string
+	AvatarURL string
+	OpenID    string
+	UnionID   string
+	UserID    string
+}
+
+// UserProfile fetches one contact user by open_id, union_id or user_id. It
+// requires the contact:user.base:readonly scope.
+func (o *OpenAPI) UserProfile(ctx context.Context, idType, id string) (UserProfile, error) {
+	idType = strings.ToLower(strings.TrimSpace(idType))
+	id = strings.TrimSpace(id)
+	switch idType {
+	case "open_id", "union_id", "user_id":
+	default:
+		return UserProfile{}, fmt.Errorf("lark contact.user: unsupported user_id_type %q", idType)
+	}
+	if id == "" {
+		return UserProfile{}, fmt.Errorf("lark contact.user: empty user id")
+	}
+	if o == nil || o.client == nil {
+		return UserProfile{}, fmt.Errorf("lark contact.user: no client")
+	}
+	path := "/open-apis/contact/v3/users/" + url.PathEscape(id) +
+		"?user_id_type=" + url.QueryEscape(idType)
+	resp, err := o.client.Get(ctx, path, nil, larkcore.AccessTokenTypeTenant)
+	if err != nil {
+		return UserProfile{}, fmt.Errorf("lark contact.user: %w", err)
+	}
+	if resp == nil {
+		return UserProfile{}, fmt.Errorf("lark contact.user: empty response")
+	}
+	var payload struct {
+		Code int    `json:"code"`
+		Msg  string `json:"msg"`
+		Data struct {
+			User *struct {
+				Name      string `json:"name"`
+				EnName    string `json:"en_name"`
+				AvatarURL string `json:"avatar_url"`
+				OpenID    string `json:"open_id"`
+				UnionID   string `json:"union_id"`
+				UserID    string `json:"user_id"`
+			} `json:"user"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(resp.RawBody, &payload); err != nil {
+		return UserProfile{}, fmt.Errorf("lark contact.user: decode response: %w", err)
+	}
+	if payload.Code != 0 {
+		return UserProfile{}, larkAPIError("contact.user", payload.Code, payload.Msg, string(resp.RawBody))
+	}
+	if payload.Data.User == nil {
+		return UserProfile{}, fmt.Errorf("lark contact.user: response has no user")
+	}
+	u := payload.Data.User
+	profile := UserProfile{
+		Name:      strings.TrimSpace(u.Name),
+		EnName:    strings.TrimSpace(u.EnName),
+		AvatarURL: u.AvatarURL,
+		OpenID:    u.OpenID,
+		UnionID:   u.UnionID,
+		UserID:    u.UserID,
+	}
+	if profile.Name == "" {
+		profile.Name = profile.EnName
+	}
+	return profile, nil
 }

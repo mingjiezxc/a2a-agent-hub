@@ -18,7 +18,7 @@ const groupMessageJSON = `{
   },
   "event": {
     "sender": {
-      "sender_id": {"open_id": "ou_user_1", "user_id": "uid_1"},
+      "sender_id": {"open_id": "ou_user_1", "union_id": "on_user_1", "user_id": "uid_1"},
       "sender_type": "user",
       "tenant_key": "tk_1"
     },
@@ -75,8 +75,11 @@ func TestParseEventGroup(t *testing.T) {
 	if msg.ThreadID != "omt_1" {
 		t.Errorf("thread id = %q", msg.ThreadID)
 	}
-	if msg.SenderOpenID != "ou_user_1" || msg.SenderType != SenderTypeUser {
-		t.Errorf("sender = %+v", msg)
+	if msg.SenderOpenID != "ou_user_1" || msg.SenderUnionID != "on_user_1" || msg.SenderUserID != "uid_1" {
+		t.Errorf("sender ids = open %q union %q user %q", msg.SenderOpenID, msg.SenderUnionID, msg.SenderUserID)
+	}
+	if msg.SenderType != SenderTypeUser {
+		t.Errorf("sender type = %q", msg.SenderType)
 	}
 	if msg.MessageType != MessageTypeText {
 		t.Errorf("message type = %q", msg.MessageType)
@@ -109,11 +112,43 @@ func TestParseEventP2P(t *testing.T) {
 	if msg.ChatType != ChatTypeP2P {
 		t.Fatalf("chat type = %q", msg.ChatType)
 	}
+	// Only open_id is present in the event; the other ids stay empty.
+	if msg.SenderOpenID != "ou_user_2" || msg.SenderUnionID != "" || msg.SenderUserID != "" {
+		t.Errorf("sender ids = open %q union %q user %q", msg.SenderOpenID, msg.SenderUnionID, msg.SenderUserID)
+	}
 	if !ShouldHandle(msg, "ou_bot") {
 		t.Error("p2p text message must be handled without a mention")
 	}
 	if got := StripMentions(msg.Text, nil); got != "你好" {
 		t.Errorf("StripMentions = %q", got)
+	}
+}
+
+func TestParseEventMergesSenderIDs(t *testing.T) {
+	// Some tenants send union_id without user_id; both are optional.
+	raw := `{
+	  "schema": "2.0",
+	  "header": {"event_id": "ev_3", "event_type": "im.message.receive_v1", "app_id": "cli_test"},
+	  "event": {
+	    "sender": {
+	      "sender_id": {"open_id": "ou_user_3", "union_id": "on_user_3"},
+	      "sender_type": "user"
+	    },
+	    "message": {
+	      "message_id": "om_3",
+	      "chat_id": "oc_p2p_3",
+	      "chat_type": "p2p",
+	      "message_type": "text",
+	      "content": "{\"text\":\"hi\"}"
+	    }
+	  }
+	}`
+	msg := parseTestEvent(t, raw)
+	if msg.SenderOpenID != "ou_user_3" || msg.SenderUnionID != "on_user_3" {
+		t.Errorf("sender ids = open %q union %q", msg.SenderOpenID, msg.SenderUnionID)
+	}
+	if msg.SenderUserID != "" {
+		t.Errorf("user id = %q, want empty", msg.SenderUserID)
 	}
 }
 

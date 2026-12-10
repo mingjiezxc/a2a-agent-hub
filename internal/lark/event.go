@@ -61,6 +61,8 @@ func ParseEvent(ev *larkim.P2MessageReceiveV1) (InboundMessage, error) {
 		msg.SenderType = deref(data.Sender.SenderType)
 		if data.Sender.SenderId != nil {
 			msg.SenderOpenID = deref(data.Sender.SenderId.OpenId)
+			msg.SenderUnionID = deref(data.Sender.SenderId.UnionId)
+			msg.SenderUserID = deref(data.Sender.SenderId.UserId)
 		}
 	}
 	m := data.Message

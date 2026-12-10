@@ -217,11 +217,15 @@ type InboundMessage struct {
 	ChatType     string // p2p | group
 	ThreadID     string
 	SenderOpenID string
-	SenderType   string // user | bot
-	MessageType  string // text | post | image | ...
-	Text         string // extracted plain text (mentions still embedded)
-	Mentions     []Mention
-	CreateTime   int64 // milliseconds
+	// SenderUnionID / SenderUserID are the tenant-scoped identities that the
+	// contact directory and auth flows use when open_id is not enough.
+	SenderUnionID string
+	SenderUserID  string
+	SenderType    string // user | bot
+	MessageType   string // text | post | image | ...
+	Text          string // extracted plain text (mentions still embedded)
+	Mentions      []Mention
+	CreateTime    int64 // milliseconds
 }
 
 // LoginApp is the credential view consumed by the OAuth login flow.
