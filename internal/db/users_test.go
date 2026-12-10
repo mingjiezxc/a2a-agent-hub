@@ -171,7 +171,7 @@ func TestUpsertUserKeysByUnionID(t *testing.T) {
 	sqlDB := testutil.NewDB(t)
 	ctx := context.Background()
 
-	first, err := db.UpsertUser(ctx, sqlDB, domain.User{
+	first, _, err := db.UpsertUser(ctx, sqlDB, domain.User{
 		LarkOpenID:  "ou_alice_app1",
 		LarkUnionID: "un_alice",
 		Name:        "Alice",
@@ -189,7 +189,7 @@ func TestUpsertUserKeysByUnionID(t *testing.T) {
 
 	// Same union, different per-app open_id and a richer profile: same row,
 	// profile updated, open_id and role/source/status preserved.
-	second, err := db.UpsertUser(ctx, sqlDB, domain.User{
+	second, _, err := db.UpsertUser(ctx, sqlDB, domain.User{
 		LarkOpenID:  "ou_alice_app2",
 		LarkUnionID: "un_alice",
 		LarkUserID:  "on_alice",
@@ -222,7 +222,7 @@ func TestUpsertUserKeysByUnionID(t *testing.T) {
 	}
 
 	// An empty profile refresh must not clear stored values.
-	third, err := db.UpsertUser(ctx, sqlDB, domain.User{
+	third, _, err := db.UpsertUser(ctx, sqlDB, domain.User{
 		LarkUnionID: "un_alice",
 		Name:        "",
 		Email:       "",
@@ -240,7 +240,7 @@ func TestUpsertUserCompletesUnionOnOpenIDMatch(t *testing.T) {
 	sqlDB := testutil.NewDB(t)
 	ctx := context.Background()
 
-	legacy, err := db.UpsertUser(ctx, sqlDB, domain.User{
+	legacy, _, err := db.UpsertUser(ctx, sqlDB, domain.User{
 		LarkOpenID: "ou_legacy",
 		Name:       "Legacy",
 		Role:       domain.RoleMember,
@@ -253,7 +253,7 @@ func TestUpsertUserCompletesUnionOnOpenIDMatch(t *testing.T) {
 		t.Fatalf("legacy identity = %+v, want empty union/user", legacy)
 	}
 
-	completed, err := db.UpsertUser(ctx, sqlDB, domain.User{
+	completed, _, err := db.UpsertUser(ctx, sqlDB, domain.User{
 		LarkOpenID:  "ou_legacy",
 		LarkUnionID: "un_legacy",
 		LarkUserID:  "on_legacy",
@@ -288,11 +288,11 @@ func TestUpsertUserStoresEmptyUnionAsNull(t *testing.T) {
 	sqlDB := testutil.NewDB(t)
 	ctx := context.Background()
 
-	first, err := db.UpsertUser(ctx, sqlDB, domain.User{LarkOpenID: "ou_unionless_1", Name: "One"})
+	first, _, err := db.UpsertUser(ctx, sqlDB, domain.User{LarkOpenID: "ou_unionless_1", Name: "One"})
 	if err != nil {
 		t.Fatalf("upsert without union: %v", err)
 	}
-	if _, err := db.UpsertUser(ctx, sqlDB, domain.User{LarkOpenID: "ou_unionless_2", Name: "Two"}); err != nil {
+	if _, _, err := db.UpsertUser(ctx, sqlDB, domain.User{LarkOpenID: "ou_unionless_2", Name: "Two"}); err != nil {
 		t.Fatalf("second unionless upsert must not hit the unique index: %v", err)
 	}
 
@@ -307,7 +307,7 @@ func TestUpsertUserStoresEmptyUnionAsNull(t *testing.T) {
 	if _, err := db.GetUserByUnionID(ctx, sqlDB, ""); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("GetUserByUnionID(empty) error = %v, want sql.ErrNoRows", err)
 	}
-	if _, err := db.UpsertUser(ctx, sqlDB, domain.User{Name: "No identity"}); err == nil {
+	if _, _, err := db.UpsertUser(ctx, sqlDB, domain.User{Name: "No identity"}); err == nil {
 		t.Fatal("upsert without open_id or union_id must fail")
 	}
 }
@@ -329,7 +329,7 @@ func TestUpsertUserInsertNameFallback(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			user, err := db.UpsertUser(ctx, sqlDB, domain.User{
+			user, _, err := db.UpsertUser(ctx, sqlDB, domain.User{
 				LarkOpenID:  tc.openID,
 				LarkUnionID: tc.unionID,
 				LarkUserID:  tc.userID,
@@ -348,7 +348,7 @@ func TestUpsertUserPreservesResolvedName(t *testing.T) {
 	sqlDB := testutil.NewDB(t)
 	ctx := context.Background()
 
-	created, err := db.UpsertUser(ctx, sqlDB, domain.User{
+	created, _, err := db.UpsertUser(ctx, sqlDB, domain.User{
 		LarkOpenID: "ou_zhang", LarkUnionID: "un_zhang", LarkUserID: "on_zhang", Name: "张三",
 	})
 	if err != nil {
@@ -361,7 +361,7 @@ func TestUpsertUserPreservesResolvedName(t *testing.T) {
 	// Every following bot message upserts with an empty name; the resolved one
 	// must survive instead of being reset to the identity fallback.
 	for i := 0; i < 2; i++ {
-		refreshed, err := db.UpsertUser(ctx, sqlDB, domain.User{
+		refreshed, _, err := db.UpsertUser(ctx, sqlDB, domain.User{
 			LarkOpenID: "ou_zhang", LarkUnionID: "un_zhang", LarkUserID: "on_zhang", Name: "",
 		})
 		if err != nil {
@@ -373,7 +373,7 @@ func TestUpsertUserPreservesResolvedName(t *testing.T) {
 	}
 
 	// A newly resolved name still overwrites the stored one.
-	renamed, err := db.UpsertUser(ctx, sqlDB, domain.User{
+	renamed, _, err := db.UpsertUser(ctx, sqlDB, domain.User{
 		LarkOpenID: "ou_zhang", LarkUnionID: "un_zhang", LarkUserID: "on_zhang", Name: "张三丰",
 	})
 	if err != nil {
@@ -388,5 +388,48 @@ func TestUpsertUserPreservesResolvedName(t *testing.T) {
 	}
 	if stored.Name != "张三丰" {
 		t.Fatalf("stored name = %q, want 张三丰", stored.Name)
+	}
+}
+
+func TestUpsertUserReportsCreated(t *testing.T) {
+	sqlDB := testutil.NewDB(t)
+	ctx := context.Background()
+
+	first, created, err := db.UpsertUser(ctx, sqlDB, domain.User{LarkOpenID: "ou_created", Name: "Created"})
+	if err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
+	if !created {
+		t.Fatal("first upsert must report created=true")
+	}
+	second, created, err := db.UpsertUser(ctx, sqlDB, domain.User{LarkOpenID: "ou_created", Name: "Created Again"})
+	if err != nil {
+		t.Fatalf("refresh user: %v", err)
+	}
+	if created {
+		t.Fatal("profile refresh must report created=false")
+	}
+	if second.ID != first.ID || second.Name != "Created Again" {
+		t.Fatalf("refreshed user = %+v", second)
+	}
+
+	// A union_id hit also refreshes instead of inserting.
+	unionUser, created, err := db.UpsertUser(ctx, sqlDB, domain.User{
+		LarkOpenID: "ou_union_first", LarkUnionID: "on_reported_created", Name: "Union",
+	})
+	if err != nil || !created {
+		t.Fatalf("union insert = created %v err %v", created, err)
+	}
+	byUnion, created, err := db.UpsertUser(ctx, sqlDB, domain.User{
+		LarkOpenID: "ou_union_second", LarkUnionID: "on_reported_created", Name: "Union Renamed",
+	})
+	if err != nil {
+		t.Fatalf("union refresh: %v", err)
+	}
+	if created {
+		t.Fatal("union identity hit must report created=false")
+	}
+	if byUnion.ID != unionUser.ID {
+		t.Fatalf("union refresh id = %s, want %s", byUnion.ID, unionUser.ID)
 	}
 }

@@ -246,7 +246,7 @@ func TestUsersPickerLimitClamp(t *testing.T) {
 func TestMeExposesUnionAndUserIDs(t *testing.T) {
 	env := newTestEnv(t, envOptions{})
 	ctx := context.Background()
-	user, err := db.UpsertUser(ctx, env.db, domain.User{
+	user, _, err := db.UpsertUser(ctx, env.db, domain.User{
 		LarkOpenID:  "ou_me",
 		LarkUnionID: "un_me",
 		LarkUserID:  "on_me",
@@ -280,7 +280,7 @@ func TestSearchUsersMatchesUnionAndUserID(t *testing.T) {
 	env := newTestEnv(t, envOptions{})
 	adminCookie, _, _ := env.devLogin(t, "alice")
 	ctx := context.Background()
-	target, err := db.UpsertUser(ctx, env.db, domain.User{
+	target, _, err := db.UpsertUser(ctx, env.db, domain.User{
 		LarkOpenID:  "ou_picker_target",
 		LarkUnionID: "un_picker_target",
 		LarkUserID:  "on_picker_target",

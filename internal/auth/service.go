@@ -539,7 +539,7 @@ func (s *Service) UpsertOAuthUser(ctx context.Context, lu LarkUser) (domain.User
 	now := s.now().UTC()
 	unionID := strings.TrimSpace(lu.UnionID)
 	userID := strings.TrimSpace(lu.UserID)
-	user, err := db.UpsertUser(ctx, s.db, domain.User{
+	user, created, err := db.UpsertUser(ctx, s.db, domain.User{
 		ID:          domain.NewID("u"),
 		LarkOpenID:  openID,
 		LarkUnionID: unionID,
@@ -556,6 +556,9 @@ func (s *Service) UpsertOAuthUser(ctx context.Context, lu LarkUser) (domain.User
 	})
 	if err != nil {
 		return domain.User{}, false, err
+	}
+	if created {
+		s.joinDefaultGroups(ctx, user.ID)
 	}
 
 	adminGranted := false
@@ -605,7 +608,7 @@ func (s *Service) UpsertBotUser(ctx context.Context, openID, unionID, userID, na
 		return domain.User{}, errors.New("auth: lark open_id and union_id are empty")
 	}
 	now := s.now().UTC()
-	user, err := db.UpsertUser(ctx, s.db, domain.User{
+	user, created, err := db.UpsertUser(ctx, s.db, domain.User{
 		ID:          domain.NewID("u"),
 		LarkOpenID:  openID,
 		LarkUnionID: unionID,
@@ -620,7 +623,20 @@ func (s *Service) UpsertBotUser(ctx context.Context, openID, unionID, userID, na
 	if err != nil {
 		return domain.User{}, err
 	}
+	if created {
+		s.joinDefaultGroups(ctx, user.ID)
+	}
 	return user, nil
+}
+
+// joinDefaultGroups adds a newly created user to every group flagged default. A
+// failure is logged and never blocks the login: the user row already exists and
+// an admin can add the group manually, whereas failing the login would lock a
+// brand-new Lark user out of the console.
+func (s *Service) joinDefaultGroups(ctx context.Context, userID string) {
+	if _, err := db.JoinDefaultGroups(ctx, s.db, userID, s.now().UTC()); err != nil {
+		s.logger.WarnContext(ctx, "join default groups failed", "user_id", userID, "err", err)
+	}
 }
 
 // UpsertDevUser creates or refreshes a local development account. Dev accounts
@@ -628,7 +644,7 @@ func (s *Service) UpsertBotUser(ctx context.Context, openID, unionID, userID, na
 func (s *Service) UpsertDevUser(ctx context.Context, name string) (domain.User, error) {
 	name = sanitizeDevName(name)
 	now := s.now().UTC()
-	user, err := db.UpsertUser(ctx, s.db, domain.User{
+	user, created, err := db.UpsertUser(ctx, s.db, domain.User{
 		ID:          domain.NewID("u"),
 		LarkOpenID:  "dev:" + name,
 		Name:        name,
@@ -640,6 +656,9 @@ func (s *Service) UpsertDevUser(ctx context.Context, name string) (domain.User, 
 	})
 	if err != nil {
 		return domain.User{}, err
+	}
+	if created {
+		s.joinDefaultGroups(ctx, user.ID)
 	}
 	if user.Role != domain.RoleAdmin {
 		if _, err := db.SetUserRole(ctx, s.db, user.ID, domain.RoleAdmin); err != nil {

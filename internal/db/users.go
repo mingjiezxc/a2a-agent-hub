@@ -91,7 +91,7 @@ const upsertAttempts = 2
 // the row is looked up by lark_open_id, which completes the union/user ids of a
 // legacy row; otherwise a new row is inserted. Role, source and status are never
 // changed here, and empty profile fields never clear stored values.
-func UpsertUser(ctx context.Context, q DBTX, u domain.User) (domain.User, error) {
+func UpsertUser(ctx context.Context, q DBTX, u domain.User) (domain.User, bool, error) {
 	u.LarkOpenID = strings.TrimSpace(u.LarkOpenID)
 	u.LarkUnionID = strings.TrimSpace(u.LarkUnionID)
 	u.LarkUserID = strings.TrimSpace(u.LarkUserID)
@@ -100,7 +100,7 @@ func UpsertUser(ctx context.Context, q DBTX, u domain.User) (domain.User, error)
 	u.Email = strings.TrimSpace(u.Email)
 	u.TenantKey = strings.TrimSpace(u.TenantKey)
 	if u.LarkOpenID == "" && u.LarkUnionID == "" {
-		return domain.User{}, fmt.Errorf("upsert user: lark_open_id and lark_union_id are both empty")
+		return domain.User{}, false, fmt.Errorf("upsert user: lark_open_id and lark_union_id are both empty")
 	}
 	if u.ID == "" {
 		u.ID = domain.NewID("u")
@@ -121,15 +121,15 @@ func UpsertUser(ctx context.Context, q DBTX, u domain.User) (domain.User, error)
 	for attempt := 0; attempt < upsertAttempts; attempt++ {
 		existing, found, err := resolveUserIdentity(ctx, q, u)
 		if err != nil {
-			return domain.User{}, err
+			return domain.User{}, false, err
 		}
 		if found {
 			updated, err := refreshUserProfile(ctx, q, existing, u)
 			if err == nil {
-				return updated, nil
+				return updated, false, nil
 			}
 			if !isUserUniqueConflict(err) {
-				return domain.User{}, err
+				return domain.User{}, false, err
 			}
 			// Another row claimed the open_id/union_id between resolve and
 			// update; resolve again with the now-committed identity.
@@ -137,13 +137,13 @@ func UpsertUser(ctx context.Context, q DBTX, u domain.User) (domain.User, error)
 		}
 		stored, err := insertUser(ctx, q, u)
 		if err == nil {
-			return stored, nil
+			return stored, true, nil
 		}
 		if !isUserUniqueConflict(err) {
-			return domain.User{}, err
+			return domain.User{}, false, err
 		}
 	}
-	return domain.User{}, fmt.Errorf("upsert user: identity still conflicts after %d attempts", upsertAttempts)
+	return domain.User{}, false, fmt.Errorf("upsert user: identity still conflicts after %d attempts", upsertAttempts)
 }
 
 // resolveUserIdentity finds the row a Lark identity belongs to: union_id first,
