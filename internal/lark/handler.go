@@ -754,6 +754,9 @@ func (h *Handler) refreshUserName(ctx context.Context, rt *AppRuntime, msg Inbou
 	if key == "" {
 		return user
 	}
+	// Scope the attempt to the delivering app: one app lacking contact
+	// permission must not suppress resolution through another app.
+	key = rt.App.ID + "|" + key
 	if _, loaded := h.profileTried.LoadOrStore(key, struct{}{}); loaded {
 		return user
 	}
@@ -768,6 +771,9 @@ func (h *Handler) refreshUserName(ctx context.Context, rt *AppRuntime, msg Inbou
 	}
 	updated, err := h.opts.Users.UpsertBotUser(ctx, msg.SenderOpenID, msg.SenderUnionID, msg.SenderUserID, name)
 	if err != nil {
+		// Roll the attempt back so the next message retries this write; a
+		// resolver failure keeps the key to avoid hammering the contact API.
+		h.profileTried.Delete(key)
 		h.opts.Logger.Warn("lark: persist sender name failed", "err", err, "identity", key)
 		return user
 	}

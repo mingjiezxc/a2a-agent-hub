@@ -167,7 +167,7 @@ func TestParseEventRejectsIncomplete(t *testing.T) {
 	}
 }
 
-func TestShouldHandleAcceptsAnySenderIdentity(t *testing.T) {
+func TestShouldHandleRequiresOpenOrUnionID(t *testing.T) {
 	base := InboundMessage{
 		MessageID: "om_1", ChatID: "oc_1", ChatType: ChatTypeP2P,
 		SenderType: SenderTypeUser, MessageType: MessageTypeText,
@@ -182,16 +182,18 @@ func TestShouldHandleAcceptsAnySenderIdentity(t *testing.T) {
 		t.Error("a union_id-only sender must be handled")
 	}
 
-	userOnly := base
-	userOnly.SenderUserID = "uid_1"
-	if !ShouldHandle(userOnly, "ou_bot") {
-		t.Error("a user_id-only sender must be handled")
-	}
-
 	openOnly := base
 	openOnly.SenderOpenID = "ou_1"
 	if !ShouldHandle(openOnly, "ou_bot") {
 		t.Error("an open_id sender must still be handled")
+	}
+
+	// user_id is stored for display, but auth requires open_id or union_id to
+	// provision the hub user, so a user_id-only event must stay filtered.
+	userOnly := base
+	userOnly.SenderUserID = "uid_1"
+	if ShouldHandle(userOnly, "ou_bot") {
+		t.Error("a user_id-only sender must be ignored until it has open_id or union_id")
 	}
 }
 

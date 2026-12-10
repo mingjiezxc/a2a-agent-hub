@@ -1119,6 +1119,14 @@ func (f *fakeProfiles) count() int {
 	return len(f.calls)
 }
 
+// set changes the configured outcome for later resolutions.
+func (f *fakeProfiles) set(name string, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.name = name
+	f.err = err
+}
+
 func (f *fakeProfiles) recorded() []InboundMessage {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -1277,4 +1285,101 @@ func TestDefaultProfileResolver(t *testing.T) {
 			t.Fatal("a nil client must return an error")
 		}
 	})
+}
+
+// failingNameWriter delegates to the shared fake users but can fail the
+// name-persisting upsert for a number of calls, modelling a transient DB error.
+type failingNameWriter struct {
+	*fakeUsers
+	mu        sync.Mutex
+	failNames int
+	attempts  []userUpsert
+}
+
+func (f *failingNameWriter) UpsertBotUser(ctx context.Context, openID, unionID, userID, name string) (domain.User, error) {
+	f.mu.Lock()
+	f.attempts = append(f.attempts, userUpsert{OpenID: openID, UnionID: unionID, UserID: userID, Name: name})
+	fail := name != "" && f.failNames > 0
+	if fail {
+		f.failNames--
+	}
+	f.mu.Unlock()
+	if fail {
+		return domain.User{}, errors.New("db write failed")
+	}
+	return f.fakeUsers.UpsertBotUser(ctx, openID, unionID, userID, name)
+}
+
+func (f *failingNameWriter) recorded() []userUpsert {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]userUpsert(nil), f.attempts...)
+}
+
+func TestHandlerResolvesProfilePerApp(t *testing.T) {
+	ctx := context.Background()
+	// App A has no contact permission; the failure must not stop app B from
+	// resolving the same sender later.
+	profiles := &fakeProfiles{err: errors.New("no contact scope")}
+	f := newHandlerFixture(t, func(o *HandlerOptions) { o.Profiles = profiles })
+
+	if err := f.h.HandleMessage(ctx, f.rt, p2pMessage("你好")); err != nil {
+		t.Fatal(err)
+	}
+	if got := profiles.count(); got != 1 {
+		t.Fatalf("profile calls after app A = %d, want 1", got)
+	}
+
+	rtB := &AppRuntime{App: f.rt.App, Cards: f.rt.Cards}
+	rtB.App.ID = "la_2"
+	rtB.App.AppID = "cli_2"
+	profiles.set("张三", nil)
+	if err := f.h.HandleMessage(ctx, rtB, f.msg("你好")); err != nil {
+		t.Fatal(err)
+	}
+	if got := profiles.count(); got != 2 {
+		t.Fatalf("profile calls = %d, want one attempt per app", got)
+	}
+	recorded := profiles.recorded()
+	if recorded[1].SenderOpenID != "ou_user_1" {
+		t.Errorf("second resolution sender = %+v", recorded[1])
+	}
+	if stored, ok := f.users.stored("ou_user_1"); !ok || stored.Name != "张三" {
+		t.Errorf("stored user = %+v ok=%v", stored, ok)
+	}
+}
+
+func TestHandlerRetriesNamePersistAfterFailure(t *testing.T) {
+	ctx := context.Background()
+	profiles := &fakeProfiles{name: "张三"}
+	writers := &failingNameWriter{fakeUsers: &fakeUsers{}, failNames: 1}
+	f := newHandlerFixture(t, func(o *HandlerOptions) {
+		o.Profiles = profiles
+		o.Users = writers
+	})
+
+	if err := f.h.HandleMessage(ctx, f.rt, p2pMessage("你好")); err != nil {
+		t.Fatalf("a failed name write must not break the message: %v", err)
+	}
+	if got := profiles.count(); got != 1 {
+		t.Fatalf("profile calls = %d, want 1", got)
+	}
+	if got := len(f.runner.calls()); got != 1 {
+		t.Fatalf("runner calls = %d, want 1", got)
+	}
+	if stored, ok := writers.stored("ou_user_1"); ok && stored.Name == "张三" {
+		t.Fatalf("the failed write must not persist the name: %+v", stored)
+	}
+
+	// The next message retries the persistence, without re-resolving is not
+	// required: the identity attempt was rolled back so it resolves again.
+	if err := f.h.HandleMessage(ctx, f.rt, f.msg("再试一次")); err != nil {
+		t.Fatal(err)
+	}
+	if got := profiles.count(); got != 2 {
+		t.Errorf("profile calls after retry = %d, want 2", got)
+	}
+	if stored, ok := writers.stored("ou_user_1"); !ok || stored.Name != "张三" {
+		t.Errorf("stored user after retry = %+v ok=%v", stored, ok)
+	}
 }

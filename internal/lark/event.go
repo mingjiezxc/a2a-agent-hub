@@ -178,10 +178,10 @@ func ShouldHandle(msg InboundMessage, botOpenID string) bool {
 	if msg.ChatID == "" || msg.MessageID == "" {
 		return false
 	}
-	// Any tenant-scoped identity is enough; open_id is no longer mandatory.
+	// open_id or union_id is required to provision the hub user (the auth
+	// layer rejects user_id-only senders); a pure user_id event stays filtered.
 	if strings.TrimSpace(msg.SenderOpenID) == "" &&
-		strings.TrimSpace(msg.SenderUnionID) == "" &&
-		strings.TrimSpace(msg.SenderUserID) == "" {
+		strings.TrimSpace(msg.SenderUnionID) == "" {
 		return false
 	}
 	if IsGroup(msg) && !BotMentioned(msg, botOpenID) {
