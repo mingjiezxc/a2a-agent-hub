@@ -2,6 +2,7 @@ package lark
 
 import (
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"errors"
 	"strings"
@@ -40,6 +41,7 @@ func (h *recordingHandler) received() []InboundMessage {
 
 type managerFixture struct {
 	mgr     *Manager
+	sqlDB   *sql.DB
 	store   *db.LarkAppRepo
 	events  *db.LarkEventRepo
 	box     *secrets.Box
@@ -87,7 +89,7 @@ func newManagerFixture(t *testing.T) *managerFixture {
 		t.Fatalf("NewManager: %v", err)
 	}
 	return &managerFixture{
-		mgr: mgr, store: store, events: events, box: box,
+		mgr: mgr, sqlDB: sqlDB, store: store, events: events, box: box,
 		ws: wsFactory, server: server, handler: handler,
 	}
 }
@@ -123,6 +125,11 @@ func (f *managerFixture) createApp(t *testing.T, app domain.LarkApp) domain.Lark
 	}
 	if app.Status == "" {
 		app.Status = domain.LarkAppStatusInactive
+	}
+	// Apps need a bound agent to start; tests that exercise the unbound path
+	// pass AgentIDsJSON explicitly (including "[]").
+	if app.AgentIDsJSON == "" && app.DefaultAgentID == "" {
+		app.AgentIDsJSON = `["ag_manager_default"]`
 	}
 	secretEnc, err := f.box.Encrypt("secret-" + app.AppID)
 	if err != nil {
@@ -460,5 +467,106 @@ func TestManagerInvalidAppSecret(t *testing.T) {
 	}
 	if !strings.Contains(stored.StatusDetail, "解密失败") {
 		t.Errorf("status detail = %q", stored.StatusDetail)
+	}
+}
+
+// TestManagerSkipsAppsWithoutBoundAgents verifies that an enabled app with no
+// binding records an error status instead of opening a pointless connection,
+// and that other apps still start.
+func TestManagerSkipsAppsWithoutBoundAgents(t *testing.T) {
+	f := newManagerFixture(t)
+	ctx := context.Background()
+	bound := f.createApp(t, domain.LarkApp{Name: "bound", Enabled: true})
+	unbound := f.createApp(t, domain.LarkApp{Name: "unbound", Enabled: true, AgentIDsJSON: "[]"})
+
+	if err := f.mgr.Start(ctx); err != nil {
+		t.Fatalf("Start must continue past an unbound app: %v", err)
+	}
+	t.Cleanup(func() { _ = f.mgr.Close(context.Background()) })
+
+	if !f.mgr.Running(bound.ID) {
+		t.Error("bound app must run")
+	}
+	if f.mgr.Running(unbound.ID) {
+		t.Error("unbound app must not run")
+	}
+	if got := f.ws.count(); got != 1 {
+		t.Errorf("connections = %d, want 1 (only the bound app)", got)
+	}
+	stored, err := f.store.Get(ctx, unbound.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Status != domain.LarkAppStatusError {
+		t.Errorf("status = %q, want error", stored.Status)
+	}
+	if stored.StatusDetail != "未绑定 Agent，机器人不会启动" {
+		t.Errorf("status detail = %q", stored.StatusDetail)
+	}
+
+	// Restart keeps refusing the unbound app.
+	if err := f.mgr.Restart(ctx, unbound.ID); !errors.Is(err, ErrNoBoundAgent) {
+		t.Fatalf("Restart error = %v, want ErrNoBoundAgent", err)
+	}
+	if f.mgr.Running(unbound.ID) {
+		t.Error("unbound app must stay stopped after restart")
+	}
+	if got := f.ws.count(); got != 1 {
+		t.Errorf("connections after restart = %d, want 1", got)
+	}
+}
+
+// TestManagerLegacyDefaultAgentFallback keeps rows created before multi-agent
+// bindings working through the single default_agent_id.
+func TestManagerLegacyDefaultAgentFallback(t *testing.T) {
+	f := newManagerFixture(t)
+	ctx := context.Background()
+	legacyAgent := testutil.SeedAgent(t, f.sqlDB, "Legacy Agent")
+	app := f.createApp(t, domain.LarkApp{
+		Name: "legacy", Enabled: true, AgentIDsJSON: "[]", DefaultAgentID: legacyAgent.ID,
+	})
+	if err := f.mgr.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() { _ = f.mgr.Close(context.Background()) })
+	if !f.mgr.Running(app.ID) {
+		t.Error("legacy app with default_agent_id must still run")
+	}
+	if got := f.ws.count(); got != 1 {
+		t.Errorf("connections = %d, want 1", got)
+	}
+}
+
+// TestManagerRestartStopsClearedBindings covers clearing the bindings of a
+// running app: the restart tears the connection down and records the error.
+func TestManagerRestartStopsClearedBindings(t *testing.T) {
+	f := newManagerFixture(t)
+	ctx := context.Background()
+	app := f.createApp(t, domain.LarkApp{Name: "clear", Enabled: true})
+	if err := f.mgr.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() { _ = f.mgr.Close(context.Background()) })
+	if !f.mgr.Running(app.ID) {
+		t.Fatal("app must run before clearing bindings")
+	}
+
+	app.AgentIDsJSON = "[]"
+	app.DefaultAgentID = ""
+	if _, err := f.store.Update(ctx, app); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.mgr.Restart(ctx, app.ID); !errors.Is(err, ErrNoBoundAgent) {
+		t.Fatalf("Restart error = %v, want ErrNoBoundAgent", err)
+	}
+	if f.mgr.Running(app.ID) {
+		t.Error("cleared app must not run")
+	}
+	stored, err := f.store.Get(ctx, app.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Status != domain.LarkAppStatusError || stored.StatusDetail != "未绑定 Agent，机器人不会启动" {
+		t.Errorf("status = %q/%q", stored.Status, stored.StatusDetail)
 	}
 }

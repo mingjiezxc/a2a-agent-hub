@@ -233,7 +233,7 @@ func (s *Service) handleList(w http.ResponseWriter, r *http.Request) {
 	names := s.agentNames(ctx)
 	items := make([]AppDTO, 0, len(apps))
 	for _, app := range apps {
-		status, detail := s.statusFor(app)
+		status, detail := s.statusFor(app, names)
 		items = append(items, s.dto(app, names, status, detail))
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"items": items, "total": len(items)}, "ok", httpx.TraceID(ctx))
@@ -276,12 +276,33 @@ func (s *Service) handleCreate(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, apperr.Invalid("webhook 模式需要填写 verification_token"))
 		return
 	}
-	defaultAgentID := strings.TrimSpace(req.DefaultAgentID)
-	if defaultAgentID != "" {
-		if err := s.checkAgent(ctx, defaultAgentID); err != nil {
+	var (
+		bound []string
+		err   error
+	)
+	if req.AgentIDs != nil {
+		bound, err = s.normalizeAgentIDs(ctx, *req.AgentIDs)
+		if err != nil {
 			httpx.WriteError(w, r, err)
 			return
 		}
+	} else if legacyDefault := strings.TrimSpace(req.DefaultAgentID); legacyDefault != "" {
+		// Legacy payload without agent_ids: bind the single default agent.
+		bound, err = s.normalizeAgentIDs(ctx, []string{legacyDefault})
+		if err != nil {
+			httpx.WriteError(w, r, err)
+			return
+		}
+	}
+	requestedDefault := strings.TrimSpace(req.DefaultAgentID)
+	defaultAgentID, err := resolveBindings(bound, "", &requestedDefault)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	if req.Enabled != nil && *req.Enabled && len(bound) == 0 {
+		httpx.WriteError(w, r, apperr.Invalid("启用前请先绑定至少一个 Agent"))
+		return
 	}
 	appSecretEnc, err := s.box.Encrypt(secret)
 	if err != nil {
@@ -315,6 +336,7 @@ func (s *Service) handleCreate(w http.ResponseWriter, r *http.Request) {
 		Brand:                brand,
 		UseForLogin:          req.UseForLogin,
 		DefaultAgentID:       defaultAgentID,
+		AgentIDsJSON:         agentIDsJSON(bound),
 		Status:               domain.LarkAppStatusInactive,
 		Enabled:              enabled,
 		CreatedAt:            now,
@@ -335,9 +357,11 @@ func (s *Service) handleCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	s.auditEvent(ctx, audit.ActionLarkAppCreate, created.ID, domain.AuditOutcomeSuccess, "", map[string]any{
 		"app_id": created.AppID, "mode": created.Mode, "use_for_login": created.UseForLogin,
+		"agent_ids": BoundAgentIDs(created),
 	})
-	status, detail := s.statusFor(created)
-	httpx.WriteJSON(w, http.StatusCreated, s.dto(created, s.agentNames(ctx), status, detail), "ok", httpx.TraceID(ctx))
+	names := s.agentNames(ctx)
+	status, detail := s.statusFor(created, names)
+	httpx.WriteJSON(w, http.StatusCreated, s.dto(created, names, status, detail), "ok", httpx.TraceID(ctx))
 }
 
 func (s *Service) handleUpdate(w http.ResponseWriter, r *http.Request) {
@@ -430,18 +454,33 @@ func (s *Service) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		app.UseForLogin = *req.UseForLogin
 		changed["use_for_login"] = *req.UseForLogin
 	}
-	if req.DefaultAgentID != nil {
-		agentID := strings.TrimSpace(*req.DefaultAgentID)
-		if agentID != "" {
-			if err := s.checkAgent(ctx, agentID); err != nil {
-				httpx.WriteError(w, r, err)
+	if req.AgentIDs != nil || req.DefaultAgentID != nil {
+		bound := BoundAgentIDs(app)
+		if req.AgentIDs != nil {
+			normalized, nerr := s.normalizeAgentIDs(ctx, *req.AgentIDs)
+			if nerr != nil {
+				httpx.WriteError(w, r, nerr)
 				return
 			}
+			bound = normalized
 		}
-		app.DefaultAgentID = agentID
-		changed["default_agent_id"] = agentID
+		defaultAgentID, rerr := resolveBindings(bound, app.DefaultAgentID, req.DefaultAgentID)
+		if rerr != nil {
+			httpx.WriteError(w, r, rerr)
+			return
+		}
+		// Persist both sides together: an explicit empty set also clears the
+		// default so the legacy fallback cannot resurrect a cleared binding.
+		SetBoundAgentIDs(&app, bound)
+		app.DefaultAgentID = defaultAgentID
+		changed["agent_ids"] = BoundAgentIDs(app)
+		changed["default_agent_id"] = defaultAgentID
 	}
 	if req.Enabled != nil {
+		if *req.Enabled && len(BoundAgentIDs(app)) == 0 {
+			httpx.WriteError(w, r, apperr.Invalid("启用前请先绑定至少一个 Agent"))
+			return
+		}
 		app.Enabled = *req.Enabled
 		changed["enabled"] = *req.Enabled
 	}
@@ -470,8 +509,9 @@ func (s *Service) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		updated = fresh
 	}
 	s.auditEvent(ctx, audit.ActionLarkAppUpdate, updated.ID, domain.AuditOutcomeSuccess, "", changed)
-	status, detail := s.statusFor(updated)
-	httpx.WriteJSON(w, http.StatusOK, s.dto(updated, s.agentNames(ctx), status, detail), "ok", httpx.TraceID(ctx))
+	names := s.agentNames(ctx)
+	status, detail := s.statusFor(updated, names)
+	httpx.WriteJSON(w, http.StatusOK, s.dto(updated, names, status, detail), "ok", httpx.TraceID(ctx))
 }
 
 func (s *Service) handleDelete(w http.ResponseWriter, r *http.Request) {
@@ -517,7 +557,7 @@ func (s *Service) handleTest(w http.ResponseWriter, r *http.Request) {
 		s.log.Warn("lark bot info persist failed", "app_id", app.AppID, "err", err)
 	}
 	s.auditEvent(ctx, audit.ActionLarkAppTest, app.ID, domain.AuditOutcomeSuccess, "", map[string]any{"bot_name": info.Name})
-	status, detail := s.statusFor(app)
+	status, detail := s.statusFor(app, s.agentNames(ctx))
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"ok":              true,
 		"bot_name":        info.Name,
@@ -578,6 +618,15 @@ func (s *Service) handleTestMessage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) handleEnable(w http.ResponseWriter, r *http.Request) {
+	app, err := s.getApp(r)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	if len(BoundAgentIDs(app)) == 0 {
+		httpx.WriteError(w, r, apperr.Invalid("启用前请先绑定至少一个 Agent"))
+		return
+	}
 	s.controlBot(w, r, audit.ActionLarkAppEnable, "enable")
 }
 
@@ -616,8 +665,9 @@ func (s *Service) controlBot(w http.ResponseWriter, r *http.Request, action, op 
 		app = fresh
 	}
 	s.auditEvent(ctx, action, app.ID, domain.AuditOutcomeSuccess, op, map[string]any{"app_id": app.AppID})
-	status, detail := s.statusFor(app)
-	httpx.WriteJSON(w, http.StatusOK, s.dto(app, s.agentNames(ctx), status, detail), "ok", httpx.TraceID(ctx))
+	names := s.agentNames(ctx)
+	status, detail := s.statusFor(app, names)
+	httpx.WriteJSON(w, http.StatusOK, s.dto(app, names, status, detail), "ok", httpx.TraceID(ctx))
 }
 
 // handleWebhook feeds a Lark webhook envelope to the app dispatcher, which
@@ -687,14 +737,75 @@ func (s *Service) mapStoreError(err error) error {
 	}
 }
 
-func (s *Service) checkAgent(ctx context.Context, agentID string) error {
-	if s.agents == nil {
-		return nil
+// maxBoundAgents caps how many agents one app may bind.
+const maxBoundAgents = 50
+
+// normalizeAgentIDs trims and de-duplicates ids, enforces the cap and checks
+// that every agent still exists.
+func (s *Service) normalizeAgentIDs(ctx context.Context, ids []string) ([]string, error) {
+	out := make([]string, 0, len(ids))
+	seen := make(map[string]struct{}, len(ids))
+	for _, raw := range ids {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
 	}
-	if _, err := s.agents.Get(ctx, agentID); err != nil {
-		return apperr.Invalid("default_agent_id 不存在")
+	if len(out) > maxBoundAgents {
+		return nil, apperr.Invalid("agent_ids 最多绑定 50 个 Agent")
 	}
-	return nil
+	if s.agents != nil {
+		for _, id := range out {
+			if _, err := s.agents.Get(ctx, id); err != nil {
+				return nil, apperr.Invalid("agent_ids 包含不存在的 Agent")
+			}
+		}
+	}
+	return out, nil
+}
+
+// resolveBindings picks the default agent for a binding set. An explicitly
+// requested default must be part of the set; otherwise the current default is
+// kept when still bound and the first agent is promoted when it is not.
+func resolveBindings(bound []string, currentDefault string, requested *string) (string, error) {
+	explicit := ""
+	if requested != nil {
+		explicit = strings.TrimSpace(*requested)
+		if explicit != "" && !containsAgentID(bound, explicit) {
+			return "", apperr.Invalid("default_agent_id 必须包含在 agent_ids 中")
+		}
+	}
+	if explicit != "" {
+		return explicit, nil
+	}
+	if cur := strings.TrimSpace(currentDefault); cur != "" && containsAgentID(bound, cur) {
+		return cur, nil
+	}
+	if len(bound) > 0 {
+		return bound[0], nil
+	}
+	return "", nil
+}
+
+func containsAgentID(ids []string, want string) bool {
+	for _, id := range ids {
+		if id == want {
+			return true
+		}
+	}
+	return false
+}
+
+// agentIDsJSON renders a binding set for storage without touching an app.
+func agentIDsJSON(ids []string) string {
+	var app domain.LarkApp
+	SetBoundAgentIDs(&app, ids)
+	return app.AgentIDsJSON
 }
 
 func (s *Service) agentNames(ctx context.Context) map[string]string {
@@ -713,8 +824,25 @@ func (s *Service) agentNames(ctx context.Context) map[string]string {
 	return names
 }
 
-// statusFor prefers the live manager status over the persisted one.
-func (s *Service) statusFor(app domain.LarkApp) (status, detail string) {
+// statusFor prefers the live manager status over the persisted one, but a
+// binding problem always wins: an app without a usable agent cannot serve.
+func (s *Service) statusFor(app domain.LarkApp, names map[string]string) (status, detail string) {
+	bound := BoundAgentIDs(app)
+	if len(bound) == 0 {
+		return domain.LarkAppStatusError, "未绑定 Agent，机器人不会启动"
+	}
+	if names != nil {
+		allMissing := true
+		for _, id := range bound {
+			if _, ok := names[id]; ok {
+				allMissing = false
+				break
+			}
+		}
+		if allMissing {
+			return domain.LarkAppStatusError, "绑定的 Agent 已不存在，请重新绑定 Agent"
+		}
+	}
 	if s.mgr != nil {
 		if live, liveDetail := s.mgr.Status(app.ID); live != "" {
 			return live, liveDetail

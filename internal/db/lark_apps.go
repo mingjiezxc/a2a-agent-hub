@@ -25,8 +25,8 @@ type LarkAppRepo struct {
 func NewLarkAppRepo(sqlDB *sql.DB) *LarkAppRepo { return &LarkAppRepo{db: sqlDB} }
 
 const larkAppColumns = `id, name, app_id, app_secret_enc, verification_token_enc, encrypt_key_enc,
-	mode, brand, use_for_login, COALESCE(default_agent_id, ''), bot_open_id, bot_name,
-	status, status_detail, enabled, created_at, updated_at`
+	mode, brand, use_for_login, COALESCE(default_agent_id, ''), COALESCE(agent_ids_json, '[]'),
+	bot_open_id, bot_name, status, status_detail, enabled, created_at, updated_at`
 
 type larkRowScanner interface {
 	Scan(dest ...any) error
@@ -43,8 +43,8 @@ func scanLarkApp(row larkRowScanner) (domain.LarkApp, error) {
 	err := row.Scan(
 		&app.ID, &app.Name, &app.AppID, &app.AppSecretEnc, &app.VerificationTokenEnc,
 		&app.EncryptKeyEnc, &app.Mode, &app.Brand, &login, &app.DefaultAgentID,
-		&app.BotOpenID, &app.BotName, &app.Status, &app.StatusDetail, &enabled,
-		&created, &updated,
+		&app.AgentIDsJSON, &app.BotOpenID, &app.BotName, &app.Status, &app.StatusDetail,
+		&enabled, &created, &updated,
 	)
 	if err != nil {
 		return domain.LarkApp{}, err
@@ -141,12 +141,13 @@ func (r *LarkAppRepo) Create(ctx context.Context, app domain.LarkApp) (domain.La
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO lark_apps
 		(id, name, app_id, app_secret_enc, verification_token_enc, encrypt_key_enc, mode, brand,
-		 use_for_login, default_agent_id, bot_open_id, bot_name, status, status_detail, enabled,
-		 created_at, updated_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		 use_for_login, default_agent_id, agent_ids_json, bot_open_id, bot_name, status,
+		 status_detail, enabled, created_at, updated_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		app.ID, app.Name, app.AppID, app.AppSecretEnc, app.VerificationTokenEnc, app.EncryptKeyEnc,
 		app.Mode, app.Brand, boolToLarkInt(app.UseForLogin), nullableLarkString(app.DefaultAgentID),
-		app.BotOpenID, app.BotName, app.Status, app.StatusDetail, boolToLarkInt(app.Enabled),
+		larkAgentIDsJSON(app.AgentIDsJSON), app.BotOpenID, app.BotName, app.Status,
+		app.StatusDetail, boolToLarkInt(app.Enabled),
 		domain.MS(app.CreatedAt), domain.MS(app.UpdatedAt),
 	)
 	if err != nil {
@@ -178,12 +179,13 @@ func (r *LarkAppRepo) Update(ctx context.Context, app domain.LarkApp) (domain.La
 	}
 	res, err := tx.ExecContext(ctx, `UPDATE lark_apps SET
 			name = ?, app_id = ?, app_secret_enc = ?, verification_token_enc = ?, encrypt_key_enc = ?,
-			mode = ?, brand = ?, use_for_login = ?, default_agent_id = ?, bot_open_id = ?,
-			bot_name = ?, status = ?, status_detail = ?, enabled = ?, updated_at = ?
+			mode = ?, brand = ?, use_for_login = ?, default_agent_id = ?, agent_ids_json = ?,
+			bot_open_id = ?, bot_name = ?, status = ?, status_detail = ?, enabled = ?, updated_at = ?
 		WHERE id = ?`,
 		app.Name, app.AppID, app.AppSecretEnc, app.VerificationTokenEnc, app.EncryptKeyEnc,
 		app.Mode, app.Brand, boolToLarkInt(app.UseForLogin), nullableLarkString(app.DefaultAgentID),
-		app.BotOpenID, app.BotName, app.Status, app.StatusDetail, boolToLarkInt(app.Enabled),
+		larkAgentIDsJSON(app.AgentIDsJSON), app.BotOpenID, app.BotName, app.Status,
+		app.StatusDetail, boolToLarkInt(app.Enabled),
 		domain.MS(app.UpdatedAt), app.ID,
 	)
 	if err != nil {
@@ -260,6 +262,14 @@ func boolToLarkInt(v bool) int {
 		return 1
 	}
 	return 0
+}
+
+// larkAgentIDsJSON defaults a blank binding column to an empty JSON array.
+func larkAgentIDsJSON(v string) string {
+	if strings.TrimSpace(v) == "" {
+		return "[]"
+	}
+	return v
 }
 
 func nullableLarkString(v string) any {

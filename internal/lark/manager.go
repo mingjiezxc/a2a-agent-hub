@@ -245,6 +245,13 @@ func (m *Manager) startApp(ctx context.Context, app domain.LarkApp) error {
 	}
 	m.mu.Unlock()
 
+	// An app without a bound agent has nowhere to route messages, so it must
+	// not open a connection. Other apps still start.
+	if len(BoundAgentIDs(app)) == 0 {
+		m.persistStatus(app.ID, domain.LarkAppStatusError, "未绑定 Agent，机器人不会启动")
+		return ErrNoBoundAgent
+	}
+
 	if app.Mode == "" {
 		app.Mode = domain.LarkAppModeWS
 	}

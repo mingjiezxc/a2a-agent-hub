@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -142,11 +143,57 @@ type appListDTO struct {
 
 func (f *serviceFixture) createApp(body map[string]any) AppDTO {
 	f.t.Helper()
+	// Apps must bind at least one agent to run. Tests that do not exercise
+	// bindings get a default one so their intent stays unrelated to T5.
+	if _, ok := body["agent_ids"]; !ok {
+		if _, ok := body["default_agent_id"]; !ok {
+			withAgent := make(map[string]any, len(body)+1)
+			for k, v := range body {
+				withAgent[k] = v
+			}
+			withAgent["agent_ids"] = []string{f.agent1.ID}
+			body = withAgent
+		}
+	}
 	rec := f.do(http.MethodPost, "/api/lark/apps", body)
 	if rec.Code != http.StatusCreated {
 		f.t.Fatalf("create app: status=%d body=%s", rec.Code, rec.Body.String())
 	}
 	return decodeData[AppDTO](f.t, rec)
+}
+
+func (f *serviceFixture) listApps() []AppDTO {
+	f.t.Helper()
+	rec := f.do(http.MethodGet, "/api/lark/apps", nil)
+	if rec.Code != http.StatusOK {
+		f.t.Fatalf("list apps: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	return decodeData[appListDTO](f.t, rec).Items
+}
+
+func findApp(items []AppDTO, id string) *AppDTO {
+	for i := range items {
+		if items[i].ID == id {
+			return &items[i]
+		}
+	}
+	return nil
+}
+
+// removeAgent makes the fake provider behave as if an agent was deleted.
+func (f *serviceFixture) removeAgent(id string) {
+	f.agents.mu.Lock()
+	defer f.agents.mu.Unlock()
+	kept := f.agents.agents[:0]
+	for _, a := range f.agents.agents {
+		if a.ID != id {
+			kept = append(kept, a)
+		}
+	}
+	f.agents.agents = kept
+	if f.agents.def == id {
+		f.agents.def = ""
+	}
 }
 
 func TestServiceCreateAppEncryptsSecrets(t *testing.T) {
@@ -279,7 +326,9 @@ func TestServiceUpdateKeepsSecretsAndAudits(t *testing.T) {
 	f := newServiceFixture(t)
 	app := f.createApp(map[string]any{"name": "before", "app_id": "cli_upd", "app_secret": "old-secret"})
 
-	rec := f.do(http.MethodPatch, "/api/lark/apps/"+app.ID, map[string]any{"name": "after", "default_agent_id": f.agent2.ID})
+	rec := f.do(http.MethodPatch, "/api/lark/apps/"+app.ID, map[string]any{
+		"name": "after", "agent_ids": []string{f.agent2.ID},
+	})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("patch status = %d body=%s", rec.Code, rec.Body.String())
 	}
@@ -308,8 +357,10 @@ func TestServiceUpdateKeepsSecretsAndAudits(t *testing.T) {
 		t.Fatalf("new secret not stored: %q err=%v", plain, err)
 	}
 
-	// Clearing the default agent is possible with an explicit empty string.
-	rec = f.do(http.MethodPatch, "/api/lark/apps/"+app.ID, map[string]any{"default_agent_id": ""})
+	// Clearing both the binding and the default agent is possible.
+	rec = f.do(http.MethodPatch, "/api/lark/apps/"+app.ID, map[string]any{
+		"agent_ids": []string{}, "default_agent_id": "",
+	})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("patch clear agent status = %d body=%s", rec.Code, rec.Body.String())
 	}
@@ -336,13 +387,14 @@ func TestUpdateAppAcceptsFrontendBody(t *testing.T) {
 		"name": "before", "app_id": "cli_front_keep", "app_secret": "old-secret", "use_for_login": true,
 	})
 
-	// Exact body built by LarkAppDialog.handleSubmit when editing: no
-	// app_secret because the dialog left it blank.
+	// Exact body built by LarkAppDialog.handleSubmit when editing: agent_ids
+	// is always sent and app_secret is omitted because the dialog left it blank.
 	body := map[string]any{
 		"name":             "A2A Bot",
 		"app_id":           "cli_front_keep",
 		"mode":             "ws",
 		"use_for_login":    true,
+		"agent_ids":        []string{f.agent2.ID},
 		"default_agent_id": f.agent2.ID,
 	}
 	rec := f.do(http.MethodPatch, "/api/lark/apps/"+app.ID, body)
@@ -682,6 +734,387 @@ func TestServiceEnableDisableRestart(t *testing.T) {
 	if len(f.audit.actions(audit.ActionLarkAppEnable)) != 1 || len(f.audit.actions(audit.ActionLarkAppDisable)) != 1 {
 		t.Errorf("control audits = %d/%d",
 			len(f.audit.actions(audit.ActionLarkAppEnable)), len(f.audit.actions(audit.ActionLarkAppDisable)))
+	}
+}
+
+// TestBoundAgentIDs covers the JSON binding helpers, including the legacy
+// fallback for rows written before multi-agent bindings existed.
+func TestBoundAgentIDs(t *testing.T) {
+	cases := []struct {
+		name string
+		app  domain.LarkApp
+		want []string
+	}{
+		{"json list", domain.LarkApp{AgentIDsJSON: `["ag_a","ag_b"]`, DefaultAgentID: "ag_b"}, []string{"ag_a", "ag_b"}},
+		{"trims entries", domain.LarkApp{AgentIDsJSON: `[" ag_a ",""," ag_a "]`}, []string{"ag_a"}},
+		{"empty json falls back to default", domain.LarkApp{AgentIDsJSON: "[]", DefaultAgentID: "ag_a"}, []string{"ag_a"}},
+		{"blank json falls back to default", domain.LarkApp{AgentIDsJSON: "", DefaultAgentID: "ag_a"}, []string{"ag_a"}},
+		{"malformed json falls back to default", domain.LarkApp{AgentIDsJSON: "not-json", DefaultAgentID: "ag_a"}, []string{"ag_a"}},
+		{"nothing bound", domain.LarkApp{AgentIDsJSON: "[]"}, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := BoundAgentIDs(tc.app)
+			if len(got) != len(tc.want) {
+				t.Fatalf("BoundAgentIDs = %v, want %v", got, tc.want)
+			}
+			for i := range got {
+				if got[i] != tc.want[i] {
+					t.Fatalf("BoundAgentIDs = %v, want %v", got, tc.want)
+				}
+			}
+		})
+	}
+
+	var app domain.LarkApp
+	SetBoundAgentIDs(&app, []string{" ag_a ", "", "ag_b", "ag_a"})
+	if app.AgentIDsJSON != `["ag_a","ag_b"]` {
+		t.Errorf("SetBoundAgentIDs = %q", app.AgentIDsJSON)
+	}
+	SetBoundAgentIDs(&app, nil)
+	if app.AgentIDsJSON != "[]" {
+		t.Errorf("SetBoundAgentIDs(empty) = %q", app.AgentIDsJSON)
+	}
+}
+
+func TestServiceCreateMultipleAgentBindings(t *testing.T) {
+	f := newServiceFixture(t)
+
+	app := f.createApp(map[string]any{
+		"name": "multi", "app_id": "cli_multi", "app_secret": "s",
+		"agent_ids": []string{f.agent1.ID, f.agent2.ID},
+	})
+	if len(app.AgentIDs) != 2 || app.AgentIDs[0] != f.agent1.ID || app.AgentIDs[1] != f.agent2.ID {
+		t.Errorf("agent_ids = %v", app.AgentIDs)
+	}
+	if app.DefaultAgent != f.agent1.ID {
+		t.Errorf("default_agent_id = %q, want the first bound agent", app.DefaultAgent)
+	}
+	if len(app.Agents) != 2 {
+		t.Fatalf("agents = %+v", app.Agents)
+	}
+	if app.Agents[0].ID != f.agent1.ID || app.Agents[0].Name != f.agent1.Name || app.Agents[0].Missing {
+		t.Errorf("agents[0] = %+v", app.Agents[0])
+	}
+	if app.Agents[1].ID != f.agent2.ID || app.Agents[1].Name != f.agent2.Name {
+		t.Errorf("agents[1] = %+v", app.Agents[1])
+	}
+	if want := f.cfg.PublicBaseURL + "/api/lark/events/cli_multi"; app.WebhookURL != want {
+		t.Errorf("webhook_url = %q, want %q", app.WebhookURL, want)
+	}
+
+	stored, err := f.store.Get(context.Background(), app.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `["` + f.agent1.ID + `","` + f.agent2.ID + `"]`; stored.AgentIDsJSON != want {
+		t.Errorf("stored agent_ids_json = %q, want %q", stored.AgentIDsJSON, want)
+	}
+	if stored.DefaultAgentID != f.agent1.ID {
+		t.Errorf("stored default_agent_id = %q", stored.DefaultAgentID)
+	}
+
+	// Legacy create that only sends default_agent_id still binds that agent.
+	legacy := f.createApp(map[string]any{
+		"name": "legacy", "app_id": "cli_legacy", "app_secret": "s",
+		"default_agent_id": f.agent2.ID,
+	})
+	if len(legacy.AgentIDs) != 1 || legacy.AgentIDs[0] != f.agent2.ID || legacy.DefaultAgent != f.agent2.ID {
+		t.Errorf("legacy create agent_ids/default = %v/%q", legacy.AgentIDs, legacy.DefaultAgent)
+	}
+
+	// Trim and de-duplicate the submitted ids.
+	deduped := f.createApp(map[string]any{
+		"name": "dedup", "app_id": "cli_dedup", "app_secret": "s",
+		"agent_ids": []string{"  " + f.agent1.ID + "  ", f.agent1.ID, "", f.agent2.ID},
+	})
+	if len(deduped.AgentIDs) != 2 || deduped.AgentIDs[0] != f.agent1.ID || deduped.AgentIDs[1] != f.agent2.ID {
+		t.Errorf("deduped agent_ids = %v", deduped.AgentIDs)
+	}
+}
+
+func TestServiceCreateValidatesAgentBindings(t *testing.T) {
+	f := newServiceFixture(t)
+	tooMany := make([]string, 0, 51)
+	for i := 0; i < 51; i++ {
+		tooMany = append(tooMany, fmt.Sprintf("ag_many_%02d", i))
+	}
+	cases := []struct {
+		name    string
+		body    map[string]any
+		message string
+	}{
+		{
+			"unknown agent",
+			map[string]any{"name": "n", "app_id": "cli_bad_1", "app_secret": "s", "agent_ids": []string{"ag_missing"}},
+			"agent_ids 包含不存在的 Agent",
+		},
+		{
+			"default outside the set",
+			map[string]any{"name": "n", "app_id": "cli_bad_2", "app_secret": "s",
+				"agent_ids": []string{f.agent1.ID}, "default_agent_id": f.agent2.ID},
+			"default_agent_id 必须包含在 agent_ids 中",
+		},
+		{
+			"enabled without agents",
+			map[string]any{"name": "n", "app_id": "cli_bad_3", "app_secret": "s",
+				"agent_ids": []string{}, "enabled": true},
+			"启用前请先绑定至少一个 Agent",
+		},
+		{
+			"default without agents",
+			map[string]any{"name": "n", "app_id": "cli_bad_4", "app_secret": "s",
+				"agent_ids": []string{}, "default_agent_id": f.agent1.ID},
+			"default_agent_id 必须包含在 agent_ids 中",
+		},
+		{
+			"too many agents",
+			map[string]any{"name": "n", "app_id": "cli_bad_5", "app_secret": "s", "agent_ids": tooMany},
+			"agent_ids 最多绑定 50 个 Agent",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := f.do(http.MethodPost, "/api/lark/apps", tc.body)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400 body=%s", rec.Code, rec.Body.String())
+			}
+			env := testutil.ReadEnvelope(t, rec)
+			if env.Message != tc.message {
+				t.Errorf("message = %q, want %q", env.Message, tc.message)
+			}
+		})
+	}
+
+	// A disabled draft may exist without bindings.
+	draft := f.createApp(map[string]any{
+		"name": "draft", "app_id": "cli_draft_ok", "app_secret": "s",
+		"agent_ids": []string{}, "enabled": false,
+	})
+	if len(draft.AgentIDs) != 0 || draft.DefaultAgent != "" {
+		t.Errorf("draft bindings = %v/%q", draft.AgentIDs, draft.DefaultAgent)
+	}
+	if draft.Enabled {
+		t.Error("draft must stay disabled")
+	}
+}
+
+func TestServiceUpdateAgentBindings(t *testing.T) {
+	f := newServiceFixture(t)
+	app := f.createApp(map[string]any{
+		"name": "edit", "app_id": "cli_bind", "app_secret": "s",
+		"agent_ids": []string{f.agent1.ID},
+	})
+	if app.DefaultAgent != f.agent1.ID {
+		t.Fatalf("default = %q", app.DefaultAgent)
+	}
+
+	// Add a second agent; the existing default stays because it is still bound.
+	rec := f.do(http.MethodPatch, "/api/lark/apps/"+app.ID, map[string]any{
+		"agent_ids": []string{f.agent1.ID, f.agent2.ID},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("add agent status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	updated := decodeData[AppDTO](t, rec)
+	if len(updated.AgentIDs) != 2 || updated.DefaultAgent != f.agent1.ID {
+		t.Errorf("after add agent_ids/default = %v/%q", updated.AgentIDs, updated.DefaultAgent)
+	}
+
+	// An explicit default that is still bound is honored without resending ids.
+	rec = f.do(http.MethodPatch, "/api/lark/apps/"+app.ID, map[string]any{"default_agent_id": f.agent2.ID})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("switch default status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	updated = decodeData[AppDTO](t, rec)
+	if len(updated.AgentIDs) != 2 || updated.DefaultAgent != f.agent2.ID {
+		t.Errorf("after switch agent_ids/default = %v/%q", updated.AgentIDs, updated.DefaultAgent)
+	}
+
+	// Dropping the default agent with no explicit default promotes the first.
+	rec = f.do(http.MethodPatch, "/api/lark/apps/"+app.ID, map[string]any{
+		"agent_ids": []string{f.agent2.ID},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("drop default status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	updated = decodeData[AppDTO](t, rec)
+	if len(updated.AgentIDs) != 1 || updated.DefaultAgent != f.agent2.ID {
+		t.Errorf("after drop agent_ids/default = %v/%q", updated.AgentIDs, updated.DefaultAgent)
+	}
+
+	// A default that is not bound is rejected.
+	rec = f.do(http.MethodPatch, "/api/lark/apps/"+app.ID, map[string]any{"default_agent_id": f.agent1.ID})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("stale default status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if env := testutil.ReadEnvelope(t, rec); env.Message != "default_agent_id 必须包含在 agent_ids 中" {
+		t.Errorf("message = %q", env.Message)
+	}
+
+	// Clearing every binding clears the default and parks the app in error.
+	rec = f.do(http.MethodPatch, "/api/lark/apps/"+app.ID, map[string]any{"agent_ids": []string{}})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("clear bindings status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	cleared := decodeData[AppDTO](t, rec)
+	if len(cleared.AgentIDs) != 0 || cleared.DefaultAgent != "" {
+		t.Errorf("cleared agent_ids/default = %v/%q", cleared.AgentIDs, cleared.DefaultAgent)
+	}
+	if cleared.Status != domain.LarkAppStatusError || cleared.StatusDetail != "未绑定 Agent，机器人不会启动" {
+		t.Errorf("cleared status = %q/%q", cleared.Status, cleared.StatusDetail)
+	}
+	stored, err := f.store.Get(context.Background(), app.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.AgentIDsJSON != "[]" || stored.DefaultAgentID != "" {
+		t.Errorf("stored agent_ids_json/default = %q/%q", stored.AgentIDsJSON, stored.DefaultAgentID)
+	}
+
+	// Re-enabling an unbound app is rejected even on PATCH.
+	rec = f.do(http.MethodPatch, "/api/lark/apps/"+app.ID, map[string]any{"enabled": true})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("enable unbound status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if env := testutil.ReadEnvelope(t, rec); env.Message != "启用前请先绑定至少一个 Agent" {
+		t.Errorf("message = %q", env.Message)
+	}
+
+	// Binding again with enabled:true restarts the bot.
+	rec = f.do(http.MethodPatch, "/api/lark/apps/"+app.ID, map[string]any{
+		"agent_ids": []string{f.agent1.ID}, "enabled": true,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("rebind status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	rebound := decodeData[AppDTO](t, rec)
+	if !rebound.Enabled || rebound.DefaultAgent != f.agent1.ID {
+		t.Errorf("rebound = %+v", rebound)
+	}
+	if !f.mgr.Running(app.ID) {
+		t.Error("bot must run after rebinding and enabling")
+	}
+}
+
+// TestUpdateAppClearBindingsWithoutDefault reproduces the console flow of
+// removing every bound agent: the dialog sends agent_ids: [] and omits
+// default_agent_id, so the server must clear the stored default as well.
+// Otherwise BoundAgentIDs would resurrect the freshly cleared binding through
+// its legacy default_agent_id fallback.
+func TestUpdateAppClearBindingsWithoutDefault(t *testing.T) {
+	f := newServiceFixture(t)
+	app := f.createApp(map[string]any{
+		"name": "clearme", "app_id": "cli_clear_me", "app_secret": "s",
+		"agent_ids": []string{f.agent1.ID},
+	})
+	if app.DefaultAgent != f.agent1.ID {
+		t.Fatalf("default before clear = %q", app.DefaultAgent)
+	}
+
+	rec := f.do(http.MethodPatch, "/api/lark/apps/"+app.ID, map[string]any{"agent_ids": []string{}})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("clear status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	cleared := decodeData[AppDTO](t, rec)
+	if len(cleared.AgentIDs) != 0 || len(cleared.Agents) != 0 || cleared.DefaultAgent != "" {
+		t.Errorf("cleared dto agent_ids/agents/default = %v/%v/%q",
+			cleared.AgentIDs, cleared.Agents, cleared.DefaultAgent)
+	}
+
+	stored, err := f.store.Get(context.Background(), app.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.DefaultAgentID != "" {
+		t.Errorf("stored default_agent_id = %q, want empty", stored.DefaultAgentID)
+	}
+	if stored.AgentIDsJSON != "[]" {
+		t.Errorf("stored agent_ids_json = %q, want []", stored.AgentIDsJSON)
+	}
+	if got := BoundAgentIDs(stored); len(got) != 0 {
+		t.Errorf("BoundAgentIDs after clear = %v, want empty", got)
+	}
+
+	items := f.listApps()
+	listed := findApp(items, app.ID)
+	if listed == nil {
+		t.Fatal("cleared app missing from list")
+	}
+	if len(listed.AgentIDs) != 0 || len(listed.Agents) != 0 {
+		t.Errorf("listed agent_ids/agents = %v/%v", listed.AgentIDs, listed.Agents)
+	}
+	if listed.Status != domain.LarkAppStatusError || listed.StatusDetail != "未绑定 Agent，机器人不会启动" {
+		t.Errorf("listed status = %q/%q", listed.Status, listed.StatusDetail)
+	}
+	if f.mgr.Running(app.ID) {
+		t.Error("bot must stop once its bindings are cleared")
+	}
+}
+
+func TestServiceEnableRequiresBoundAgent(t *testing.T) {
+	f := newServiceFixture(t)
+	app := f.createApp(map[string]any{
+		"name": "draft", "app_id": "cli_enable_draft", "app_secret": "s",
+		"agent_ids": []string{}, "enabled": false,
+	})
+
+	rec := f.do(http.MethodPost, "/api/lark/apps/"+app.ID+"/enable", nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("enable status = %d, want 400 body=%s", rec.Code, rec.Body.String())
+	}
+	if env := testutil.ReadEnvelope(t, rec); env.Message != "启用前请先绑定至少一个 Agent" {
+		t.Errorf("message = %q", env.Message)
+	}
+	if f.mgr.Running(app.ID) {
+		t.Error("unbound app must not run")
+	}
+
+	rec = f.do(http.MethodPatch, "/api/lark/apps/"+app.ID, map[string]any{"agent_ids": []string{f.agent1.ID}})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("bind status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = f.do(http.MethodPost, "/api/lark/apps/"+app.ID+"/enable", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("enable after bind status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if !f.mgr.Running(app.ID) {
+		t.Error("bound app must run after enable")
+	}
+}
+
+func TestServiceStatusReportsBindingProblems(t *testing.T) {
+	f := newServiceFixture(t)
+
+	draft := f.createApp(map[string]any{
+		"name": "unbound", "app_id": "cli_unbound", "app_secret": "s",
+		"agent_ids": []string{}, "enabled": false,
+	})
+	bound := f.createApp(map[string]any{
+		"name": "bound", "app_id": "cli_bound", "app_secret": "s",
+		"agent_ids": []string{f.agent1.ID},
+	})
+
+	items := f.listApps()
+	unbound := findApp(items, draft.ID)
+	if unbound == nil {
+		t.Fatal("draft app missing from list")
+	}
+	if unbound.Status != domain.LarkAppStatusError || unbound.StatusDetail != "未绑定 Agent，机器人不会启动" {
+		t.Errorf("unbound status = %q/%q", unbound.Status, unbound.StatusDetail)
+	}
+
+	f.removeAgent(f.agent1.ID)
+	items = f.listApps()
+	stale := findApp(items, bound.ID)
+	if stale == nil {
+		t.Fatal("bound app missing from list")
+	}
+	if stale.Status != domain.LarkAppStatusError || stale.StatusDetail != "绑定的 Agent 已不存在，请重新绑定 Agent" {
+		t.Errorf("stale status = %q/%q", stale.Status, stale.StatusDetail)
+	}
+	if len(stale.Agents) != 1 || !stale.Agents[0].Missing {
+		t.Errorf("stale agents = %+v", stale.Agents)
 	}
 }
 

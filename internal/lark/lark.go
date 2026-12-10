@@ -8,7 +8,9 @@ package lark
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	lark "github.com/larksuite/oapi-sdk-go/v3"
@@ -33,6 +35,8 @@ var (
 	ErrManagerUnavailable = errors.New("lark: bot manager unavailable")
 	// ErrNoAgent reports that no agent could be resolved for a message.
 	ErrNoAgent = errors.New("lark: no agent available")
+	// ErrNoBoundAgent reports that an app has no bound agent and must not run.
+	ErrNoBoundAgent = errors.New("lark: no bound agent")
 	// ErrNotConfigured reports a missing dependency during construction.
 	ErrNotConfigured = errors.New("lark: service not configured")
 )
@@ -216,4 +220,59 @@ type LoginApp struct {
 	AppSecret   string
 	Brand       string
 	UseForLogin bool
+}
+
+// BoundAgentIDs returns the agents a Lark app may route to, in binding order.
+//
+// agent_ids_json is the source of truth. Rows written before multi-agent
+// bindings existed store an empty array, so they fall back to the single
+// default_agent_id; a new record that intentionally cleared its bindings also
+// clears the default, which keeps that fallback empty.
+func BoundAgentIDs(app domain.LarkApp) []string {
+	var ids []string
+	if raw := strings.TrimSpace(app.AgentIDsJSON); raw != "" {
+		var parsed []string
+		if err := json.Unmarshal([]byte(raw), &parsed); err == nil {
+			ids = parsed
+		}
+	}
+	out := make([]string, 0, len(ids))
+	seen := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	if len(out) > 0 {
+		return out
+	}
+	if def := strings.TrimSpace(app.DefaultAgentID); def != "" {
+		return []string{def}
+	}
+	return nil
+}
+
+// SetBoundAgentIDs stores ids as the app's agent_ids_json, trimming blanks and
+// duplicates. An empty list is stored as [] so it never looks like legacy data.
+func SetBoundAgentIDs(app *domain.LarkApp, ids []string) {
+	out := make([]string, 0, len(ids))
+	seen := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	app.AgentIDsJSON = mustJSON(out)
 }
