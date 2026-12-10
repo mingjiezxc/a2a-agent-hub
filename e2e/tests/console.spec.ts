@@ -379,7 +379,7 @@ test.describe.serial('console page audit', () => {
     expect(body.agent_ids).toEqual([baseAgentId])
     expect(body.default_agent_id).toBe(baseAgentId)
 
-    await expect(page.getByText('飞书应用已更新')).toBeVisible()
+    await expect(page.getByText('飞书应用已更新', { exact: true })).toBeVisible()
     await expect(page.getByRole('button', { name: `编辑 ${renamed}` })).toBeVisible()
 
     expect(errors).toEqual([])
@@ -416,7 +416,7 @@ test.describe.serial('console page audit', () => {
     await dialog.getByLabel('chat_id').fill('oc_console_e2e')
     await dialog.getByRole('button', { name: '发送测试消息' }).click()
 
-    await expect(page.getByText('发送测试卡片失败：模拟上游错误')).toBeVisible()
+    await expect(page.getByText('发送测试卡片失败：模拟上游错误', { exact: true })).toBeVisible()
     expect(testMessageCalls).toEqual(['POST'])
 
     expect(errors).toEqual([])
