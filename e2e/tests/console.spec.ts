@@ -332,6 +332,8 @@ test.describe.serial('console page audit', () => {
       mode: 'restricted',
       allow_user_ids: [adminUserId],
       deny_user_ids: [],
+      allow_group_ids: [],
+      deny_group_ids: [],
     })
     await expect(page.getByText('访问控制已保存', { exact: true })).toBeVisible()
 

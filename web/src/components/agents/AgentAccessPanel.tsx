@@ -3,9 +3,15 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Save, Search, ShieldCheck, X } from 'lucide-react'
 import { apiRequest, describeApiError, toApiError } from '../../lib/api'
 import { queryKeys } from '../../lib/query-keys'
-import { agentAccessSchema, type AgentAccess, type UserSummary } from '../../lib/schemas'
+import {
+  agentAccessSchema,
+  type AgentAccess,
+  type GroupBrief,
+  type UserSummary,
+} from '../../lib/schemas'
 import { useUsersQuery } from '../../hooks/use-users'
 import { cn } from '../../lib/utils'
+import { GroupListSection } from './GroupListSection'
 import { Badge } from '../ui/Badge'
 import { Button } from '../ui/Button'
 import { Input } from '../ui/Field'
@@ -171,6 +177,8 @@ function AgentAccessForm({ agentId, initial }: { agentId: string; initial: Agent
   const [mode, setMode] = useState<AccessMode>(initial.mode)
   const [allow, setAllow] = useState<UserSummary[]>(initial.allow)
   const [deny, setDeny] = useState<UserSummary[]>(initial.deny)
+  const [allowGroups, setAllowGroups] = useState<GroupBrief[]>(initial.allow_groups)
+  const [denyGroups, setDenyGroups] = useState<GroupBrief[]>(initial.deny_groups)
 
   const saveMutation = useMutation({
     mutationFn: () =>
@@ -180,6 +188,8 @@ function AgentAccessForm({ agentId, initial }: { agentId: string; initial: Agent
           mode,
           allow_user_ids: allow.map((user) => user.id),
           deny_user_ids: deny.map((user) => user.id),
+          allow_group_ids: allowGroups.map((group) => group.id),
+          deny_group_ids: denyGroups.map((group) => group.id),
         },
         schema: agentAccessSchema,
       }),
@@ -190,6 +200,8 @@ function AgentAccessForm({ agentId, initial }: { agentId: string; initial: Agent
       setMode(saved.mode)
       setAllow(saved.allow)
       setDeny(saved.deny)
+      setAllowGroups(saved.allow_groups)
+      setDenyGroups(saved.deny_groups)
       notify({ title: '访问控制已保存', description: 'Web、飞书与 MCP 入口立即生效。' })
     },
     onError: (error) => {
@@ -200,6 +212,20 @@ function AgentAccessForm({ agentId, initial }: { agentId: string; initial: Agent
       })
     },
   })
+
+  function addGroup(target: 'allow' | 'deny', group: GroupBrief) {
+    if (target === 'allow') {
+      setAllowGroups((current) =>
+        current.some((item) => item.id === group.id) ? current : [...current, group],
+      )
+      setDenyGroups((current) => current.filter((item) => item.id !== group.id))
+    } else {
+      setDenyGroups((current) =>
+        current.some((item) => item.id === group.id) ? current : [...current, group],
+      )
+      setAllowGroups((current) => current.filter((item) => item.id !== group.id))
+    }
+  }
 
   function addUser(target: 'allow' | 'deny', user: UserSummary) {
     if (target === 'allow') {
@@ -216,7 +242,8 @@ function AgentAccessForm({ agentId, initial }: { agentId: string; initial: Agent
       <InlineAlert tone="info" title="访问规则">
         <ul className="list-disc space-y-0.5 pl-4">
           <li>管理员始终放行，不受白名单和黑名单限制。</li>
-          <li>黑名单优先：加入黑名单会覆盖白名单。</li>
+          <li>黑名单优先：加入黑名单会覆盖白名单，个人条目与组条目同理。</li>
+          <li>组与个人条目取并集；任一处的黑名单都会拒绝。</li>
           <li>受限模式下白名单为空时，除管理员外无人可用。</li>
         </ul>
       </InlineAlert>
@@ -258,6 +285,30 @@ function AgentAccessForm({ agentId, initial }: { agentId: string; initial: Agent
           </div>
         </fieldset>
       </section>
+
+      <GroupListSection
+        title="组白名单"
+        description="组内成员在受限模式下可以使用该 Agent；组与个人白名单取并集。"
+        listLabel="白名单"
+        emptyHint="白名单组为空：只有个人白名单和管理员可用。"
+        groups={allowGroups}
+        selectedIds={allowGroups.map((group) => group.id)}
+        otherIds={denyGroups.map((group) => group.id)}
+        onAdd={(group) => addGroup('allow', group)}
+        onRemove={(id) => setAllowGroups((current) => current.filter((group) => group.id !== id))}
+      />
+
+      <GroupListSection
+        title="组黑名单"
+        description="组内成员始终不能使用该 Agent，优先级高于白名单、个人条目与开放模式。"
+        listLabel="黑名单"
+        emptyHint="黑名单组为空：没有额外的组限制。"
+        groups={denyGroups}
+        selectedIds={denyGroups.map((group) => group.id)}
+        otherIds={allowGroups.map((group) => group.id)}
+        onAdd={(group) => addGroup('deny', group)}
+        onRemove={(id) => setDenyGroups((current) => current.filter((group) => group.id !== id))}
+      />
 
       <UserListSection
         title="白名单"

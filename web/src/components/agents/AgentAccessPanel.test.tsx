@@ -110,23 +110,43 @@ function bodyOf(mock: ReturnType<typeof stubFetch>, method: string): Record<stri
   return JSON.parse(String(call[1]?.body)) as Record<string, unknown>
 }
 
+const DEV_GROUP = { id: 'grp_dev', name: '研发组', member_count: 3 }
+const OPS_GROUP = { id: 'grp_ops', name: '运维组', member_count: 1 }
+
 function stubAccess(initial: {
   mode: string
   allow?: unknown[]
   deny?: unknown[]
+  allowGroups?: unknown[]
+  denyGroups?: unknown[]
 }): ReturnType<typeof stubFetch> {
   return stubFetch((input, init) => {
     const url = urlOf(input)
     const method = init?.method ?? 'GET'
     if (method === 'GET' && url.includes('/api/agents/ag_1/access')) {
-      return jsonResponse({ mode: initial.mode, allow: initial.allow ?? [], deny: initial.deny ?? [] })
+      return jsonResponse({
+        mode: initial.mode,
+        allow: initial.allow ?? [],
+        deny: initial.deny ?? [],
+        allow_groups: initial.allowGroups ?? [],
+        deny_groups: initial.denyGroups ?? [],
+      })
     }
     if (method === 'GET' && url.includes('/api/users')) {
       return jsonResponse({ items: [ZHANG, LI, WANG], total: 3 })
     }
+    if (method === 'GET' && url.includes('/api/groups')) {
+      return jsonResponse({ items: [DEV_GROUP, OPS_GROUP] })
+    }
     if (method === 'PUT' && url.includes('/api/agents/ag_1/access')) {
       const body = JSON.parse(String(init?.body)) as { mode: string }
-      return jsonResponse({ mode: body.mode, allow: [], deny: [] })
+      return jsonResponse({
+        mode: body.mode,
+        allow: [],
+        deny: [],
+        allow_groups: [],
+        deny_groups: [],
+      })
     }
     throw new Error(`unhandled ${method} ${url}`)
   })
@@ -156,6 +176,8 @@ describe('AgentAccessPanel', () => {
       mode: 'restricted',
       allow_user_ids: ['u_1'],
       deny_user_ids: ['u_2'],
+      allow_group_ids: [],
+      deny_group_ids: [],
     })
   })
 
@@ -187,7 +209,39 @@ describe('AgentAccessPanel', () => {
       mode: 'restricted',
       allow_user_ids: ['u_2'],
       deny_user_ids: ['u_1'],
+      allow_group_ids: [],
+      deny_group_ids: [],
     })
+  })
+
+  it('assigns groups to the allow and deny lists', async () => {
+    const mock = stubAccess({ mode: 'restricted', allowGroups: [DEV_GROUP] })
+    renderWithProviders(<AgentAccessPanel agentId="ag_1" />)
+
+    // The stored allow group renders as a chip and is not offered again.
+    expect(await screen.findByRole('button', { name: '移出组白名单 研发组' })).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('搜索用户组加入黑名单'), { target: { value: '运' } })
+    fireEvent.click(await screen.findByRole('button', { name: '添加 运维组 到组黑名单' }))
+
+    fireEvent.click(screen.getByRole('button', { name: '保存访问控制' }))
+    await waitFor(() => expect(mock.mock.calls.some((call) => call[1]?.method === 'PUT')).toBe(true))
+    expect(bodyOf(mock, 'PUT')).toEqual({
+      mode: 'restricted',
+      allow_user_ids: [],
+      deny_user_ids: [],
+      allow_group_ids: ['grp_dev'],
+      deny_group_ids: ['grp_ops'],
+    })
+  })
+
+  it('moves a group between the allow and deny lists', async () => {
+    stubAccess({ mode: 'restricted', allowGroups: [DEV_GROUP] })
+    renderWithProviders(<AgentAccessPanel agentId="ag_1" />)
+
+    fireEvent.change(await screen.findByLabelText('搜索用户组加入黑名单'), { target: { value: '研' } })
+    fireEvent.click(await screen.findByRole('button', { name: '添加 研发组 到组黑名单' }))
+    expect(screen.queryByRole('button', { name: '移出组白名单 研发组' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '移出组黑名单 研发组' })).toBeInTheDocument()
   })
 
   it('resets the form when the agent changes', async () => {
@@ -245,7 +299,7 @@ describe('AgentAccessPanel', () => {
       const url = urlOf(input)
       const method = init?.method ?? 'GET'
       if (method === 'GET' && url.includes('/api/agents/ag_1/access')) {
-        return jsonResponse({ mode: 'restricted', allow: [], deny: [] })
+        return jsonResponse({ mode: 'restricted', allow: [], deny: [], allow_groups: [], deny_groups: [] })
       }
       if (method === 'GET' && url.includes('/api/users')) {
         return jsonResponse({
@@ -282,7 +336,10 @@ describe('AgentAccessPanel', () => {
     renderWithProviders(<AgentAccessPanel agentId="ag_1" />)
 
     expect(await screen.findByText('管理员始终放行，不受白名单和黑名单限制。')).toBeInTheDocument()
-    expect(screen.getByText('黑名单优先：加入黑名单会覆盖白名单。')).toBeInTheDocument()
+    expect(
+      screen.getByText('黑名单优先：加入黑名单会覆盖白名单，个人条目与组条目同理。'),
+    ).toBeInTheDocument()
+    expect(screen.getByText('组与个人条目取并集；任一处的黑名单都会拒绝。')).toBeInTheDocument()
     expect(
       screen.getByText('受限模式下白名单为空时，除管理员外无人可用。'),
     ).toBeInTheDocument()
