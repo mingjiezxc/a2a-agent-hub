@@ -89,6 +89,10 @@ test.describe.serial('hub end-to-end workflow', () => {
     expect(meData.user?.id).toBeTruthy()
     expect(meData.user?.role).toBe('admin')
     expect(meData.features?.dev_login).toBe(true)
+    // T13 identity: union_id is the cross-app identity, user_id the tenant
+    // Lark user id. Dev users have empty values but the fields must be there.
+    expect(typeof meData.user?.union_id).toBe('string')
+    expect(typeof meData.user?.user_id).toBe('string')
     myUserId = meData.user.id
 
     csrf = meData.csrf_token ?? ''
@@ -283,6 +287,16 @@ test.describe.serial('hub end-to-end workflow', () => {
     expect(summary.by_tool?.map((row: { tool: string }) => row.tool)).toContain('web_search')
     const byAgent: any[] = summary.by_agent ?? []
     expect(byAgent.some((row) => row.agent_id === agentId)).toBe(true)
+
+    // Event rows carry resolved names, not only ids.
+    const events = await data(await api.get('/api/usage/events', { params: { limit: 50 } }))
+    const usageRows: any[] = (events.items ?? []).filter((item: any) => item.kind === 'usage_event')
+    expect(usageRows.length).toBeGreaterThan(0)
+    const named = usageRows.find(
+      (item: any) => item.user_name === 'E2E Admin' && (item.agent_name ?? '') !== '',
+    )
+    expect(named, 'usage_event must expose user_name and agent_name').toBeTruthy()
+    expect(named.agent_name).toContain('E2E')
   })
 
   test('hub rejects unauthenticated API and MCP calls', async ({ playwright }) => {
@@ -388,10 +402,14 @@ test.describe.serial('hub end-to-end workflow', () => {
     expect(view.mode).toBe('restricted')
     expect(view.allow.map((u: any) => u.id)).toContain(myUserId)
     expect(view.deny).toEqual([])
+    expect(typeof view.allow[0].union_id).toBe('string')
+    expect(typeof view.allow[0].lark_user_id).toBe('string')
 
     const readback = await data(await api.get(`/api/agents/${agentId}/access`))
     expect(readback.mode).toBe('restricted')
     expect(readback.allow.map((u: any) => u.id)).toEqual([myUserId])
+    expect(typeof readback.allow[0].union_id).toBe('string')
+    expect(typeof readback.allow[0].lark_user_id).toBe('string')
 
     // The same user in both lists is rejected with the documented message.
     const conflict = await mutateWith(api, csrf, 'PUT', `/api/agents/${agentId}/access`, {
@@ -422,6 +440,11 @@ test.describe.serial('hub end-to-end workflow', () => {
     expect(self.status).toBe('active')
     expect(self.open_id).toBeTruthy()
     expect(self.created_at).toBeTruthy()
+    // T13/T15: UserBrief carries the cross-app identity fields.
+    expect(typeof self.union_id).toBe('string')
+    expect(typeof self.lark_user_id).toBe('string')
+    expect(typeof filtered.items[0].union_id).toBe('string')
+    expect(typeof filtered.items[0].lark_user_id).toBe('string')
 
     const all = await data(await api.get('/api/users'))
     expect(all.items.some((u: any) => u.id === myUserId)).toBe(true)

@@ -403,12 +403,19 @@ Behaviour covered by this change set:
   batch query per dimension; rows whose account/agent no longer exists stay
   empty and are labelled by id in the console.
 
+Update (T17): T14b landed as `0997830` (contact-directory name resolution;
+`/whoami` now shows name, Union ID and User ID) after the package gates above
+were recorded. The hub E2E (`e2e/tests/hub.spec.ts`, still **14 cases**) now
+asserts that `/api/me` exposes `union_id`/`user_id`, that `GET /api/users`
+items and the `allow[]` briefs of `GET /api/agents/{id}/access` carry
+`union_id`/`lark_user_id`, and that `/api/usage/events` returns a
+`usage_event` with `user_name=E2E Admin` and a resolved `agent_name`; the suite
+passed 14/14 on the T14b backend.
+
 Known gaps / pending:
 
-- T14b (profile lookup through `contact:user.base:readonly`, at most once per
-  identity per process, `/whoami` showing name + Union ID/User ID) is not part
-  of this change set yet; `docs/lark-setup.md` documents the target behaviour
-  and the handler tests land with T14b.
+- T14b's own package tests and the full gates belong to the final run after it
+  lands; `docs/lark-setup.md` documents the target behaviour.
 - The tenant contact permission can only be verified against a live Lark app:
   DM the bot as a fresh user and confirm `/whoami` shows the resolved name and
   Union ID/User ID.
