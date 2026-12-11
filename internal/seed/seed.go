@@ -490,36 +490,10 @@ func bindAgents(ctx context.Context, deps Deps, opts Options, byID map[string]do
 	if want == "" {
 		want = strings.TrimSpace(opts.Manifest.DefaultAgent)
 	}
-	// want is either a kagent spec name (what the manifest documents) or an
-	// agent id. The display name may differ from the spec name, so resolve the
-	// spec name against the manifest order first.
-	def := ""
-	if want != "" {
-		for _, a := range ordered {
-			if a.Name == want && a.ID != "" {
-				def = a.ID
-				break
-			}
-		}
-		if def == "" {
-			// Then an agent id, then the stored display name (a spec's Title,
-			// which HasAgent already accepts so validation cannot disagree).
-			for _, id := range out {
-				if id == want {
-					def = id
-					break
-				}
-			}
-		}
-		if def == "" {
-			for _, id := range out {
-				if a := byID[id]; a.Name == want {
-					def = id
-					break
-				}
-			}
-		}
-	}
+	// want is a manifest spec name, a spec title, or a bound agent id. Resolve
+	// it against the manifest first: a hand-added agent whose display name
+	// happens to equal a title must not outrank the manifest agent.
+	def, wantMatched := resolveDefault(ordered, out, byID, want)
 	if def == "" && app.DefaultAgentID != "" {
 		if _, ok := seen[app.DefaultAgentID]; ok {
 			def = app.DefaultAgentID
@@ -529,7 +503,7 @@ func bindAgents(ctx context.Context, deps Deps, opts Options, byID map[string]do
 		def = out[0]
 	}
 	// A requested default that matched nothing must not change routing silently.
-	warnedDefault := want != "" && !defaultMatched(ordered, out, want, def)
+	warnedDefault := want != "" && !wantMatched
 
 	// Enabled is deliberately not part of the convergence: the bootstrap row is
 	// created enabled, and forcing it back on would undo an operator who stopped
@@ -546,20 +520,30 @@ func bindAgents(ctx context.Context, deps Deps, opts Options, byID map[string]do
 	return binding{ids: out, defaultAgentID: def, changed: changed, defaultFellBack: warnedDefault}, nil
 }
 
-// defaultMatched reports whether want resolved to def (spec name, id, or the
-// agent that kept its existing default).
-func defaultMatched(ordered []AgentResult, out []string, want, def string) bool {
+// resolveDefault maps a requested default to an agent id, reporting whether it
+// matched at all. Manifest agents win over agents an operator added by hand,
+// and a title only matches a manifest spec (Manifest.HasAgent validates against
+// the manifest, so validation and resolution cannot disagree).
+func resolveDefault(ordered []AgentResult, out []string, byID map[string]domain.Agent, want string) (string, bool) {
+	if want == "" {
+		return "", false
+	}
 	for _, a := range ordered {
-		if a.Name == want && a.ID == def {
-			return true
+		if a.ID != "" && a.Name == want {
+			return a.ID, true
+		}
+	}
+	for _, a := range ordered {
+		if a.ID != "" && byID[a.ID].Name == want {
+			return a.ID, true
 		}
 	}
 	for _, id := range out {
-		if id == want && id == def {
-			return true
+		if id == want {
+			return id, true
 		}
 	}
-	return false
+	return "", false
 }
 
 // parseAgentIDs tolerates a blank or malformed binding column: the console

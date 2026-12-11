@@ -14,10 +14,12 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/mingjiezxc/a2a-agent-hub/internal/a2a"
@@ -121,6 +123,11 @@ func run() error {
 	if target == "" {
 		target = cfg.BootstrapLarkAppID
 	}
+	// -require-app promises a binding; without an app id there is nothing to
+	// bind, and reporting Complete would hide it.
+	if *requireApp && !*dryRun && strings.TrimSpace(target) == "" {
+		return errors.New("-require-app needs BOOTSTRAP_LARK_APP_ID or -app-id")
+	}
 	res, err := seed.Run(ctx, seed.Deps{
 		Agents: agentSvc,
 		Lark:   larkRepo,
@@ -137,8 +144,9 @@ func run() error {
 	})
 	if err != nil {
 		// A dry run skips migrations, so an empty database fails on the first
-		// query; say what to do instead of surfacing the driver error alone.
-		if *dryRun {
+		// query; only that case gets the hint, other errors must not be
+		// dressed up as a schema problem.
+		if *dryRun && strings.Contains(err.Error(), "list agents") {
 			return fmt.Errorf("%w (a dry run does not migrate: run once without -dry-run first)", err)
 		}
 		return err

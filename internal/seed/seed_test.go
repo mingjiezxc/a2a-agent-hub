@@ -579,3 +579,42 @@ func TestRunResolvesDefaultByDisplayTitle(t *testing.T) {
 		t.Fatal("default must be persisted")
 	}
 }
+
+func TestRunTitleDefaultDoesNotWarnAndBeatsManualAgent(t *testing.T) {
+	deps, store, lark := newDeps("cli_test")
+	// A hand-added agent whose display name equals the title used below: it must
+	// not win the title lookup.
+	manual, err := store.Create(context.Background(), deps.Actor, agents.CreateInput{
+		Name: "SRE 日志", URL: testBase + "/agents/elsewhere/logs",
+		Auth: &agents.AuthInput{Type: a2a.AuthNone},
+	})
+	if err != nil {
+		t.Fatalf("seed manual agent: %v", err)
+	}
+	app := lark.apps["cli_test"]
+	app.AgentIDsJSON = mustJSON([]string{manual.ID})
+	lark.apps["cli_test"] = app
+
+	m := Manifest{
+		BaseURL:      testBase,
+		DefaultAgent: "SRE 日志",
+		Agents: []AgentSpec{
+			{Name: "sre-investigator", Title: "SRE 调查员"},
+			{Name: "sre-logs", Title: "SRE 日志"},
+		},
+	}
+	res, err := Run(context.Background(), deps, Options{Manifest: m, Keys: testKeys("sre-investigator", "sre-logs"), AppID: "cli_test"})
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if res.DefaultAgentID == manual.ID {
+		t.Fatal("a manual agent with the same display name must not win the title lookup")
+	}
+	if res.DefaultAgentID != res.Bound[len(res.Bound)-1] {
+		// manifest order puts sre-logs second among the seeded pair
+		t.Fatalf("default = %q, bound = %v", res.DefaultAgentID, res.Bound)
+	}
+	if len(res.Warnings) != 0 {
+		t.Fatalf("a resolved title must not warn, got %v", res.Warnings)
+	}
+}
