@@ -502,8 +502,18 @@ func bindAgents(ctx context.Context, deps Deps, opts Options, byID map[string]do
 			}
 		}
 		if def == "" {
+			// Then an agent id, then the stored display name (a spec's Title,
+			// which HasAgent already accepts so validation cannot disagree).
 			for _, id := range out {
 				if id == want {
+					def = id
+					break
+				}
+			}
+		}
+		if def == "" {
+			for _, id := range out {
+				if a := byID[id]; a.Name == want {
 					def = id
 					break
 				}

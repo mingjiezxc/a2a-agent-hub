@@ -14,7 +14,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -137,6 +136,11 @@ func run() error {
 		DryRun:       *dryRun,
 	})
 	if err != nil {
+		// A dry run skips migrations, so an empty database fails on the first
+		// query; say what to do instead of surfacing the driver error alone.
+		if *dryRun {
+			return fmt.Errorf("%w (a dry run does not migrate: run once without -dry-run first)", err)
+		}
 		return err
 	}
 
@@ -147,9 +151,6 @@ func run() error {
 	fmt.Println(string(out))
 	for _, w := range res.Warnings {
 		log.Warn("seed warning", "detail", w)
-	}
-	if len(res.Warnings) > 0 && *requireApp {
-		return errors.New("binding is required but was skipped")
 	}
 	return nil
 }

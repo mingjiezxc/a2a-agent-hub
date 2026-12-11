@@ -554,3 +554,28 @@ func TestManifestHasAgent(t *testing.T) {
 		}
 	}
 }
+
+func TestRunResolvesDefaultByDisplayTitle(t *testing.T) {
+	deps, _, lark := newDeps("cli_test")
+	m := Manifest{
+		BaseURL:      testBase,
+		DefaultAgent: "SRE 日志", // display title, what -default-agent validation accepts
+		Agents: []AgentSpec{
+			{Name: "sre-investigator", Title: "SRE 调查员"},
+			{Name: "sre-logs", Title: "SRE 日志"},
+		},
+	}
+	if !m.HasAgent("SRE 日志") {
+		t.Fatal("manifest must accept the title")
+	}
+	res, err := Run(context.Background(), deps, Options{Manifest: m, Keys: testKeys("sre-investigator", "sre-logs"), AppID: "cli_test"})
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if res.DefaultAgentID != res.Bound[1] {
+		t.Fatalf("default must be the titled sre-logs agent, got %q (bound %v)", res.DefaultAgentID, res.Bound)
+	}
+	if res.DefaultAgentID != lark.apps["cli_test"].DefaultAgentID {
+		t.Fatal("default must be persisted")
+	}
+}
