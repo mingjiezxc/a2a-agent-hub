@@ -646,3 +646,27 @@ green before these commits.
 - Real Feishu tenant checks (a fresh OAuth/bot user landing in the default group)
   still need a human; the dev-login e2e and the Go service tests cover the code
   paths.
+
+### Deployment (2026-12-11)
+
+Rolled the feature out to the production hub on `192.168.188.101:8788`
+(reverse-proxied by `.11` nginx at `https://a2a.majorc.eu.org`).
+
+| step | evidence |
+|---|---|
+| Pre-upgrade backup | `pg_dump -U postgres -Fc` of `a2a_hub` → `.data/pg-backups/a2a_hub-pre-groups-20261211-105117.dump` (111 KB, PGDMP, 75 restorable objects; 0600) |
+| Rollback image | previous binary tagged `a2a-agent-hub:pre-groups` (`7f54164b5402`) |
+| Build + rollout | `VERSION=6de8483 bash deploy/local/run.sh` → image `a2a-agent-hub:local` rebuilt (web bundle + Go binary), container recreated |
+| Container | `Up (healthy)`, `192.168.188.101:8788->8788/tcp`, version `6de8483` |
+| Health | `/healthz` 200, `/readyz` 200 (direct and through nginx) |
+| Migration | `schema_migrations` now `1|0001_init.sql`, `2|0002_user_groups.sql`; `user_groups`, `user_group_members`, `agent_group_access_entries` present; `user_groups` has 0 rows |
+| Data intact | `users=1 agents=1 audit=32 conversations=7` — identical to the pre-upgrade snapshot |
+| New API | `GET /api/groups` → 401, `PATCH /api/users/{id}` with a valid CSRF double-submit but no session → 401 (routes registered behind `RequireAdmin`) |
+| Console | `/groups` and `/users` serve the SPA (200); the deployed chunks contain the new UI (`GroupsPage` → 新用户默认加入, `UsersPage` → 设为管理员/搜索用户, `AgentDetailPage` → 组白名单) |
+| Lark bot | `lark_apps.status = active` (WS long connection), `lark bot starting` in the logs, no errors |
+| Logs | startup + request logs clean (no panics/errors) |
+
+Authenticated smoke (create the first group, mark it default, assign it to an
+agent) needs a browser Lark OAuth login because production runs with
+`AUTH_DEV_LOGIN=0`; every server path behind it is covered by the gates above
+and the E2E suite.
