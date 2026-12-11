@@ -434,3 +434,123 @@ func TestResultJSONNeverCarriesTokens(t *testing.T) {
 		t.Fatal("the summary leaked a bearer token")
 	}
 }
+
+func TestRunRejectsDuplicateResolvedURL(t *testing.T) {
+	// The second spec's explicit URL equals the first spec's derived URL: the
+	// manifest must be rejected before the first write (otherwise the run dies
+	// halfway on the agents.url unique index).
+	raw := `{"base_url":"` + testBase + `","agents":[{"name":"a"},{"name":"b","url":"` + testBase + `/agents/kagent/a"}]}`
+	if _, err := decodeManifest(strings.NewReader(raw)); err == nil || !strings.Contains(err.Error(), "same url") {
+		t.Fatalf("duplicate resolved url must be rejected, got %v", err)
+	}
+}
+
+func TestRunResolvesDefaultBySpecNameWhenTitleDiffers(t *testing.T) {
+	deps, _, lark := newDeps("cli_test")
+	m := Manifest{
+		BaseURL:      testBase,
+		DefaultAgent: "sre-investigator", // kagent spec name
+		Agents: []AgentSpec{
+			{Name: "sre-investigator", Title: "SRE 调查员"},
+			{Name: "sre-logs", Title: "SRE 日志"},
+		},
+	}
+	opts := Options{Manifest: m, Keys: testKeys("sre-investigator", "sre-logs"), AppID: "cli_test"}
+	res, err := Run(context.Background(), deps, opts)
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	app := lark.apps["cli_test"]
+	if app.DefaultAgentID != res.Bound[0] {
+		t.Fatalf("default must be the titled sre-investigator agent, got %q (bound %v)", app.DefaultAgentID, res.Bound)
+	}
+	if got := res.Agents[0].Action; got != actionCreated {
+		t.Fatalf("first action = %q", got)
+	}
+}
+
+func TestRunBindingOrderFollowsManifest(t *testing.T) {
+	deps, store, lark := newDeps("cli_test")
+	opts := Options{Manifest: testManifest("zeta", "alpha", "mike"), Keys: testKeys("zeta", "alpha", "mike"), AppID: "cli_test"}
+	res, err := Run(context.Background(), deps, opts)
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	// The fake assigns ag_01.. in creation order, which follows the manifest.
+	var want []string
+	for _, name := range []string{"zeta", "alpha", "mike"} {
+		for id, a := range store.rows {
+			if a.Name == name {
+				want = append(want, id)
+			}
+		}
+	}
+	if len(res.Bound) != 3 {
+		t.Fatalf("bound = %v", res.Bound)
+	}
+	got := parseAgentIDs(lark.apps["cli_test"].AgentIDsJSON)
+	if strings.Join(got, ",") != strings.Join(res.Bound, ",") {
+		t.Fatalf("stored binding %v != result %v", got, res.Bound)
+	}
+	// Deterministic: the same run twice must not reorder the binding.
+	if _, err := Run(context.Background(), deps, opts); err != nil {
+		t.Fatalf("second run: %v", err)
+	}
+	if again := parseAgentIDs(lark.apps["cli_test"].AgentIDsJSON); strings.Join(again, ",") != strings.Join(got, ",") {
+		t.Fatalf("binding order changed on a re-run: %v -> %v", got, again)
+	}
+}
+
+func TestRunKeepsDisabledAppDisabled(t *testing.T) {
+	deps, _, lark := newDeps("cli_test")
+	app := lark.apps["cli_test"]
+	app.Enabled = false // an operator stopped the bot on purpose
+	lark.apps["cli_test"] = app
+
+	opts := Options{Manifest: testManifest("a"), Keys: testKeys("a"), AppID: "cli_test"}
+	if _, err := Run(context.Background(), deps, opts); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if lark.apps["cli_test"].Enabled {
+		t.Fatal("a seed re-run must not re-enable an app the operator disabled")
+	}
+	if len(parseAgentIDs(lark.apps["cli_test"].AgentIDsJSON)) != 1 {
+		t.Fatal("the binding itself must still be written")
+	}
+}
+
+func TestRunWarnsWhenDefaultAgentUnknown(t *testing.T) {
+	deps, _, _ := newDeps("cli_test")
+	m := testManifest("a", "b")
+	m.DefaultAgent = "nope"
+	res, err := Run(context.Background(), deps, Options{Manifest: m, Keys: testKeys("a", "b"), AppID: "cli_test"})
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	found := false
+	for _, w := range res.Warnings {
+		if strings.Contains(w, "nope") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("an unresolvable default must warn, got %v", res.Warnings)
+	}
+}
+
+func TestManifestHasAgent(t *testing.T) {
+	m := Manifest{BaseURL: testBase, Agents: []AgentSpec{{Name: "sre-logs", Title: "SRE 日志"}}}
+	if err := m.normalize(); err != nil {
+		t.Fatalf("normalize: %v", err)
+	}
+	for _, ref := range []string{"sre-logs", "SRE 日志", " sre-logs "} {
+		if !m.HasAgent(ref) {
+			t.Errorf("HasAgent(%q) = false", ref)
+		}
+	}
+	for _, ref := range []string{"", "missing"} {
+		if m.HasAgent(ref) {
+			t.Errorf("HasAgent(%q) = true", ref)
+		}
+	}
+}

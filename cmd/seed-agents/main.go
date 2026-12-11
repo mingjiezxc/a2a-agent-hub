@@ -31,6 +31,10 @@ import (
 	"github.com/mingjiezxc/a2a-agent-hub/internal/wiring"
 )
 
+// version is stamped by the image build (see Dockerfile); it tells which image
+// performed a bootstrap run, since the JSON summary otherwise has no version.
+var version = "dev"
+
 func main() {
 	if err := run(); err != nil {
 		fmt.Fprintf(os.Stderr, "seed-agents: %v\n", err)
@@ -52,6 +56,7 @@ func run() error {
 	flag.Parse()
 
 	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	log.Info("seed-agents starting", "version", version, "dry_run", *dryRun)
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
 
@@ -62,6 +67,9 @@ func run() error {
 	manifest, err := seed.LoadManifest(*manifestPath)
 	if err != nil {
 		return err
+	}
+	if *defaultAgent != "" && !manifest.HasAgent(*defaultAgent) {
+		return fmt.Errorf("-default-agent %q matches no manifest agent (accepts the kagent name or its title)", *defaultAgent)
 	}
 	names := make([]string, 0, len(manifest.Agents))
 	for _, spec := range manifest.Agents {
@@ -77,8 +85,13 @@ func run() error {
 		return err
 	}
 	defer sqlDB.Close()
-	if err := db.Migrate(ctx, sqlDB); err != nil {
-		return fmt.Errorf("migrate: %w", err)
+	// A dry run must not write. Migrating on an empty database would create the
+	// schema, and a read-only DB user would fail on it, so the schema is only
+	// ensured for a real run (which then owns the migrations).
+	if !*dryRun {
+		if err := db.Migrate(ctx, sqlDB); err != nil {
+			return fmt.Errorf("migrate: %w", err)
+		}
 	}
 
 	box, err := secrets.New(cfg.EncryptionKey)

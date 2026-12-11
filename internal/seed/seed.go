@@ -94,6 +94,9 @@ func (m *Manifest) normalize() error {
 		return errors.New("manifest has no agents")
 	}
 	seen := make(map[string]struct{}, len(m.Agents))
+	// Two specs that resolve to the same URL would collide on the agents.url
+	// unique index halfway through a run; reject the manifest up front.
+	seenURL := make(map[string]string, len(m.Agents))
 	agents := m.Agents[:0]
 	for _, spec := range m.Agents {
 		spec.Name = strings.TrimSpace(spec.Name)
@@ -119,10 +122,32 @@ func (m *Manifest) normalize() error {
 		if spec.Title == "" {
 			spec.Title = spec.Name
 		}
+		target := spec.URL
+		if target == "" {
+			target = m.BaseURL + agentsPath + spec.Name
+		}
+		if other, dup := seenURL[target]; dup {
+			return fmt.Errorf("manifest agents %q and %q resolve to the same url %q", other, spec.Name, target)
+		}
+		seenURL[target] = spec.Name
 		agents = append(agents, spec)
 	}
 	m.Agents = agents
 	return nil
+}
+
+// HasAgent reports whether ref names a spec (by kagent name or display title).
+func (m Manifest) HasAgent(ref string) bool {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return false
+	}
+	for _, spec := range m.Agents {
+		if spec.Name == ref || spec.Title == ref {
+			return true
+		}
+	}
+	return false
 }
 
 // URL returns the A2A endpoint of one spec.
@@ -300,7 +325,12 @@ func Run(ctx context.Context, deps Deps, opts Options) (Result, error) {
 		res.Warnings = append(res.Warnings, "no app id: agent binding skipped")
 		return res, nil
 	}
-	bind, err := bindAgents(ctx, deps, opts, byID)
+	if opts.DryRun {
+		// Nothing was written, so there are no real agent ids to bind.
+		res.Warnings = append(res.Warnings, "dry run: agent binding not evaluated")
+		return res, nil
+	}
+	bind, err := bindAgents(ctx, deps, opts, byID, registered)
 	if err != nil {
 		if errors.Is(err, ErrAppNotFound) && !opts.RequireApp {
 			res.Warnings = append(res.Warnings, "Lark app "+opts.AppID+" not found: binding skipped")
@@ -311,6 +341,13 @@ func Run(ctx context.Context, deps Deps, opts Options) (Result, error) {
 	res.Bound = bind.ids
 	res.DefaultAgentID = bind.defaultAgentID
 	res.BindingChanged = bind.changed
+	if bind.defaultFellBack {
+		want := opts.DefaultAgent
+		if strings.TrimSpace(want) == "" {
+			want = manifest.DefaultAgent
+		}
+		res.Warnings = append(res.Warnings, fmt.Sprintf("default agent %q did not match a manifest agent; kept %q", want, bind.defaultAgentID))
+	}
 	if bind.changed {
 		log.Info("bound agents to lark app", "app_id", opts.AppID, "agents", len(bind.ids), "default_agent_id", bind.defaultAgentID)
 	}
@@ -398,15 +435,19 @@ func updateAgent(ctx context.Context, deps Deps, opts Options, cur domain.Agent,
 }
 
 type binding struct {
-	ids            []string
-	defaultAgentID string
-	changed        bool
+	ids             []string
+	defaultAgentID  string
+	changed         bool
+	defaultFellBack bool
 }
 
 // bindAgents unions the manifest agents with bindings an operator already made
 // by hand in the console, drops bindings whose agent row is gone, and keeps a
 // usable default agent.
-func bindAgents(ctx context.Context, deps Deps, opts Options, byID map[string]domain.Agent) (binding, error) {
+//
+// ordered is the manifest order (kagent name + id), so the stored binding list
+// is deterministic: a map range would shuffle it on every run.
+func bindAgents(ctx context.Context, deps Deps, opts Options, byID map[string]domain.Agent, ordered []AgentResult) (binding, error) {
 	if deps.Lark == nil {
 		return binding{}, errors.New("seed: lark store is required to bind agents")
 	}
@@ -431,7 +472,10 @@ func bindAgents(ctx context.Context, deps Deps, opts Options, byID map[string]do
 		seen[id] = struct{}{}
 		out = append(out, id)
 	}
-	for _, a := range byID {
+	for _, a := range ordered {
+		if a.ID == "" {
+			continue
+		}
 		if _, dup := seen[a.ID]; dup {
 			continue
 		}
@@ -446,12 +490,24 @@ func bindAgents(ctx context.Context, deps Deps, opts Options, byID map[string]do
 	if want == "" {
 		want = strings.TrimSpace(opts.Manifest.DefaultAgent)
 	}
+	// want is either a kagent spec name (what the manifest documents) or an
+	// agent id. The display name may differ from the spec name, so resolve the
+	// spec name against the manifest order first.
 	def := ""
-	for _, id := range out {
-		a := byID[id]
-		if want != "" && (a.Name == want || a.ID == want) {
-			def = id
-			break
+	if want != "" {
+		for _, a := range ordered {
+			if a.Name == want && a.ID != "" {
+				def = a.ID
+				break
+			}
+		}
+		if def == "" {
+			for _, id := range out {
+				if id == want {
+					def = id
+					break
+				}
+			}
 		}
 	}
 	if def == "" && app.DefaultAgentID != "" {
@@ -462,18 +518,38 @@ func bindAgents(ctx context.Context, deps Deps, opts Options, byID map[string]do
 	if def == "" {
 		def = out[0]
 	}
+	// A requested default that matched nothing must not change routing silently.
+	warnedDefault := want != "" && !defaultMatched(ordered, out, want, def)
 
-	changed := !sameIDs(before, out) || app.DefaultAgentID != def || !app.Enabled
+	// Enabled is deliberately not part of the convergence: the bootstrap row is
+	// created enabled, and forcing it back on would undo an operator who stopped
+	// the bot by disabling the app.
+	changed := !sameIDs(before, out) || app.DefaultAgentID != def
 	if changed && !opts.DryRun {
 		updated := app
 		updated.AgentIDsJSON = mustJSON(out)
 		updated.DefaultAgentID = def
-		updated.Enabled = true
 		if _, err := deps.Lark.Update(ctx, updated); err != nil {
 			return binding{}, fmt.Errorf("bind agents to lark app %s: %w", opts.AppID, err)
 		}
 	}
-	return binding{ids: out, defaultAgentID: def, changed: changed}, nil
+	return binding{ids: out, defaultAgentID: def, changed: changed, defaultFellBack: warnedDefault}, nil
+}
+
+// defaultMatched reports whether want resolved to def (spec name, id, or the
+// agent that kept its existing default).
+func defaultMatched(ordered []AgentResult, out []string, want, def string) bool {
+	for _, a := range ordered {
+		if a.Name == want && a.ID == def {
+			return true
+		}
+	}
+	for _, id := range out {
+		if id == want && id == def {
+			return true
+		}
+	}
+	return false
 }
 
 // parseAgentIDs tolerates a blank or malformed binding column: the console
