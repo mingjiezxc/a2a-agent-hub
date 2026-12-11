@@ -189,3 +189,70 @@ E2E_UI=1 E2E_DATABASE_URL="$(genc dec < ../.deploy/pg_e2e_dsn.genc)" pnpm test
 
 `cmd/dbadmin` is the small helper behind that reset (`-reset
 -require-timescaledb`); it is never used against production.
+
+## 9. Kubernetes (single-node k3s, `10.82.57.49`)
+
+The cluster deployment lives next to the cluster manifests, in
+`agent-deploy/a2a-agent-hub/` (repository `agent-cluster`), with its secrets in
+`agent-secrets/a2a-agent-hub/`. It is a **separate instance** from the Docker
+deployment above: its own namespace, its own TimescaleDB, its own Lark app, so
+the two never compete for a long connection.
+
+What differs from §1–§8:
+
+- **Store**: in-cluster `timescale/timescaledb:2.19.3-pg16` (10Gi
+  `local-path` PVC). The cluster cannot reach the `.103` PostgreSQL, and the
+  PostgreSQL migrations call `create_hypertable`, so a TimescaleDB image is
+  required rather than an optional extra.
+- **Entry**: `NodePort 30094` (`PUBLIC_BASE_URL=http://10.82.57.49:30094`), the
+  same "private network only" shape as the kagent UI. `PUBLIC_BASE_URL` must
+  match the Lark app redirect URL exactly, including the port.
+- **Agents**: kagent agents are reached through the agentgateway `kagent-a2a`
+  listener (`http://agentgateway-proxy.agentgateway-system.svc.cluster.local:9001/agents/kagent/<name>`),
+  one bearer key per agent. The kagent controller itself stays closed by its
+  NetworkPolicy, so the per-agent key model is preserved.
+- **Bootstrap order**: the seed job must finish before the Deployment starts.
+  A fresh database has no administrator (the first one appears on the first
+  OAuth login), so the console cannot register agents, and the bot refuses to
+  start for an app without bound agents.
+
+`cmd/seed-agents` is that one-shot job. It reads a manifest (`base_url`,
+`default_agent`, `agents`) plus one bearer-token file per agent, creates the
+bootstrap Lark app row when missing, registers every agent (card resolved, so
+`status` is `online` or `error` with a reason), and binds the whole set to the
+app with a default agent. It is idempotent: agents are matched by URL, only
+differences are written, and bindings made by hand in the console are kept
+while bindings to deleted agents are dropped.
+
+```bash
+# apply order (after the Secrets are in place)
+kubectl apply -f agent-deploy/a2a-agent-hub/00-namespace.yaml
+kubectl apply -f agent-deploy/a2a-agent-hub/10-postgres.yaml   # wait for pg_isready
+kubectl apply -f agent-deploy/a2a-agent-hub/20-configmaps.yaml
+kubectl apply -f agent-deploy/a2a-agent-hub/50-seed-job.yaml
+kubectl -n a2a-agent-hub wait --for=condition=complete job/a2a-agent-hub-seed --timeout=10m
+kubectl apply -f agent-deploy/a2a-agent-hub/30-services.yaml
+kubectl apply -f agent-deploy/a2a-agent-hub/40-workloads.yaml
+kubectl apply -f agent-deploy/a2a-agent-hub/60-netpol.yaml
+kubectl -n a2a-agent-hub rollout status deploy/a2a-agent-hub --timeout=180s
+```
+
+Re-running the seed job after kagent grows is the supported way to add agents
+(the manifest lives in the ConfigMap `a2a-agent-hub-seed`, the keys in the
+Secret `a2a-agent-hub-kagent-keys`):
+
+```bash
+kubectl -n a2a-agent-hub delete job/a2a-agent-hub-seed --ignore-not-found
+kubectl apply -f agent-deploy/a2a-agent-hub/50-seed-job.yaml
+```
+
+Operational notes:
+
+- `A2A_TURN_TIMEOUT` is raised to `300s` in the ConfigMap: the kagent SRE chain
+  (investigator → domain experts → notify) regularly exceeds the 180s default.
+- The bot uses one long connection per app; do not run `lark-cli`'s event
+  daemon against the same app.
+- `TRUST_PROXY=false` (nothing terminates TLS in front of the hub); audit rows
+  therefore record the NodePort client address.
+- Scale the Deployment to 0 before deleting the namespace if the bot must stop
+  first; the `local-path` PVC keeps the data unless it is deleted explicitly.

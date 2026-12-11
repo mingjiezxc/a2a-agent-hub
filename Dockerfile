@@ -20,13 +20,17 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 COPY --from=web /src/internal/webui/dist ./internal/webui/dist
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /out/a2a-agent-hub ./cmd/server
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /out/a2a-agent-hub ./cmd/server \
+    && CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags "-s -w" -o /out/seed-agents ./cmd/seed-agents
 
 FROM ${RUNTIME_IMAGE}
 RUN apk add --no-cache ca-certificates tzdata \
     && adduser -D -u 10001 -h /app hub \
     && mkdir -p /data && chown hub:hub /data
 COPY --from=gobuild /out/a2a-agent-hub /usr/local/bin/a2a-agent-hub
+# seed-agents is the one-shot bootstrap job (cmd/seed-agents): it registers the
+# agent directory and binds the Lark bot before the server starts.
+COPY --from=gobuild /out/seed-agents /usr/local/bin/seed-agents
 USER 10001
 # DATABASE_URL (PostgreSQL DSN) is supplied through the env file; DB_PATH stays
 # as the SQLite path used by the migration tool and the rollback image.
