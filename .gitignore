@@ -1,57 +1,50 @@
-# local secrets / env
-.env
-.env.*
-!.env.example
-*.local
 
-# runtime data
+bin/
+coverage.out
 .data/
 data/
 *.db
 *.db-shm
 *.db-wal
-
+.deploy/
+.docker-config/
+.DS_Store
+# e2e build artifacts
+e2e/.gocache
+e2e/.gomodcache
+e2e/.gopath
+# e2e local installs
+e2e/node_modules/
+e2e/playwright-report/
+e2e/.pnpm-cache/
+e2e/.pnpm-store/
+e2e/test-results/
+e2e/.tmp/
+.env
+.env.*
+!.env.example
 # Go build & caches
-bin/
 .gocache/
 .gomodcache/
 .gopath/
-coverage.out
-
-# Web
-web/node_modules/
-web/dist/
 internal/webui/dist/*
 !internal/webui/dist/.gitkeep
-web/playwright-report/
-web/test-results/
-e2e/test-results/
-e2e/playwright-report/
-
-# misc
-.DS_Store
+*.local
+# local deployment secrets/data
+# local secrets / env
 *.log
-.tmp*
-
+# misc
+# playwright-cli artifacts
+.pnpm-cache/
 # pnpm local store (home cache is read-only in the sandbox)
 .pnpm-store/
-.pnpm-cache/
-
-# local deployment secrets/data
-.deploy/
-
-# e2e local installs
-e2e/node_modules/
-e2e/.pnpm-store/
-e2e/.pnpm-cache/
-
-# e2e build artifacts
-e2e/.tmp/
-
-.docker-config/
-
-# playwright-cli artifacts
-web/.playwright-cli/
-
-# stray go build output
+# runtime data
 /server
+# stray go build output
+.tmp*
+# Web
+web/dist/
+web/node_modules/
+web/.playwright-cli/
+web/playwright-report/
+web/test-results/

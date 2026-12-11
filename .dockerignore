@@ -21,5 +21,9 @@ e2e/playwright-report
 .pnpm-cache
 e2e/node_modules
 e2e/.tmp
+e2e/.gomodcache
+e2e/.gocache
+e2e/.gopath
+.tmp*
 e2e/.pnpm-store
 e2e/.pnpm-cache
