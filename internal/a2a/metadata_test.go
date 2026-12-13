@@ -4,6 +4,8 @@ import (
 	"testing"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
+
+	"github.com/mingjiezxc/a2a-agent-hub/internal/turn"
 )
 
 func TestIsThoughtPart(t *testing.T) {
@@ -107,6 +109,169 @@ func TestIsReasoningArtifact(t *testing.T) {
 		if IsReasoningArtifact(name) {
 			t.Errorf("%q must not be a reasoning artifact", name)
 		}
+	}
+}
+
+func TestExtractUsage(t *testing.T) {
+	tests := []struct {
+		name  string
+		metas []map[string]any
+		want  turn.Usage
+		ok    bool
+	}{
+		{
+			name: "hub namespace",
+			metas: []map[string]any{{
+				"a2a_hub": map[string]any{
+					"usage": map[string]any{
+						"input_tokens":  128,
+						"output_tokens": 64,
+						"total_tokens":  192,
+					},
+				},
+			}},
+			want: turn.Usage{InputTokens: 128, OutputTokens: 64, TotalTokens: 192, Source: "reported"},
+			ok:   true,
+		},
+		{
+			name: "kagent token usage extension",
+			metas: []map[string]any{{
+				kagentUsageExtensionKey: map[string]any{
+					"inputTokens":       float64(1300),
+					"outputTokens":      float64(210),
+					"reasoningTokens":   float64(40),
+					"cachedInputTokens": float64(800),
+					"totalTokens":       float64(1550),
+				},
+			}},
+			// Reasoning tokens are output tokens the hub's three-field Usage
+			// cannot store separately, so they are folded into output.
+			want: turn.Usage{InputTokens: 1300, OutputTokens: 250, TotalTokens: 1550, Source: "reported"},
+			ok:   true,
+		},
+		{
+			name: "kagent per-response metadata",
+			metas: []map[string]any{{
+				kagentUsageMetadataKey: map[string]any{
+					"promptTokenCount":        float64(1300),
+					"candidatesTokenCount":    float64(210),
+					"thoughtsTokenCount":      float64(40),
+					"cachedContentTokenCount": float64(800),
+					"totalTokenCount":         float64(1550),
+				},
+			}},
+			want: turn.Usage{InputTokens: 1300, OutputTokens: 250, TotalTokens: 1550, Source: "reported"},
+			ok:   true,
+		},
+		{
+			name: "kagent extension without a provider total",
+			metas: []map[string]any{{
+				kagentUsageExtensionKey: map[string]any{
+					"inputTokens":  100,
+					"outputTokens": 20,
+				},
+			}},
+			want: turn.Usage{InputTokens: 100, OutputTokens: 20, TotalTokens: 120, Source: "reported"},
+			ok:   true,
+		},
+		{
+			name: "kagent extension wins over per-response counts",
+			metas: []map[string]any{{
+				kagentUsageExtensionKey: map[string]any{
+					"inputTokens":  10,
+					"outputTokens": 5,
+					"totalTokens":  15,
+				},
+				kagentUsageMetadataKey: map[string]any{
+					"promptTokenCount":     100,
+					"candidatesTokenCount": 50,
+					"totalTokenCount":      150,
+				},
+			}},
+			want: turn.Usage{InputTokens: 10, OutputTokens: 5, TotalTokens: 15, Source: "reported"},
+			ok:   true,
+		},
+		{
+			name: "kagent numbers encoded as strings",
+			metas: []map[string]any{{
+				kagentUsageExtensionKey: map[string]any{
+					"inputTokens":  "128",
+					"outputTokens": "64",
+					"totalTokens":  "192",
+				},
+			}},
+			want: turn.Usage{InputTokens: 128, OutputTokens: 64, TotalTokens: 192, Source: "reported"},
+			ok:   true,
+		},
+		{
+			name: "cache-only kagent payload is not usage",
+			metas: []map[string]any{{
+				kagentUsageMetadataKey: map[string]any{"cachedContentTokenCount": 800},
+			}},
+			ok: false,
+		},
+		{
+			name: "empty kagent payload falls through to the next format",
+			metas: []map[string]any{{
+				kagentUsageExtensionKey: map[string]any{},
+				"usage": map[string]any{
+					"input_tokens":  4,
+					"output_tokens": 6,
+				},
+			}},
+			want: turn.Usage{InputTokens: 4, OutputTokens: 6, TotalTokens: 10, Source: "reported"},
+			ok:   true,
+		},
+		{
+			name: "top-level usage map",
+			metas: []map[string]any{{
+				"usage": map[string]any{"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+			}},
+			want: turn.Usage{InputTokens: 10, OutputTokens: 5, TotalTokens: 15, Source: "reported"},
+			ok:   true,
+		},
+		{
+			name: "flat snake_case",
+			metas: []map[string]any{{
+				"prompt_tokens":     20,
+				"completion_tokens": 10,
+				"total_tokens":      30,
+			}},
+			want: turn.Usage{InputTokens: 20, OutputTokens: 10, TotalTokens: 30, Source: "reported"},
+			ok:   true,
+		},
+		{
+			name: "dotted gen_ai keys",
+			metas: []map[string]any{{
+				"gen_ai.usage.input_tokens":  7,
+				"gen_ai.usage.output_tokens": 3,
+			}},
+			want: turn.Usage{InputTokens: 7, OutputTokens: 3, TotalTokens: 10, Source: "reported"},
+			ok:   true,
+		},
+		{
+			name:  "nothing reported",
+			metas: []map[string]any{{"other": "value"}},
+			ok:    false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := ExtractUsage(tc.metas...)
+			if ok != tc.ok {
+				t.Fatalf("ok = %v; want %v (usage %+v)", ok, tc.ok, got)
+			}
+			if !tc.ok {
+				if got.Source != "unknown" || got.TotalTokens != 0 {
+					t.Fatalf("unreported usage = %+v; want unknown with zero tokens", got)
+				}
+				return
+			}
+			if got != tc.want {
+				t.Fatalf("usage = %+v; want %+v", got, tc.want)
+			}
+		})
 	}
 }
 

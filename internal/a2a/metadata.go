@@ -13,6 +13,15 @@ import (
 // hubMetadataKey is the metadata namespace defined in docs/api-contract.md.
 const hubMetadataKey = "a2a_hub"
 
+// kagent reports token usage under two metadata keys: the versioned
+// token-usage extension URI on the status update that ends a task, and a
+// best-effort per-response key. Both use camelCase counts instead of the hub's
+// snake_case convention.
+const (
+	kagentUsageExtensionKey = "https://kagent.dev/extensions/usage/v1"
+	kagentUsageMetadataKey  = "kagent.dev/a2a/usage"
+)
+
 // Agent process metadata. kagent marks reasoning text parts with
 // kagent.dev/a2a/thought and gives data parts a semantic type through
 // kagent.dev/a2a/part-type. Older ADK adopters used the adk_/kagent_ prefixes.
@@ -143,10 +152,11 @@ func truthy(v any) bool {
 
 // ExtractUsage finds reported token usage in event/message/task metadata.
 //
-// Precedence follows docs/otlp-conventions.md: a2a_hub.usage, then
-// usage/token_usage/tokens maps, then flat prompt_tokens/completion_tokens/
-// total_tokens, then dotted gen_ai.usage.* keys. When nothing is present the
-// usage is reported as unknown with zero tokens; the hub never estimates.
+// Precedence follows docs/otlp-conventions.md: a2a_hub.usage, then the kagent
+// usage extension and per-response key, then usage/token_usage/tokens maps,
+// then flat prompt_tokens/completion_tokens/total_tokens, then dotted
+// gen_ai.usage.* keys. When nothing is present the usage is reported as unknown
+// with zero tokens; the hub never estimates.
 func ExtractUsage(metas ...map[string]any) (turn.Usage, bool) {
 	unknown := turn.Usage{Source: "unknown"}
 	for _, meta := range metas {
@@ -157,6 +167,9 @@ func ExtractUsage(metas ...map[string]any) (turn.Usage, bool) {
 			if u, ok := usageFromMap(asMap(hub["usage"])); ok {
 				return u, true
 			}
+		}
+		if u, ok := kagentUsage(meta); ok {
+			return u, true
 		}
 		for _, key := range []string{"usage", "token_usage", "tokens"} {
 			if u, ok := usageFromMap(asMap(meta[key])); ok {
@@ -171,6 +184,32 @@ func ExtractUsage(metas ...map[string]any) (turn.Usage, bool) {
 		}
 	}
 	return unknown, false
+}
+
+// kagentUsage reads the usage kagent reports in camelCase. The task-lifetime
+// extension is authoritative; the per-response key is the fallback. Reasoning
+// tokens are part of the model output and the hub's Usage has no separate
+// bucket for them, so they are folded into OutputTokens.
+func kagentUsage(meta map[string]any) (turn.Usage, bool) {
+	if u, ok := kagentUsageFromMap(asMap(meta[kagentUsageExtensionKey])); ok {
+		return u, true
+	}
+	return kagentUsageFromMap(asMap(meta[kagentUsageMetadataKey]))
+}
+
+func kagentUsageFromMap(m map[string]any) (turn.Usage, bool) {
+	if len(m) == 0 {
+		return turn.Usage{}, false
+	}
+	in, hasIn := intFromAny(firstNonNil(m["inputTokens"], m["promptTokenCount"]))
+	out, hasOut := intFromAny(firstNonNil(m["outputTokens"], m["candidatesTokenCount"]))
+	reasoning, hasReasoning := intFromAny(firstNonNil(m["reasoningTokens"], m["thoughtsTokenCount"]))
+	total, hasTotal := intFromAny(firstNonNil(m["totalTokens"], m["totalTokenCount"]))
+	if !hasIn && !hasOut && !hasReasoning && !hasTotal {
+		return turn.Usage{}, false
+	}
+	out += reasoning
+	return normalizeUsage(in, out, total), true
 }
 
 func usageFromMap(m map[string]any) (turn.Usage, bool) {
