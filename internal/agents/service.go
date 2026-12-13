@@ -717,6 +717,8 @@ type ImportInput struct {
 	Name        string
 	Description string
 	URL         string
+	// AccessMode is the source's default ACL for new agents.
+	AccessMode  string
 	SourceID    string
 	SourceRef   string
 	SourceState string
@@ -746,6 +748,10 @@ func (s *Service) Import(ctx context.Context, actor Actor, in ImportInput) (*dom
 	if state == "" {
 		state = domain.AgentSourceStateActive
 	}
+	accessMode := strings.TrimSpace(in.AccessMode)
+	if accessMode != domain.AgentAccessRestricted {
+		accessMode = domain.AgentAccessOpen
+	}
 	agent := domain.Agent{
 		ID:          domain.NewID("ag"),
 		Name:        strings.TrimSpace(in.Name),
@@ -754,6 +760,7 @@ func (s *Service) Import(ctx context.Context, actor Actor, in ImportInput) (*dom
 		CardURL:     a2a.CardURLFor(targetURL),
 		AuthType:    domain.AuthTypeNone,
 		Status:      domain.AgentStatusUnknown,
+		AccessMode:  accessMode,
 		SourceID:    strings.TrimSpace(in.SourceID),
 		SourceRef:   strings.TrimSpace(in.SourceRef),
 		SourceState: state,
@@ -772,9 +779,10 @@ func (s *Service) Import(ctx context.Context, actor Actor, in ImportInput) (*dom
 		return nil, false, apperr.Internal(err)
 	}
 	s.record(ctx, actor, audit.ActionAgentCreate, agent.ID, domain.AuditOutcomeSuccess, "", map[string]any{
-		"url":        agent.URL,
-		"status":     agent.Status,
-		"source_ref": agent.SourceRef,
+		"url":         agent.URL,
+		"status":      agent.Status,
+		"access_mode": agent.AccessMode,
+		"source_ref":  agent.SourceRef,
 	})
 	s.invalidate(agent.ID)
 	return &agent, true, nil

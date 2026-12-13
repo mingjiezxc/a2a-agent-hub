@@ -539,6 +539,7 @@ export const agentSourceSchema = z.object({
   namespace: z.string().default('kagent'),
   controller_url: z.string().default(''),
   sync_interval: count.default(300),
+  default_access_mode: z.enum(['open', 'restricted']).catch('restricted'),
   enabled: boolField,
   status: z.string().default('unknown'),
   status_detail: z.string().default(''),
@@ -621,6 +622,7 @@ export const kagentSourceFormSchema = z.object({
     .int('请输入整数秒')
     .min(60, '最小 60 秒')
     .max(86400, '最大 86400 秒'),
+  default_access_mode: z.enum(['open', 'restricted']),
 })
 
 export type KagentSourceForm = z.infer<typeof kagentSourceFormSchema>

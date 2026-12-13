@@ -90,10 +90,12 @@ describe('kagent schemas', () => {
         controller_url: 'http://kagent-controller.kagent.svc.cluster.local:8083',
         status: 'ok',
         agent_count: '2',
+        default_access_mode: 'restricted',
       },
       items: [{ ref: 'kagent/kagent/test-echo', name: 'test-echo', ready: '1', state: 'active' }],
     })
     expect(detail.source.agent_count).toBe(2)
+    expect(detail.source.default_access_mode).toBe('restricted')
     expect(detail.items[0]?.ready).toBe(true)
   })
 

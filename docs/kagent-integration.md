@@ -68,6 +68,12 @@ ServiceAccount，令牌自动轮换。
 同步结果在 API/UI 里以
 `{scanned, created, adopted, updated, missing, refreshed, url_changed, auth_cleared, warnings, errors}` 返回。
 
+**新 Agent 默认权限**：来源有 `default_access_mode`（`restricted` 默认，或
+`open`）。它只在同步**新建** Agent 时写入 `agents.access_mode`；接管/已存在的
+Agent 保留自己的 ACL，重新同步不会覆盖人工策略。默认受限意味着新发现
+的 kagent Agent 先只有管理员能用，管理员在 Agent 的「访问控制」里授权用户/组，
+或把来源默认改为开放。
+
 ## 5. 展示什么
 
 - Agent 列表：`kagent` 来源徽标（tooltip 显示 `ref`；`missing` 用 warning）。

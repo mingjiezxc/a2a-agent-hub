@@ -190,6 +190,9 @@ func TestSyncCreatesAgentsAndPinsInterfaces(t *testing.T) {
 		if agent.AuthType != domain.AuthTypeNone {
 			t.Fatalf("%s auth = %q", agent.Name, agent.AuthType)
 		}
+		if agent.AccessMode != domain.AgentAccessRestricted {
+			t.Fatalf("%s access mode = %q, want restricted", agent.Name, agent.AccessMode)
+		}
 		if !strings.HasPrefix(agent.URL, env.controller.URL+"/agents/kagent/") {
 			t.Fatalf("%s url = %q", agent.Name, agent.URL)
 		}

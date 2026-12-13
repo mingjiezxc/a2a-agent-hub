@@ -26,15 +26,18 @@ type AgentSource struct {
 	Namespace     string
 	ControllerURL string
 	SyncInterval  int
-	Enabled       bool
-	Status        string
-	StatusDetail  string
-	LastSyncedAt  *time.Time
-	CreatedBy     string
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
-	AgentCount    int
-	MissingCount  int
+	// DefaultAccessMode is applied to agents created by this source. An
+	// existing agent keeps its own access_mode/entries (manual ACL wins).
+	DefaultAccessMode string
+	Enabled           bool
+	Status            string
+	StatusDetail      string
+	LastSyncedAt      *time.Time
+	CreatedBy         string
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
+	AgentCount        int
+	MissingCount      int
 }
 
 // KagentMeta is the whitelisted kagent-side snapshot stored on a linked agent.

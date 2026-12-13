@@ -32,6 +32,7 @@ const SOURCE = {
   namespace: 'kagent',
   controller_url: 'http://kagent-controller.kagent.svc.cluster.local:8083',
   sync_interval: 300,
+  default_access_mode: 'restricted',
   enabled: true,
   status: 'ok',
   status_detail: '',
@@ -104,6 +105,7 @@ describe('KagentPage', () => {
     expect(screen.getByText('同步正常')).toBeDefined()
     expect(screen.getByText('2 个')).toBeDefined()
     expect(screen.getByText('ns/kagent')).toBeDefined()
+    expect(screen.getByText(/默认受限/)).toBeDefined()
   })
 
   it('creates a source and sends the sync flag', async () => {
@@ -125,6 +127,7 @@ describe('KagentPage', () => {
       namespace: 'kagent',
       controller_url: CONFIG.default_controller_url,
       sync: true,
+      default_access_mode: 'restricted',
     })
     expect(await screen.findByText('Kagent 关联已创建')).toBeDefined()
   })

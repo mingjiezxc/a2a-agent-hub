@@ -11,7 +11,7 @@ import (
 )
 
 const agentSourceColumns = `s.id, s.name, s.kind, s.namespace, s.controller_url,
-	s.sync_interval, s.enabled, s.status, s.status_detail, s.last_synced_at,
+	s.sync_interval, s.default_access_mode, s.enabled, s.status, s.status_detail, s.last_synced_at,
 	COALESCE(s.created_by, ''), s.created_at, s.updated_at,
 	(SELECT COUNT(*) FROM agents a WHERE a.source_id = s.id AND a.source_state = 'active'),
 	(SELECT COUNT(*) FROM agents a WHERE a.source_id = s.id AND a.source_state = 'missing')`
@@ -25,7 +25,7 @@ func scanAgentSource(row rowScanner) (domain.AgentSource, error) {
 		updatedAt    int64
 	)
 	if err := row.Scan(&src.ID, &src.Name, &src.Kind, &src.Namespace, &src.ControllerURL,
-		&src.SyncInterval, &enabled, &src.Status, &src.StatusDetail, &lastSyncedAt,
+		&src.SyncInterval, &src.DefaultAccessMode, &enabled, &src.Status, &src.StatusDetail, &lastSyncedAt,
 		&src.CreatedBy, &createdAt, &updatedAt, &src.AgentCount, &src.MissingCount); err != nil {
 		return domain.AgentSource{}, err
 	}
@@ -85,10 +85,10 @@ var ErrAgentSourceNotFound = errors.New("agent source not found")
 // CreateAgentSource inserts a source.
 func CreateAgentSource(ctx context.Context, q DBTX, src domain.AgentSource) error {
 	_, err := q.ExecContext(ctx, `INSERT INTO agent_sources (
-		id, name, kind, namespace, controller_url, sync_interval, enabled,
+		id, name, kind, namespace, controller_url, sync_interval, default_access_mode, enabled,
 		status, status_detail, last_synced_at, created_by, created_at, updated_at
-	) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		src.ID, src.Name, src.Kind, src.Namespace, src.ControllerURL, src.SyncInterval,
+	) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		src.ID, src.Name, src.Kind, src.Namespace, src.ControllerURL, src.SyncInterval, src.DefaultAccessMode,
 		boolToInt(src.Enabled), src.Status, src.StatusDetail, nullableMS(src.LastSyncedAt),
 		nullableSourceString(src.CreatedBy), domain.MS(src.CreatedAt), domain.MS(src.UpdatedAt),
 	)
@@ -101,10 +101,10 @@ func CreateAgentSource(ctx context.Context, q DBTX, src domain.AgentSource) erro
 // UpdateAgentSource rewrites the mutable source fields.
 func UpdateAgentSource(ctx context.Context, q DBTX, src domain.AgentSource) error {
 	res, err := q.ExecContext(ctx, `UPDATE agent_sources SET
-		name = ?, namespace = ?, controller_url = ?, sync_interval = ?, enabled = ?,
+		name = ?, namespace = ?, controller_url = ?, sync_interval = ?, default_access_mode = ?, enabled = ?,
 		status = ?, status_detail = ?, last_synced_at = ?, updated_at = ?
 		WHERE id = ?`,
-		src.Name, src.Namespace, src.ControllerURL, src.SyncInterval, boolToInt(src.Enabled),
+		src.Name, src.Namespace, src.ControllerURL, src.SyncInterval, src.DefaultAccessMode, boolToInt(src.Enabled),
 		src.Status, src.StatusDetail, nullableMS(src.LastSyncedAt), domain.MS(src.UpdatedAt), src.ID,
 	)
 	if err != nil {

@@ -110,20 +110,23 @@ func (s *Service) Config() ConfigView {
 
 // SourceDTO is the list/detail representation of one source.
 type SourceDTO struct {
-	ID            string     `json:"id"`
-	Name          string     `json:"name"`
-	Kind          string     `json:"kind"`
-	Namespace     string     `json:"namespace"`
-	ControllerURL string     `json:"controller_url"`
-	SyncInterval  int        `json:"sync_interval"`
-	Enabled       bool       `json:"enabled"`
-	Status        string     `json:"status"`
-	StatusDetail  string     `json:"status_detail"`
-	LastSyncedAt  *time.Time `json:"last_synced_at"`
-	AgentCount    int        `json:"agent_count"`
-	MissingCount  int        `json:"missing_count"`
-	CreatedAt     time.Time  `json:"created_at"`
-	UpdatedAt     time.Time  `json:"updated_at"`
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	Kind          string `json:"kind"`
+	Namespace     string `json:"namespace"`
+	ControllerURL string `json:"controller_url"`
+	SyncInterval  int    `json:"sync_interval"`
+	// DefaultAccessMode is applied to agents created by this source; existing
+	// agents keep their own ACL.
+	DefaultAccessMode string     `json:"default_access_mode"`
+	Enabled           bool       `json:"enabled"`
+	Status            string     `json:"status"`
+	StatusDetail      string     `json:"status_detail"`
+	LastSyncedAt      *time.Time `json:"last_synced_at"`
+	AgentCount        int        `json:"agent_count"`
+	MissingCount      int        `json:"missing_count"`
+	CreatedAt         time.Time  `json:"created_at"`
+	UpdatedAt         time.Time  `json:"updated_at"`
 }
 
 // SourceItemDTO is one discovered/ linked agent on the detail page.
@@ -152,36 +155,40 @@ type CreateInput struct {
 	Namespace     string `json:"namespace"`
 	ControllerURL string `json:"controller_url"`
 	SyncInterval  int    `json:"sync_interval"`
-	Enabled       *bool  `json:"enabled"`
-	Sync          bool   `json:"sync"`
+	// DefaultAccessMode defaults to "restricted" when omitted.
+	DefaultAccessMode string `json:"default_access_mode"`
+	Enabled           *bool  `json:"enabled"`
+	Sync              bool   `json:"sync"`
 }
 
 // UpdateInput is the PATCH payload. Omitted fields are kept.
 type UpdateInput struct {
-	Name          *string `json:"name"`
-	Namespace     *string `json:"namespace"`
-	ControllerURL *string `json:"controller_url"`
-	SyncInterval  *int    `json:"sync_interval"`
-	Enabled       *bool   `json:"enabled"`
-	Sync          bool    `json:"sync"`
+	Name              *string `json:"name"`
+	Namespace         *string `json:"namespace"`
+	ControllerURL     *string `json:"controller_url"`
+	SyncInterval      *int    `json:"sync_interval"`
+	DefaultAccessMode *string `json:"default_access_mode"`
+	Enabled           *bool   `json:"enabled"`
+	Sync              bool    `json:"sync"`
 }
 
 func toSourceDTO(src domain.AgentSource) SourceDTO {
 	return SourceDTO{
-		ID:            src.ID,
-		Name:          src.Name,
-		Kind:          src.Kind,
-		Namespace:     src.Namespace,
-		ControllerURL: src.ControllerURL,
-		SyncInterval:  src.SyncInterval,
-		Enabled:       src.Enabled,
-		Status:        src.Status,
-		StatusDetail:  src.StatusDetail,
-		LastSyncedAt:  src.LastSyncedAt,
-		AgentCount:    src.AgentCount,
-		MissingCount:  src.MissingCount,
-		CreatedAt:     src.CreatedAt,
-		UpdatedAt:     src.UpdatedAt,
+		ID:                src.ID,
+		Name:              src.Name,
+		Kind:              src.Kind,
+		Namespace:         src.Namespace,
+		ControllerURL:     src.ControllerURL,
+		SyncInterval:      src.SyncInterval,
+		DefaultAccessMode: src.DefaultAccessMode,
+		Enabled:           src.Enabled,
+		Status:            src.Status,
+		StatusDetail:      src.StatusDetail,
+		LastSyncedAt:      src.LastSyncedAt,
+		AgentCount:        src.AgentCount,
+		MissingCount:      src.MissingCount,
+		CreatedAt:         src.CreatedAt,
+		UpdatedAt:         src.UpdatedAt,
 	}
 }
 
@@ -255,12 +262,13 @@ func (s *Service) Create(ctx context.Context, actor agents.Actor, in CreateInput
 		enabled = *in.Enabled
 	}
 	src, err := s.normalize(domain.AgentSource{
-		Name:          in.Name,
-		Kind:          domain.AgentSourceKindKagent,
-		Namespace:     in.Namespace,
-		ControllerURL: in.ControllerURL,
-		SyncInterval:  in.SyncInterval,
-		Enabled:       enabled,
+		Name:              in.Name,
+		Kind:              domain.AgentSourceKindKagent,
+		Namespace:         in.Namespace,
+		ControllerURL:     in.ControllerURL,
+		SyncInterval:      in.SyncInterval,
+		DefaultAccessMode: in.DefaultAccessMode,
+		Enabled:           enabled,
 	})
 	if err != nil {
 		return SourceDTO{}, nil, err
@@ -326,6 +334,9 @@ func (s *Service) Update(ctx context.Context, actor agents.Actor, id string, in 
 	}
 	if in.SyncInterval != nil {
 		src.SyncInterval = *in.SyncInterval
+	}
+	if in.DefaultAccessMode != nil {
+		src.DefaultAccessMode = *in.DefaultAccessMode
 	}
 	if in.Enabled != nil {
 		src.Enabled = *in.Enabled
@@ -421,6 +432,13 @@ func (s *Service) normalize(src domain.AgentSource) (domain.AgentSource, error) 
 	src.Namespace = strings.TrimSpace(src.Namespace)
 	src.ControllerURL = strings.TrimRight(strings.TrimSpace(src.ControllerURL), "/")
 	src.Kind = domain.AgentSourceKindKagent
+	src.DefaultAccessMode = strings.TrimSpace(src.DefaultAccessMode)
+	if src.DefaultAccessMode == "" {
+		src.DefaultAccessMode = domain.AgentAccessRestricted
+	}
+	if src.DefaultAccessMode != domain.AgentAccessRestricted && src.DefaultAccessMode != domain.AgentAccessOpen {
+		return src, apperr.Invalid("默认权限只能是 restricted 或 open")
+	}
 	if src.Name == "" || len(src.Name) > 64 {
 		return src, apperr.Invalid("关联名称不能为空且不超过 64 个字符")
 	}
@@ -504,16 +522,17 @@ func (s *Service) EnsureBootstrapSource(ctx context.Context) error {
 	}
 	now := s.now()
 	src := domain.AgentSource{
-		ID:            domain.NewID("src"),
-		Name:          name,
-		Kind:          domain.AgentSourceKindKagent,
-		Namespace:     s.cfg.KagentSourceNamespace,
-		ControllerURL: s.cfg.KagentSourceControllerURL,
-		SyncInterval:  int(s.cfg.KagentSourceSyncInterval / time.Second),
-		Enabled:       true,
-		Status:        domain.AgentSourceStatusUnknown,
-		CreatedAt:     now,
-		UpdatedAt:     now,
+		ID:                domain.NewID("src"),
+		Name:              name,
+		Kind:              domain.AgentSourceKindKagent,
+		Namespace:         s.cfg.KagentSourceNamespace,
+		ControllerURL:     s.cfg.KagentSourceControllerURL,
+		SyncInterval:      int(s.cfg.KagentSourceSyncInterval / time.Second),
+		DefaultAccessMode: domain.AgentAccessRestricted,
+		Enabled:           true,
+		Status:            domain.AgentSourceStatusUnknown,
+		CreatedAt:         now,
+		UpdatedAt:         now,
 	}
 	src, err := s.normalize(src)
 	if err != nil {

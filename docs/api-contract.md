@@ -212,6 +212,7 @@ cluster (`GET /api/kagent/config` → `in_cluster`).
   "namespace": "kagent",
   "controller_url": "http://kagent-controller.kagent.svc.cluster.local:8083",
   "sync_interval": 300,
+  "default_access_mode": "restricted",
   "enabled": true,
   "status": "ok",
   "status_detail": "",
@@ -227,7 +228,7 @@ cluster (`GET /api/kagent/config` → `in_cluster`).
 |---|---|---|---|
 | GET | `/api/kagent/config` | — | `{ in_cluster, default_namespace, default_controller_url }` |
 | GET | `/api/kagent/sources` | — | array of sources with linked/missing counts |
-| POST | `/api/kagent/sources` | `{ "name", "namespace"?, "controller_url"?, "sync_interval"?, "enabled"?, "sync"? }` | `sync` defaults true; returns `{ source, sync }`; a failed first sync still creates the source with `status=error` |
+| POST | `/api/kagent/sources` | `{ "name", "namespace"?, "controller_url"?, "sync_interval"?, "default_access_mode"?, "enabled"?, "sync"? }` | `sync` defaults true; `default_access_mode` defaults `restricted`; returns `{ source, sync }`; a failed first sync still creates the source with `status=error` |
 | GET | `/api/kagent/sources/{id}` | — | `{ source, items: [{ ref, name, template, model, ready, state, agent_id, agent_name, agent_url, agent_status }] }` |
 | PATCH | `/api/kagent/sources/{id}` | same fields, all optional; `sync` optional | partial update; returns `{ source, sync }` |
 | DELETE | `/api/kagent/sources/{id}` | — | unlinks every agent (they stay) and deletes the source; returns `{ unlinked }` |
@@ -246,6 +247,11 @@ cluster (`GET /api/kagent/config` → `in_cluster`).
 An unreachable/not-ready card is a per-agent `errors` entry, not a source
 failure. A hub agent whose upstream disappears is marked `source_state=missing`
 and `status=offline`; its conversations and ACL are kept.
+
+`default_access_mode` is `open` or `restricted` (default `restricted`) and is
+applied only when the sync **creates** an agent. An existing/adopted agent keeps
+its own `access_mode` and ACL entries, so re-syncing or changing the default
+never overwrites a manual policy.
 
 ## Users (admin)
 

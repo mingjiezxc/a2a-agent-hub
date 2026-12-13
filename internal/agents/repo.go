@@ -101,17 +101,21 @@ func (r *repo) getByName(ctx context.Context, name string) (*domain.Agent, error
 	return &a, nil
 }
 
-// insert creates an agent. access_mode is intentionally omitted so a new agent
-// starts at the migration default 'open'; the ACL service owns that column.
+// insert creates an agent. An empty access_mode means the historical default
+// ('open'); a source import passes the source's default explicitly.
 func (r *repo) insert(ctx context.Context, a domain.Agent) error {
+	accessMode := a.AccessMode
+	if accessMode == "" {
+		accessMode = domain.AgentAccessOpen
+	}
 	_, err := r.db.ExecContext(ctx, `INSERT INTO agents (
 		id, name, description, url, card_url, card_json, protocol_version, transport,
-		status, status_detail, auth_type, auth_header_name, auth_secret_enc,
+		status, status_detail, access_mode, auth_type, auth_header_name, auth_secret_enc,
 		source_id, source_ref, source_state, source_meta,
 		created_by, created_at, updated_at, last_checked_at
-	) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		a.ID, a.Name, a.Description, a.URL, a.CardURL, a.CardJSON, a.ProtocolVersion, a.Transport,
-		a.Status, a.StatusDetail, a.AuthType, a.AuthHeaderName, a.AuthSecretEnc,
+		a.Status, a.StatusDetail, accessMode, a.AuthType, a.AuthHeaderName, a.AuthSecretEnc,
 		nullableString(a.SourceID), a.SourceRef, a.SourceState, a.SourceMeta,
 		nullableString(a.CreatedBy), domain.MS(a.CreatedAt), domain.MS(a.UpdatedAt),
 		nullableTime(a.LastCheckedAt),

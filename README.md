@@ -28,7 +28,9 @@ MCP clients ──┘        │                  └─ upstream MCP tools
   the agent page. The hub talks to `kagent-controller` directly, so no per-agent
   gateway key is needed; card JSON-RPC interfaces are pinned to the in-cluster
   endpoint. Deleting an upstream Agent marks the hub row `missing` without
-  deleting its conversations/ACL.
+  deleting its conversations/ACL. Each source has a **default access mode**
+  (`restricted` by default, or `open`) applied to newly discovered agents only;
+  existing/adopted agents keep their manual ACL.
 - **Streaming chat** — web SSE chat with status, deltas, artifacts, tool calls,
   token usage, cancellation, history, and `INPUT_REQUIRED` continuation.
 - **Per-agent access control** — each agent is `open` (everyone, deny list

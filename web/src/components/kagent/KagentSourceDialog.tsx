@@ -11,7 +11,7 @@ import {
   type KagentSourceForm,
 } from '../../lib/schemas'
 import { Button } from '../ui/Button'
-import { Field, Input } from '../ui/Field'
+import { Field, Input, Select } from '../ui/Field'
 import { Modal } from '../ui/Dialog'
 import { InlineAlert } from '../ui/Feedback'
 import { SwitchField } from '../ui/Switch'
@@ -61,6 +61,9 @@ function KagentSourceForm({
     source?.controller_url ?? config?.default_controller_url ?? '',
   )
   const [interval, setIntervalValue] = useState(String(source?.sync_interval ?? 300))
+  const [defaultAccessMode, setDefaultAccessMode] = useState<'open' | 'restricted'>(
+    source?.default_access_mode ?? 'restricted',
+  )
   const [enabled, setEnabled] = useState(source?.enabled ?? true)
   const [sync, setSync] = useState(!editing)
   const [error, setError] = useState('')
@@ -124,6 +127,7 @@ function KagentSourceForm({
                 namespace,
                 controller_url: controllerURL,
                 sync_interval: interval,
+                default_access_mode: defaultAccessMode,
               })
               if (!parsed.success) {
                 setErrors(zodFieldErrors(parsed.error))
@@ -204,6 +208,21 @@ function KagentSourceForm({
           checked={enabled}
           onCheckedChange={setEnabled}
         />
+        <Field
+          label="新 Agent 默认权限"
+          htmlFor="kagent-access"
+          hint="只影响之后由该关联新建的 Agent；已存在的 Agent 保留原有访问控制。"
+        >
+          <Select
+            id="kagent-access"
+            value={defaultAccessMode}
+            onChange={(event) => setDefaultAccessMode(event.target.value as 'open' | 'restricted')}
+            options={[
+              { value: 'restricted', label: '受限（仅授权用户/组）' },
+              { value: 'open', label: '开放（所有用户）' },
+            ]}
+          />
+        </Field>
         <SwitchField
           id="kagent-sync-now"
           label="保存后立即同步"

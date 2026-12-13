@@ -141,6 +141,34 @@ func TestCreateResolvesCard(t *testing.T) {
 	}
 }
 
+func TestImportUsesRequestedAccessMode(t *testing.T) {
+	env := newTestEnv(t)
+	restrictedCard := fakeCardServer(t, "Restricted Import")
+	imported, created, err := env.svc.Import(context.Background(), env.actor(env.admin), ImportInput{
+		Name:       "restricted import",
+		URL:        restrictedCard.URL,
+		AccessMode: domain.AgentAccessRestricted,
+	})
+	if err != nil || !created {
+		t.Fatalf("import restricted: %v created=%v", err, created)
+	}
+	if imported.AccessMode != domain.AgentAccessRestricted {
+		t.Fatalf("access mode = %q, want restricted", imported.AccessMode)
+	}
+
+	openCard := fakeCardServer(t, "Open Import")
+	open, _, err := env.svc.Import(context.Background(), env.actor(env.admin), ImportInput{
+		Name: "open import",
+		URL:  openCard.URL,
+	})
+	if err != nil {
+		t.Fatalf("import open: %v", err)
+	}
+	if open.AccessMode != domain.AgentAccessOpen {
+		t.Fatalf("access mode = %q, want open", open.AccessMode)
+	}
+}
+
 func TestCreateStoresErrorOnCardFailure(t *testing.T) {
 	env := newTestEnv(t)
 	badSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

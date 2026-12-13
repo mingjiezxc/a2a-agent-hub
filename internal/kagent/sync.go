@@ -214,6 +214,7 @@ func (s *Service) syncSource(ctx context.Context, src domain.AgentSource, actor 
 			Name:        item.name,
 			Description: item.meta.Description,
 			URL:         item.url,
+			AccessMode:  src.DefaultAccessMode,
 			SourceID:    src.ID,
 			SourceRef:   item.ref,
 			SourceState: domain.AgentSourceStateActive,

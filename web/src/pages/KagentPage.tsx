@@ -171,7 +171,10 @@ function KagentContent() {
                     <tr key={source.id}>
                       <td>
                         <p className="font-medium text-ink">{source.name}</p>
-                        <p className="text-xs text-subtle">{source.enabled ? '已启用' : '后台同步已关闭'}</p>
+                        <p className="text-xs text-subtle">
+                          {source.enabled ? '已启用' : '后台同步已关闭'} · 默认
+                          {source.default_access_mode === 'restricted' ? '受限' : '开放'}
+                        </p>
                       </td>
                       <td>
                         <p className="font-mono text-xs text-muted">ns/{source.namespace}</p>
