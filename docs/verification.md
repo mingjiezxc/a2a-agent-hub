@@ -792,16 +792,25 @@ an admin's policy.
 
 ## Kagent 用量上报 (2026-12-13)
 
-`internal/a2a` now reads the token usage kagent reports: the task-lifetime
+`internal/a2a` reads kagent's camelCase token usage: the task-lifetime
 `https://kagent.dev/extensions/usage/v1` payload and the per-response
-`kagent.dev/a2a/usage` key (camelCase). Reasoning tokens are folded into
-`output_tokens`; the hub still never estimates. The A2A client activates the
+`kagent.dev/a2a/usage` key. Reasoning tokens are folded into `output_tokens`
+(kagent defines `outputTokens` as excluding reasoning and `totalTokens` as
+including it); the hub still never estimates. The A2A client activates the
 extension when the agent card advertises it.
+
+Because the extension is task-lifetime, `chat.persist` subtracts the usage
+already recorded for the same agent+task before writing the assistant message,
+the live usage frame, `usage_events` and the OTLP attributes. A failed prior
+lookup degrades that turn to unknown instead of poisoning the next delta; the
+lookup's dependence on `turns` row retention is documented in the code.
 
 | check | evidence |
 |---|---|
-| Unit/stream tests | `TestExtractUsage` (12 cases), `TestSendTurnReadsKagentUsageExtension`, `TestSendTurnActivatesKagentUsageExtension`, `TestSendTurnSkipsUnadvertisedUsageExtension` |
+| Unit/stream tests | `TestExtractUsage` (16 cases incl. kagent formats, precedence and zero/unparseable fallbacks), `TestSendTurnReadsKagentUsageExtension`, `TestSendTurnActivatesKagentUsageExtension`, `TestSendTurnSkipsUnadvertisedUsageExtension`, `TestAccumulatorReadsKagentUsageFromTaskMetadata`, `TestCumulativeUsageSinkSuppressesTaskLifetimeReports`, `TestPersistNormalizesCumulativeTaskUsage`, `TestNormalizeCumulativeUsageDegradesOnLookupError`, `TestSubtractTokens` |
+| Schema | `migrations/0007_usage_task_indexes.sql` and `migrations/postgres/0005_usage_task_indexes.sql` add `turns(task_id)` / `usage_events(turn_id)`; the PostgreSQL file sets `lock_timeout`/`statement_timeout` and documents out-of-band `CONCURRENTLY` |
 | Go gates | `make lint`; `go test -race -count=1 ./...` all packages ok |
 | Frontend gate | `make web-check` — lint/typecheck clean, Vitest 16 files / 87 tests passed (no web change) |
-| OCR | `ocr review --from 6e06304^ --to 750d810 --audience agent` exit 0, 0 findings across 2 files; it could not read a2a-go module-cache paths outside the repository (tool limitation, no changed file affected) |
-| Live effect | pending deploy — existing kagent turns stay `unknown`; new turns report usage after the hub is rebuilt and restarted |
+| Independent review | subagent found 1 Important (cumulative double count) and 4 Minor (per-response fallback, cross-carrier precedence, zero payload, test gaps); all closed or documented |
+| OCR | full feature `--from 6e06304^ --to HEAD` (session `7ed0dbd3`) 9 files / 4 findings, all closed in `2a8b188`; hardening `--commit 2a8b188` (session `23d7c570`) 5 files / 1 comment, fixed in `8bbcdf8`; both exit 0 |
+| Live effect | pending deploy — existing kagent turns stay `unknown`; new turns report per-turn usage after the hub is rebuilt, restarted and the schema migrations run |
