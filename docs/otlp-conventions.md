@@ -90,9 +90,9 @@ per-response key when both are present. Reasoning tokens are added to
 `output_tokens` because the hub's usage model has no separate field. Before a
 cumulative report reaches the stored message, `usage_events` or the OTLP
 export, the hub subtracts the usage already recorded for the earlier turns of
-the same task, so the chat page, summaries and counters all stay per-turn. The
-per-response key is a single-model-response fallback; without the extension a
-turn with several model calls can be under-reported.
+the same task, so live frames, the chat page, summaries and counters all stay
+per-turn. The per-response key is a single-model-response fallback; without the
+extension a turn with several model calls can be under-reported.
 
 Tools are read from `metadata.a2a_hub.tools`, `metadata.tools`, or
 `metadata.tool_calls` (`[{name,status,duration_ms}]`), and from data parts

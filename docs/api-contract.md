@@ -542,8 +542,8 @@ because the hub's usage model has no separate bucket. Unknown usage is recorded
 as `unknown`, never estimated. Because the extension covers the lifetime of the
 task, a task resumed after `input-required` reports a cumulative total; the hub
 subtracts the usage already recorded for the earlier turns before writing the
-message and the usage row, so per-turn usage and summaries are not double
-counted.
+message, publishing the live usage frame and writing the usage row, so
+per-turn usage and summaries are not double counted.
 
 ### Agent process metadata (consumed)
 

@@ -11,6 +11,35 @@ import (
 	"github.com/mingjiezxc/a2a-agent-hub/internal/usage"
 )
 
+type usageSink struct {
+	turn.NoopSink
+	usages []turn.Usage
+}
+
+func (s *usageSink) Usage(_ context.Context, u turn.Usage) error {
+	s.usages = append(s.usages, u)
+	return nil
+}
+
+func TestCumulativeUsageSinkSuppressesTaskLifetimeReports(t *testing.T) {
+	inner := &usageSink{}
+	sink := newCumulativeUsageSink(inner)
+	ctx := context.Background()
+
+	if err := sink.Usage(ctx, turn.Usage{TotalTokens: 240, Source: "reported", Cumulative: true}); err != nil {
+		t.Fatalf("suppressed usage: %v", err)
+	}
+	if len(inner.usages) != 0 {
+		t.Fatalf("cumulative usage reached the sink: %+v", inner.usages)
+	}
+	if err := sink.Usage(ctx, turn.Usage{TotalTokens: 90, Source: "reported"}); err != nil {
+		t.Fatalf("per-turn usage: %v", err)
+	}
+	if len(inner.usages) != 1 || inner.usages[0].TotalTokens != 90 {
+		t.Fatalf("per-turn usage = %+v; want one report of 90", inner.usages)
+	}
+}
+
 // TestPersistNormalizesCumulativeTaskUsage drives one resumed kagent turn and
 // checks that the single normalized value feeds the returned result, the stored
 // message and the usage row.

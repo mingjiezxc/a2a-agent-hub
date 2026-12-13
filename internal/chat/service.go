@@ -594,13 +594,14 @@ func (s *Service) execute(st *turnState, sink turn.Sink) (res turn.Result, err e
 	}
 	msg := a2a.NewUserMessage(st.input.Text, st.running.contextID, st.running.taskID, meta)
 	tracked := instrumentSink(sink, s.tracer, st.input.UserID, st.agent.ID, st.running.setTask)
+	usageSink := newCumulativeUsageSink(tracked)
 
 	sendCtx, sendSpan := s.tracer.Start(execCtx, SpanA2ASend, trace.WithSpanKind(trace.SpanKindClient))
 	sendSpan.SetAttributes(
 		attribute.String(telemetry.AttrAgentURL, st.agent.URL),
 		attribute.String(telemetry.AttrA2ATransport, caller.Transport()),
 	)
-	res, runErr := caller.SendTurn(sendCtx, msg, meta, tracked)
+	res, runErr := caller.SendTurn(sendCtx, msg, meta, usageSink)
 	sendSpan.SetAttributes(
 		attribute.String(telemetry.AttrA2ATaskID, res.TaskID),
 		attribute.String(telemetry.AttrA2AContextID, res.ContextID),
@@ -640,7 +641,14 @@ func (s *Service) execute(st *turnState, sink turn.Sink) (res turn.Result, err e
 		cancel()
 	}
 
+	wasCumulative := res.Usage.Cumulative
 	s.persist(st, &res, runErr)
+	if wasCumulative && res.Usage.Source == domain.UsageSourceReported {
+		// The agent's cumulative report was suppressed; publish the normalized
+		// turn value so live sinks (web SSE, Lark card) see the same number as
+		// the stored message and the done frame.
+		_ = sink.Usage(context.WithoutCancel(st.ctx), res.Usage)
+	}
 	if runErr != nil {
 		return res, asUpstream(runErr)
 	}
@@ -984,6 +992,38 @@ func (s *Service) agentForCall(ctx context.Context, agentID string) (*domain.Age
 func instrumentSink(sink turn.Sink, tracer trace.Tracer, userID, agentID string, onTask func(taskID, contextID string)) turn.Sink {
 	instrumented := &instrumentedSink{Sink: sink, tracer: tracer, userID: userID, agentID: agentID}
 	return &trackingSink{Sink: instrumented, onTask: onTask}
+}
+
+// cumulativeUsageSink drops task-lifetime usage reports from the streaming
+// path. The chat service converts them to a per-turn delta after the turn and
+// emits that value, so a live badge never shows the whole task as one turn.
+// It forwards task tracking and unwraps for optional sink extensions.
+type cumulativeUsageSink struct {
+	turn.Sink
+	tracker a2a.TaskTracker
+}
+
+func newCumulativeUsageSink(sink turn.Sink) *cumulativeUsageSink {
+	out := &cumulativeUsageSink{Sink: sink}
+	if tracker, ok := sink.(a2a.TaskTracker); ok {
+		out.tracker = tracker
+	}
+	return out
+}
+
+func (s *cumulativeUsageSink) Unwrap() turn.Sink { return s.Sink }
+
+func (s *cumulativeUsageSink) OnTaskInfo(ctx context.Context, taskID, contextID string) {
+	if s.tracker != nil {
+		s.tracker.OnTaskInfo(ctx, taskID, contextID)
+	}
+}
+
+func (s *cumulativeUsageSink) Usage(ctx context.Context, u turn.Usage) error {
+	if u.Cumulative {
+		return nil
+	}
+	return s.Sink.Usage(ctx, u)
 }
 
 // trackingSink forwards events and reports task ids as they appear.

@@ -199,10 +199,13 @@ func ExtractUsage(metas ...map[string]any) (turn.Usage, bool) {
 }
 
 // kagentUsageFromMap reads one kagent payload. cumulative marks the
-// task-lifetime extension; the per-response key is not cumulative. Reasoning
-// tokens are part of the model output and the hub's Usage has no separate
-// bucket for them, so they are folded into OutputTokens. An all-zero payload is
-// treated as absent so a later carrier can still report.
+// task-lifetime extension; the per-response key is not cumulative. kagent
+// defines outputTokens as generated tokens excluding reasoning and totalTokens
+// as input+output+reasoning (or the provider total); the per-response
+// candidates/thoughts counts follow the same split. Reasoning is part of model
+// output and the hub's Usage has no separate bucket, so folding it into
+// OutputTokens is not a double count. An all-zero payload is treated as absent
+// so a later carrier can still report.
 func kagentUsageFromMap(m map[string]any, cumulative bool) (turn.Usage, bool) {
 	if len(m) == 0 {
 		return turn.Usage{}, false
