@@ -803,5 +803,5 @@ extension when the agent card advertises it.
 | Unit/stream tests | `TestExtractUsage` (12 cases), `TestSendTurnReadsKagentUsageExtension`, `TestSendTurnActivatesKagentUsageExtension`, `TestSendTurnSkipsUnadvertisedUsageExtension` |
 | Go gates | `make lint`; `go test -race -count=1 ./...` all packages ok |
 | Frontend gate | `make web-check` — lint/typecheck clean, Vitest 16 files / 87 tests passed (no web change) |
-| OCR | `ocr review --from HEAD~3 --to HEAD --audience agent` exit 0, 0 findings across 2 files; it could not read a2a-go module-cache paths outside the repository (tool limitation, no changed file affected) |
+| OCR | `ocr review --from 6e06304^ --to 750d810 --audience agent` exit 0, 0 findings across 2 files; it could not read a2a-go module-cache paths outside the repository (tool limitation, no changed file affected) |
 | Live effect | pending deploy — existing kagent turns stay `unknown`; new turns report usage after the hub is rebuilt and restarted |
