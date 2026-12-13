@@ -52,6 +52,11 @@ type Usage struct {
 	OutputTokens int    `json:"output_tokens"`
 	TotalTokens  int    `json:"total_tokens"`
 	Source       string `json:"source"`
+	// Cumulative marks a report that covers the whole A2A task lifetime
+	// (kagent's token-usage extension) rather than this turn alone. It stays
+	// out of the JSON payload; the usage recorder uses it to subtract the
+	// earlier turns so per-turn accounting is not double counted.
+	Cumulative bool `json:"-"`
 }
 
 // Artifact is a non-text A2A artifact surfaced to a sink.

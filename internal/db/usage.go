@@ -141,6 +141,35 @@ func SumUsage(ctx context.Context, sqlDB *sql.DB, q UsageQuery) (UsageTotals, er
 	return t, nil
 }
 
+// TaskUsagePrior sums the usage already recorded for the earlier turns of one
+// A2A task, excluding excludeTurnID. kagent's token-usage extension reports a
+// task-lifetime cumulative total, so a resumed turn subtracts these counts
+// before the row is stored and usage_events stays per-turn.
+func TaskUsagePrior(ctx context.Context, sqlDB *sql.DB, conversationID, taskID, excludeTurnID string) (UsageTotals, error) {
+	var t UsageTotals
+	conversationID = strings.TrimSpace(conversationID)
+	taskID = strings.TrimSpace(taskID)
+	if conversationID == "" || taskID == "" {
+		return t, nil
+	}
+	err := sqlDB.QueryRowContext(ctx, `SELECT
+			COUNT(*),
+			COALESCE(SUM(ue.input_tokens), 0),
+			COALESCE(SUM(ue.output_tokens), 0),
+			COALESCE(SUM(ue.total_tokens), 0),
+			COALESCE(SUM(CASE WHEN ue.usage_source = ? THEN 1 ELSE 0 END), 0)
+		FROM usage_events ue
+		JOIN turns t ON t.id = ue.turn_id
+		WHERE t.conversation_id = ? AND t.task_id = ? AND ue.turn_id <> ?`,
+		domain.UsageSourceReported, conversationID, taskID, excludeTurnID).Scan(
+		&t.Turns, &t.InputTokens, &t.OutputTokens, &t.TotalTokens, &t.ReportedTurns,
+	)
+	if err != nil {
+		return UsageTotals{}, fmt.Errorf("task usage prior: %w", err)
+	}
+	return t, nil
+}
+
 // UsageByAgent aggregates usage per agent, with the joined agent name.
 func UsageByAgent(ctx context.Context, sqlDB *sql.DB, q UsageQuery) ([]AgentUsageRow, error) {
 	where, args := usageWhere(q)

@@ -13,13 +13,17 @@ type TurnUsage struct {
 	AgentID        string
 	ConversationID string
 	TurnID         string
-	Source         string
-	InputTokens    int
-	OutputTokens   int
-	TotalTokens    int
-	UsageSource    string
-	ToolsJSON      string
-	TraceID        string
+	// TaskID links the turns of one A2A task. Cumulative reports cover the
+	// task lifetime and are converted to this turn's delta before storage.
+	TaskID       string
+	Source       string
+	InputTokens  int
+	OutputTokens int
+	TotalTokens  int
+	UsageSource  string
+	ToolsJSON    string
+	TraceID      string
+	Cumulative   bool
 }
 
 type Recorder interface {

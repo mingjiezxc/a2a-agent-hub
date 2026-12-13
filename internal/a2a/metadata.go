@@ -158,46 +158,52 @@ func truthy(v any) bool {
 // gen_ai.usage.* keys. When nothing is present the usage is reported as unknown
 // with zero tokens; the hub never estimates.
 func ExtractUsage(metas ...map[string]any) (turn.Usage, bool) {
-	unknown := turn.Usage{Source: "unknown"}
+	// Resolve one priority tier across every carrier before falling through to
+	// the next, so a lower-priority format on the event cannot shadow the
+	// kagent extension on the status message.
 	for _, meta := range metas {
-		if len(meta) == 0 {
-			continue
-		}
 		if hub := asMap(meta[hubMetadataKey]); hub != nil {
 			if u, ok := usageFromMap(asMap(hub["usage"])); ok {
 				return u, true
 			}
 		}
-		if u, ok := kagentUsage(meta); ok {
+	}
+	for _, meta := range metas {
+		if u, ok := kagentUsageFromMap(asMap(meta[kagentUsageExtensionKey]), true); ok {
 			return u, true
 		}
+	}
+	for _, meta := range metas {
+		if u, ok := kagentUsageFromMap(asMap(meta[kagentUsageMetadataKey]), false); ok {
+			return u, true
+		}
+	}
+	for _, meta := range metas {
 		for _, key := range []string{"usage", "token_usage", "tokens"} {
 			if u, ok := usageFromMap(asMap(meta[key])); ok {
 				return u, true
 			}
 		}
+	}
+	for _, meta := range metas {
 		if u, ok := flatUsage(meta); ok {
 			return u, true
 		}
+	}
+	for _, meta := range metas {
 		if u, ok := dottedUsage(meta); ok {
 			return u, true
 		}
 	}
-	return unknown, false
+	return turn.Usage{Source: "unknown"}, false
 }
 
-// kagentUsage reads the usage kagent reports in camelCase. The task-lifetime
-// extension is authoritative; the per-response key is the fallback. Reasoning
+// kagentUsageFromMap reads one kagent payload. cumulative marks the
+// task-lifetime extension; the per-response key is not cumulative. Reasoning
 // tokens are part of the model output and the hub's Usage has no separate
-// bucket for them, so they are folded into OutputTokens.
-func kagentUsage(meta map[string]any) (turn.Usage, bool) {
-	if u, ok := kagentUsageFromMap(asMap(meta[kagentUsageExtensionKey])); ok {
-		return u, true
-	}
-	return kagentUsageFromMap(asMap(meta[kagentUsageMetadataKey]))
-}
-
-func kagentUsageFromMap(m map[string]any) (turn.Usage, bool) {
+// bucket for them, so they are folded into OutputTokens. An all-zero payload is
+// treated as absent so a later carrier can still report.
+func kagentUsageFromMap(m map[string]any, cumulative bool) (turn.Usage, bool) {
 	if len(m) == 0 {
 		return turn.Usage{}, false
 	}
@@ -209,7 +215,12 @@ func kagentUsageFromMap(m map[string]any) (turn.Usage, bool) {
 		return turn.Usage{}, false
 	}
 	out += reasoning
-	return normalizeUsage(in, out, total), true
+	if in == 0 && out == 0 && total == 0 {
+		return turn.Usage{}, false
+	}
+	usage := normalizeUsage(in, out, total)
+	usage.Cumulative = cumulative
+	return usage, true
 }
 
 func usageFromMap(m map[string]any) (turn.Usage, bool) {

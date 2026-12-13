@@ -665,6 +665,7 @@ func (a *accumulator) finish(ctx context.Context, err error) (turn.Result, error
 			OutputTokens: a.res.Usage.OutputTokens,
 			TotalTokens:  a.res.Usage.TotalTokens,
 			Source:       "reported",
+			Cumulative:   a.res.Usage.Cumulative,
 		}
 	} else {
 		a.res.Usage = turn.Usage{Source: "unknown"}

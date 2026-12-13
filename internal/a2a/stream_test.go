@@ -177,7 +177,35 @@ func TestSendTurnReadsKagentUsageExtension(t *testing.T) {
 	if err != nil {
 		t.Fatalf("send turn: %v", err)
 	}
-	want := turn.Usage{InputTokens: 1300, OutputTokens: 250, TotalTokens: 1550, Source: "reported"}
+	want := turn.Usage{InputTokens: 1300, OutputTokens: 250, TotalTokens: 1550, Source: "reported", Cumulative: true}
+	if result.Usage != want {
+		t.Fatalf("usage = %+v; want %+v", result.Usage, want)
+	}
+}
+
+func TestAccumulatorReadsKagentUsageFromTaskMetadata(t *testing.T) {
+	acc := newAccumulator(&recordingSink{})
+	task := &a2a.Task{
+		ID:        "task-1",
+		ContextID: "ctx-1",
+		Metadata: map[string]any{
+			kagentUsageExtensionKey: map[string]any{
+				"inputTokens":     float64(1300),
+				"outputTokens":    float64(210),
+				"reasoningTokens": float64(40),
+				"totalTokens":     float64(1550),
+			},
+		},
+		Status: a2a.TaskStatus{State: a2a.TaskStateCompleted},
+	}
+	if err := acc.consume(context.Background(), task); err != nil {
+		t.Fatalf("consume task: %v", err)
+	}
+	result, err := acc.finish(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("finish: %v", err)
+	}
+	want := turn.Usage{InputTokens: 1300, OutputTokens: 250, TotalTokens: 1550, Source: "reported", Cumulative: true}
 	if result.Usage != want {
 		t.Fatalf("usage = %+v; want %+v", result.Usage, want)
 	}

@@ -146,7 +146,7 @@ func TestExtractUsage(t *testing.T) {
 			}},
 			// Reasoning tokens are output tokens the hub's three-field Usage
 			// cannot store separately, so they are folded into output.
-			want: turn.Usage{InputTokens: 1300, OutputTokens: 250, TotalTokens: 1550, Source: "reported"},
+			want: turn.Usage{InputTokens: 1300, OutputTokens: 250, TotalTokens: 1550, Source: "reported", Cumulative: true},
 			ok:   true,
 		},
 		{
@@ -171,7 +171,7 @@ func TestExtractUsage(t *testing.T) {
 					"outputTokens": 20,
 				},
 			}},
-			want: turn.Usage{InputTokens: 100, OutputTokens: 20, TotalTokens: 120, Source: "reported"},
+			want: turn.Usage{InputTokens: 100, OutputTokens: 20, TotalTokens: 120, Source: "reported", Cumulative: true},
 			ok:   true,
 		},
 		{
@@ -188,7 +188,7 @@ func TestExtractUsage(t *testing.T) {
 					"totalTokenCount":      150,
 				},
 			}},
-			want: turn.Usage{InputTokens: 10, OutputTokens: 5, TotalTokens: 15, Source: "reported"},
+			want: turn.Usage{InputTokens: 10, OutputTokens: 5, TotalTokens: 15, Source: "reported", Cumulative: true},
 			ok:   true,
 		},
 		{
@@ -200,7 +200,7 @@ func TestExtractUsage(t *testing.T) {
 					"totalTokens":  "192",
 				},
 			}},
-			want: turn.Usage{InputTokens: 128, OutputTokens: 64, TotalTokens: 192, Source: "reported"},
+			want: turn.Usage{InputTokens: 128, OutputTokens: 64, TotalTokens: 192, Source: "reported", Cumulative: true},
 			ok:   true,
 		},
 		{
@@ -209,6 +209,35 @@ func TestExtractUsage(t *testing.T) {
 				kagentUsageMetadataKey: map[string]any{"cachedContentTokenCount": 800},
 			}},
 			ok: false,
+		},
+		{
+			name: "all-zero kagent payload falls through",
+			metas: []map[string]any{{
+				kagentUsageExtensionKey: map[string]any{
+					"inputTokens":  0,
+					"outputTokens": 0,
+					"totalTokens":  0,
+				},
+				"usage": map[string]any{
+					"input_tokens":  4,
+					"output_tokens": 6,
+				},
+			}},
+			want: turn.Usage{InputTokens: 4, OutputTokens: 6, TotalTokens: 10, Source: "reported"},
+			ok:   true,
+		},
+		{
+			name: "kagent extension wins across carriers",
+			metas: []map[string]any{
+				{"usage": map[string]any{"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}},
+				{kagentUsageExtensionKey: map[string]any{
+					"inputTokens":  10,
+					"outputTokens": 5,
+					"totalTokens":  15,
+				}},
+			},
+			want: turn.Usage{InputTokens: 10, OutputTokens: 5, TotalTokens: 15, Source: "reported", Cumulative: true},
+			ok:   true,
 		},
 		{
 			name: "empty kagent payload falls through to the next format",

@@ -762,11 +762,13 @@ func (s *Service) recordUsage(ctx context.Context, st *turnState, res turn.Resul
 		AgentID:        st.agent.ID,
 		ConversationID: st.conversation.ID,
 		TurnID:         st.turnID,
+		TaskID:         res.TaskID,
 		Source:         string(st.input.Source),
 		InputTokens:    res.Usage.InputTokens,
 		OutputTokens:   res.Usage.OutputTokens,
 		TotalTokens:    res.Usage.TotalTokens,
 		UsageSource:    usageSource,
+		Cumulative:     res.Usage.Cumulative,
 		ToolsJSON:      toolsJSON,
 		TraceID:        traceIDOf(res, st.traceID),
 	})
