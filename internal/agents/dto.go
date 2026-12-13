@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/mingjiezxc/a2a-agent-hub/internal/a2a"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/domain"
 )
 
 // AgentDTO is the public agents API object documented in docs/api-contract.md.
@@ -28,10 +29,24 @@ type AgentDTO struct {
 	Capabilities    CapabilitiesDTO `json:"capabilities"`
 	Interfaces      []InterfaceDTO  `json:"interfaces"`
 	MCPServerCount  int             `json:"mcp_server_count"`
-	CreatedAt       time.Time       `json:"created_at"`
-	UpdatedAt       time.Time       `json:"updated_at"`
-	LastCheckedAt   *time.Time      `json:"last_checked_at"`
-	Card            map[string]any  `json:"card,omitempty"`
+	// Source is set only for agents discovered from an agent source (kagent).
+	Source *AgentSourceBrief `json:"source,omitempty"`
+	// Kagent carries the kagent-side snapshot; only the admin detail view gets it.
+	Kagent        *domain.KagentMeta `json:"kagent,omitempty"`
+	CreatedAt     time.Time          `json:"created_at"`
+	UpdatedAt     time.Time          `json:"updated_at"`
+	LastCheckedAt *time.Time         `json:"last_checked_at"`
+	Card          map[string]any     `json:"card,omitempty"`
+}
+
+// AgentSourceBrief is the compact source projection rendered as a badge/link.
+type AgentSourceBrief struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Kind  string `json:"kind"`
+	Ref   string `json:"ref"`
+	State string `json:"state"`
+	Ready bool   `json:"ready"`
 }
 
 // SkillDTO mirrors a2a.AgentSkill for the API.
@@ -122,4 +137,21 @@ func RawCard(cardJSON string) map[string]any {
 		return nil
 	}
 	return out
+}
+
+// ParseKagentMeta decodes the stored kagent snapshot. A malformed or empty
+// snapshot yields nil so a stale row never breaks the agent API.
+func ParseKagentMeta(raw string) *domain.KagentMeta {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	var meta domain.KagentMeta
+	if err := json.Unmarshal([]byte(raw), &meta); err != nil {
+		return nil
+	}
+	if meta.Name == "" {
+		return nil
+	}
+	return &meta
 }

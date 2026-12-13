@@ -1,0 +1,38 @@
+# Non-secret hub configuration for the .102 instance.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: a2a-hub-config
+  namespace: a2a-agent-hub
+data:
+  APP_ENV: "production"
+  APP_ADDR: ":8788"
+  LOG_LEVEL: "info"
+  # The public domain keeps the .101 value so existing sessions/cookies survive.
+  PUBLIC_BASE_URL: "https://a2a.majorc.eu.org"
+  MCP_PUBLIC_URL: "https://a2a.majorc.eu.org/mcp"
+  TRUST_PROXY: "true"
+  AUTH_DEV_LOGIN: "0"
+  LARK_BRAND: "feishu"
+  LARK_OAUTH_SCOPES: "contact:user.base:readonly"
+  # Staged cutover: .101 still owns the bot until it is stopped. Flip to true
+  # (or remove) after stopping the old container.
+  LARK_BOT_ENABLED: "false"
+  BOOTSTRAP_LARK_APP_ID: "cli_a8d2473d27b0d00c"
+  BOOTSTRAP_LARK_APP_NAME: "A2A Agent Hub"
+  BOOTSTRAP_LARK_USE_FOR_LOGIN: "true"
+  A2A_ALLOW_PRIVATE_HOSTS: "true"
+  A2A_CARD_TIMEOUT: "15s"
+  A2A_TURN_TIMEOUT: "300s"
+  MCP_ALLOW_PRIVATE_HOSTS: "true"
+  MCP_TOOL_TIMEOUT: "60s"
+  # Keep the existing observability pipeline (.103).
+  OTEL_EXPORTER_OTLP_ENDPOINT: "http://192.168.188.103:4318"
+  OTEL_SERVICE_NAME: "a2a-agent-hub"
+  OTEL_METRIC_USER_LABELS: "true"
+  GRAFANA_BASE_URL: "http://192.168.188.103:4316"
+  KAGENT_SYNC_ENABLED: "1"
+  KAGENT_SOURCE_NAME: "kagent .102"
+  KAGENT_SOURCE_NAMESPACE: "kagent"
+  KAGENT_SOURCE_CONTROLLER_URL: "http://kagent-controller.kagent.svc.cluster.local:8083"
+  KAGENT_SOURCE_SYNC_INTERVAL: "120s"

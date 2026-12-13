@@ -230,6 +230,10 @@ func (s *Service) handleList(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	apps, err := s.store.List(ctx)
 	if err != nil {
+		if errors.Is(err, ErrBotDisabled) {
+			httpx.WriteError(w, r, apperr.Invalid(err.Error()))
+			return
+		}
 		httpx.WriteError(w, r, apperr.Internal(err))
 		return
 	}

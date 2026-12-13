@@ -214,3 +214,62 @@ func CardRawJSON(body []byte) string {
 	}
 	return string(out)
 }
+
+// PinJSONRPCInterfaces rewrites every JSON-RPC interface URL in a card document
+// to target. kagent always advertises its public gateway URL, even when the hub
+// fetched the card from the in-cluster controller, so a source-linked agent must
+// pin the interface before the A2A client is built.
+//
+// The document is edited as generic JSON (not through the SDK card type) so a
+// v0.3 or otherwise unusual card is not normalized away. When no JSON-RPC
+// interface exists the original bytes are returned unchanged.
+func PinJSONRPCInterfaces(body []byte, target string) ([]byte, error) {
+	target = strings.TrimSpace(target)
+	if len(body) == 0 || target == "" {
+		return body, nil
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(body, &doc); err != nil {
+		return body, err
+	}
+	rawList, ok := doc["supportedInterfaces"].([]any)
+	if !ok {
+		return body, nil
+	}
+	pinned := 0
+	for _, item := range rawList {
+		iface, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		binding, _ := iface["protocolBinding"].(string)
+		if !strings.EqualFold(binding, string(a2a.TransportProtocolJSONRPC)) {
+			continue
+		}
+		iface["url"] = target
+		pinned++
+	}
+	if pinned == 0 {
+		return body, nil
+	}
+	out, err := json.Marshal(doc)
+	if err != nil {
+		return body, err
+	}
+	return out, nil
+}
+
+// pinCardInterfaces applies the same rule to an already-parsed card.
+func pinCardInterfaces(card *a2a.AgentCard, target string) {
+	if card == nil || strings.TrimSpace(target) == "" {
+		return
+	}
+	for _, iface := range card.SupportedInterfaces {
+		if iface == nil {
+			continue
+		}
+		if iface.ProtocolBinding == a2a.TransportProtocolJSONRPC {
+			iface.URL = target
+		}
+	}
+}

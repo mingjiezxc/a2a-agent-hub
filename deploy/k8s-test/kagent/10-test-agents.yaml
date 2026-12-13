@@ -1,0 +1,75 @@
+# Test-only kagent agents used to exercise discovery on .102. The model goes to
+# the in-cluster agentgateway virtual model (deepseek-flash); no public egress
+# and no MCP tools are needed.
+apiVersion: api.kagent.dev/v1alpha3
+kind: Harness
+metadata:
+  name: test-harness
+  namespace: kagent
+  labels:
+    app.kubernetes.io/part-of: a2a-agent-hub-test
+spec:
+  kagent: {}
+  substrate:
+    workerPoolRef:
+      name: kagent-default
+    snapshotPolicy:
+      location: s3://ate-snapshots/kagent/
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: AgentTemplate
+metadata:
+  name: test-echo
+  namespace: kagent
+  labels:
+    app.kubernetes.io/part-of: a2a-agent-hub-test
+spec:
+  description: 测试 Agent：用一句中文回答，并说明自己来自 kagent 测试环境。
+  modelConfig:
+    name: default-model-config
+  systemPrompt: |
+    你是 kagent 测试 Agent（test-echo）。用一句简短中文回答用户，并在回答里保留
+    “test-echo” 这个身份标识。不要调用工具，不要编造未提供的事实。
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: AgentTemplate
+metadata:
+  name: test-echo-2
+  namespace: kagent
+  labels:
+    app.kubernetes.io/part-of: a2a-agent-hub-test
+spec:
+  description: 第二个测试 Agent：用于验证多 Agent 同步与源端缺失恢复。
+  modelConfig:
+    name: default-model-config
+  systemPrompt: |
+    你是 kagent 测试 Agent（test-echo-2）。用一句简短中文回答用户，并在回答里保留
+    “test-echo-2” 这个身份标识。不要调用工具。
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: Agent
+metadata:
+  name: test-echo
+  namespace: kagent
+  labels:
+    app.kubernetes.io/part-of: a2a-agent-hub-test
+spec:
+  template:
+    ref:
+      name: test-echo
+  harnessRef:
+    name: test-harness
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: Agent
+metadata:
+  name: test-echo-2
+  namespace: kagent
+  labels:
+    app.kubernetes.io/part-of: a2a-agent-hub-test
+spec:
+  template:
+    ref:
+      name: test-echo-2
+  harnessRef:
+    name: test-harness

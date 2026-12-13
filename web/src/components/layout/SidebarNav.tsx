@@ -3,6 +3,7 @@ import {
   Activity,
   Bot,
   KeyRound,
+  Link2,
   MessageSquare,
   MessagesSquare,
   ScrollText,
@@ -34,6 +35,7 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { to: '/', label: '对话', icon: MessageSquare, end: true },
       { to: '/agents', label: 'Agents', icon: Bot },
+      { to: '/kagent', label: 'Kagent 关联', icon: Link2, adminOnly: true },
       { to: '/lark', label: '飞书应用', icon: MessagesSquare, adminOnly: true },
     ],
   },

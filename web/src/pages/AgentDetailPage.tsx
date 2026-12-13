@@ -6,6 +6,7 @@ import {
   Check,
   ExternalLink,
   FileJson,
+  Link2,
   Pencil,
   RefreshCw,
   Server,
@@ -22,6 +23,7 @@ import { useCurrentUser } from '../hooks/use-me'
 import { AgentAccessPanel } from '../components/agents/AgentAccessPanel'
 import { AgentDialog } from '../components/agents/AgentDialog'
 import { McpServersPanel } from '../components/agents/McpServersPanel'
+import { KagentPanel } from '../components/kagent/KagentPanel'
 import { Badge, StatusBadge } from '../components/ui/Badge'
 import { Button } from '../components/ui/Button'
 import { ConfirmDialog } from '../components/ui/Dialog'
@@ -257,6 +259,7 @@ export default function AgentDetailPage() {
               {agent.mcp_server_count ? ` · ${agent.mcp_server_count}` : ''}
             </TabsTrigger>
           ) : null}
+          {isAdmin && agent.source ? <TabsTrigger value="kagent">Kagent</TabsTrigger> : null}
           {isAdmin ? <TabsTrigger value="access">访问控制</TabsTrigger> : null}
         </TabsList>
 
@@ -393,6 +396,27 @@ export default function AgentDetailPage() {
                       : '未关联 MCP Server'}
                   </span>
                 </KeyValue>
+                {agent.source ? (
+                  <KeyValue label="来源">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Link
+                        to="/kagent"
+                        className="inline-flex items-center gap-1 text-xs text-accent hover:text-accent-strong"
+                      >
+                        <Link2 aria-hidden className="h-3 w-3" />
+                        {agent.source.name || 'Kagent 关联'}
+                      </Link>
+                      <span className="break-all font-mono text-xs text-subtle">{agent.source.ref}</span>
+                      {agent.source.state === 'missing' ? (
+                        <Badge variant="warning">源端已不存在</Badge>
+                      ) : agent.source.ready ? (
+                        <Badge variant="success">源端就绪</Badge>
+                      ) : (
+                        <Badge variant="warning">源端未就绪</Badge>
+                      )}
+                    </div>
+                  </KeyValue>
+                ) : null}
                 <div className="grid grid-cols-2 gap-3 border-t border-line pt-3">
                   <KeyValue label="创建时间">
                     <span className="text-xs">{formatDateTime(agent.created_at)}</span>
@@ -418,6 +442,21 @@ export default function AgentDetailPage() {
         {isAdmin ? (
           <TabsContent value="mcp" className="mt-4">
             <McpServersPanel agentId={agentId} />
+          </TabsContent>
+        ) : null}
+
+        {isAdmin && agent.source ? (
+          <TabsContent value="kagent" className="mt-4">
+            {agent.kagent ? (
+              <KagentPanel meta={agent.kagent} />
+            ) : (
+              <div className="surface-card p-6">
+                <p className="text-sm font-medium text-ink">尚未同步到 kagent 元数据</p>
+                <p className="mt-1 text-xs leading-5 text-muted">
+                  在「Kagent 关联」页点击“同步”，或等待后台同步完成后刷新本页。
+                </p>
+              </div>
+            )}
           </TabsContent>
         ) : null}
 

@@ -15,16 +15,20 @@ import (
 // ErrNotFound is returned when an agent id does not exist.
 var ErrNotFound = apperr.NotFound("Agent 不存在")
 
-const agentColumns = `id, name, description, url, card_url, card_json, protocol_version,
-	transport, status, status_detail, access_mode, auth_type, auth_header_name, auth_secret_enc,
-	created_by, created_at, updated_at, last_checked_at`
+const agentColumns = `a.id, a.name, a.description, a.url, a.card_url, a.card_json, a.protocol_version,
+	a.transport, a.status, a.status_detail, a.access_mode, a.auth_type, a.auth_header_name, a.auth_secret_enc,
+	a.source_id, a.source_ref, a.source_state, a.source_meta,
+	COALESCE(s.name, ''), COALESCE(s.kind, ''),
+	a.created_by, a.created_at, a.updated_at, a.last_checked_at`
+
+const agentFrom = ` FROM agents a LEFT JOIN agent_sources s ON s.id = a.source_id`
 
 type repo struct {
 	db *sql.DB
 }
 
 func (r *repo) list(ctx context.Context) ([]domain.Agent, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT `+agentColumns+` FROM agents ORDER BY created_at DESC`)
+	rows, err := r.db.QueryContext(ctx, `SELECT `+agentColumns+agentFrom+` ORDER BY a.created_at DESC`)
 	if err != nil {
 		return nil, fmt.Errorf("list agents: %w", err)
 	}
@@ -41,7 +45,7 @@ func (r *repo) list(ctx context.Context) ([]domain.Agent, error) {
 }
 
 func (r *repo) get(ctx context.Context, id string) (*domain.Agent, error) {
-	row := r.db.QueryRowContext(ctx, `SELECT `+agentColumns+` FROM agents WHERE id = ?`, id)
+	row := r.db.QueryRowContext(ctx, `SELECT `+agentColumns+agentFrom+` WHERE a.id = ?`, id)
 	a, err := scanAgent(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -53,7 +57,7 @@ func (r *repo) get(ctx context.Context, id string) (*domain.Agent, error) {
 }
 
 func (r *repo) getByURL(ctx context.Context, url string) (*domain.Agent, error) {
-	row := r.db.QueryRowContext(ctx, `SELECT `+agentColumns+` FROM agents WHERE url = ?`, url)
+	row := r.db.QueryRowContext(ctx, `SELECT `+agentColumns+agentFrom+` WHERE a.url = ?`, url)
 	a, err := scanAgent(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -65,7 +69,8 @@ func (r *repo) getByURL(ctx context.Context, url string) (*domain.Agent, error) 
 }
 
 func (r *repo) getByName(ctx context.Context, name string) (*domain.Agent, error) {
-	row := r.db.QueryRowContext(ctx, `SELECT `+agentColumns+` FROM agents WHERE LOWER(name) = LOWER(?) ORDER BY created_at ASC LIMIT 1`, name)
+	row := r.db.QueryRowContext(ctx, `SELECT `+agentColumns+agentFrom+
+		` WHERE LOWER(a.name) = LOWER(?) ORDER BY a.created_at ASC LIMIT 1`, name)
 	a, err := scanAgent(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -82,10 +87,12 @@ func (r *repo) insert(ctx context.Context, a domain.Agent) error {
 	_, err := r.db.ExecContext(ctx, `INSERT INTO agents (
 		id, name, description, url, card_url, card_json, protocol_version, transport,
 		status, status_detail, auth_type, auth_header_name, auth_secret_enc,
+		source_id, source_ref, source_state, source_meta,
 		created_by, created_at, updated_at, last_checked_at
-	) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		a.ID, a.Name, a.Description, a.URL, a.CardURL, a.CardJSON, a.ProtocolVersion, a.Transport,
 		a.Status, a.StatusDetail, a.AuthType, a.AuthHeaderName, a.AuthSecretEnc,
+		nullableString(a.SourceID), a.SourceRef, a.SourceState, a.SourceMeta,
 		nullableString(a.CreatedBy), domain.MS(a.CreatedAt), domain.MS(a.UpdatedAt),
 		nullableTime(a.LastCheckedAt),
 	)
@@ -111,6 +118,28 @@ func (r *repo) update(ctx context.Context, a domain.Agent) error {
 	)
 	if err != nil {
 		return fmt.Errorf("update agent: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// updateSourceLink writes the discovery link of an agent. It is the only
+// writer of source_* columns; update() intentionally leaves them untouched so
+// a manual PATCH cannot clobber the kagent association.
+func (r *repo) updateSourceLink(ctx context.Context, a domain.Agent) error {
+	res, err := r.db.ExecContext(ctx, `UPDATE agents SET
+		source_id = ?, source_ref = ?, source_state = ?, source_meta = ?,
+		url = ?, card_url = ?, auth_type = ?, auth_header_name = ?, auth_secret_enc = ?,
+		status = ?, status_detail = ?, updated_at = ?
+		WHERE id = ?`,
+		nullableString(a.SourceID), a.SourceRef, a.SourceState, a.SourceMeta,
+		a.URL, a.CardURL, a.AuthType, a.AuthHeaderName, a.AuthSecretEnc,
+		a.Status, a.StatusDetail, domain.MS(a.UpdatedAt), a.ID,
+	)
+	if err != nil {
+		return fmt.Errorf("update agent source link: %w", err)
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
@@ -149,8 +178,8 @@ func (r *repo) countMCPServers(ctx context.Context, agentID string) (int, error)
 }
 
 func (r *repo) defaultAgent(ctx context.Context) (*domain.Agent, error) {
-	row := r.db.QueryRowContext(ctx, `SELECT `+agentColumns+` FROM agents
-		ORDER BY CASE status WHEN 'online' THEN 0 WHEN 'unknown' THEN 1 ELSE 2 END, created_at ASC
+	row := r.db.QueryRowContext(ctx, `SELECT `+agentColumns+agentFrom+`
+		ORDER BY CASE a.status WHEN 'online' THEN 0 WHEN 'unknown' THEN 1 ELSE 2 END, a.created_at ASC
 		LIMIT 1`)
 	a, err := scanAgent(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -174,15 +203,18 @@ func scanAgent(row scanner) (domain.Agent, error) {
 		updatedAt     int64
 		lastCheckedAt sql.NullInt64
 		createdBy     sql.NullString
+		sourceID      sql.NullString
 	)
 	err := row.Scan(
 		&a.ID, &a.Name, &a.Description, &a.URL, &a.CardURL, &a.CardJSON, &a.ProtocolVersion,
 		&a.Transport, &a.Status, &a.StatusDetail, &a.AccessMode, &a.AuthType, &a.AuthHeaderName, &a.AuthSecretEnc,
+		&sourceID, &a.SourceRef, &a.SourceState, &a.SourceMeta, &a.SourceName, &a.SourceKind,
 		&createdBy, &createdAt, &updatedAt, &lastCheckedAt,
 	)
 	if err != nil {
 		return domain.Agent{}, err
 	}
+	a.SourceID = sourceID.String
 	a.CreatedBy = createdBy.String
 	a.CreatedAt = domain.Time(createdAt)
 	a.UpdatedAt = domain.Time(updatedAt)

@@ -571,10 +571,11 @@ func (s *Service) execute(st *turnState, sink turn.Sink) (res turn.Result, err e
 		return s.fail(st, sink, fmt.Errorf("A2A 客户端未初始化"))
 	}
 	caller, err := s.a2a.Acquire(execCtx, a2a.Target{
-		AgentID:  st.agent.ID,
-		URL:      st.agent.URL,
-		CardJSON: st.agent.CardJSON,
-		Auth:     st.auth,
+		AgentID:      st.agent.ID,
+		URL:          st.agent.URL,
+		CardJSON:     st.agent.CardJSON,
+		InterfaceURL: st.agent.PinnedInterfaceURL(),
+		Auth:         st.auth,
 	})
 	if err != nil {
 		return s.fail(st, sink, err)
@@ -891,7 +892,10 @@ func (s *Service) GetAgentTask(ctx context.Context, agentID, taskID string) (*sd
 	if err != nil {
 		return nil, err
 	}
-	caller, err := s.a2a.Acquire(ctx, a2a.Target{AgentID: agent.ID, URL: agent.URL, CardJSON: agent.CardJSON, Auth: auth})
+	caller, err := s.a2a.Acquire(ctx, a2a.Target{
+		AgentID: agent.ID, URL: agent.URL, CardJSON: agent.CardJSON,
+		InterfaceURL: agent.PinnedInterfaceURL(), Auth: auth,
+	})
 	if err != nil {
 		return nil, asUpstream(err)
 	}
@@ -910,7 +914,10 @@ func (s *Service) CancelAgentTask(ctx context.Context, agentID, taskID string) (
 	if err != nil {
 		return nil, err
 	}
-	caller, err := s.a2a.Acquire(ctx, a2a.Target{AgentID: agent.ID, URL: agent.URL, CardJSON: agent.CardJSON, Auth: auth})
+	caller, err := s.a2a.Acquire(ctx, a2a.Target{
+		AgentID: agent.ID, URL: agent.URL, CardJSON: agent.CardJSON,
+		InterfaceURL: agent.PinnedInterfaceURL(), Auth: auth,
+	})
 	if err != nil {
 		return nil, asUpstream(err)
 	}

@@ -37,6 +37,9 @@ type Config struct {
 	BootstrapLarkAppSecret   string
 	BootstrapLarkAppName     string
 	BootstrapLarkUseForLogin bool
+	// LarkBotEnabled gates long-connection bot clients. OAuth login keeps
+	// working when it is false, which is what a staged cutover needs.
+	LarkBotEnabled bool
 
 	A2AAllowPrivate bool
 	A2ACardTimeout  time.Duration
@@ -45,6 +48,15 @@ type Config struct {
 	MCPAllowPrivate bool
 	MCPToolTimeout  time.Duration
 	MCPPublicURL    string
+
+	// KagentSource* bootstrap the discovered-agent source on startup. The
+	// source itself has no credentials: discovery uses the in-cluster
+	// ServiceAccount projected by Kubernetes.
+	KagentSyncEnabled         bool
+	KagentSourceName          string
+	KagentSourceNamespace     string
+	KagentSourceControllerURL string
+	KagentSourceSyncInterval  time.Duration
 
 	OTLPEndpoint         string
 	OTELServiceName      string
@@ -82,6 +94,7 @@ func Load() (*Config, error) {
 		BootstrapLarkAppSecret:   get("BOOTSTRAP_LARK_APP_SECRET", ""),
 		BootstrapLarkAppName:     get("BOOTSTRAP_LARK_APP_NAME", "A2A Agent Hub"),
 		BootstrapLarkUseForLogin: getBool("BOOTSTRAP_LARK_USE_FOR_LOGIN", true),
+		LarkBotEnabled:           getBool("LARK_BOT_ENABLED", true),
 
 		A2AAllowPrivate: getBool("A2A_ALLOW_PRIVATE_HOSTS", true),
 		A2ACardTimeout:  getDuration("A2A_CARD_TIMEOUT", 15*time.Second),
@@ -90,6 +103,12 @@ func Load() (*Config, error) {
 		MCPAllowPrivate: getBool("MCP_ALLOW_PRIVATE_HOSTS", true),
 		MCPToolTimeout:  getDuration("MCP_TOOL_TIMEOUT", 60*time.Second),
 
+		KagentSyncEnabled:         getBool("KAGENT_SYNC_ENABLED", true),
+		KagentSourceName:          strings.TrimSpace(get("KAGENT_SOURCE_NAME", "")),
+		KagentSourceNamespace:     get("KAGENT_SOURCE_NAMESPACE", "kagent"),
+		KagentSourceControllerURL: get("KAGENT_SOURCE_CONTROLLER_URL", "http://kagent-controller.kagent.svc.cluster.local:8083"),
+		KagentSourceSyncInterval:  getDuration("KAGENT_SOURCE_SYNC_INTERVAL", 5*time.Minute),
+
 		OTLPEndpoint:         get("OTEL_EXPORTER_OTLP_ENDPOINT", ""),
 		OTELServiceName:      get("OTEL_SERVICE_NAME", "a2a-agent-hub"),
 		OTELMetricUserLabels: getBool("OTEL_METRIC_USER_LABELS", true),
@@ -97,6 +116,14 @@ func Load() (*Config, error) {
 	}
 	c.MCPPublicURL = get("MCP_PUBLIC_URL", c.PublicBaseURL+"/mcp")
 	c.CookieSecure = strings.HasPrefix(strings.ToLower(c.PublicBaseURL), "https://")
+	c.KagentSourceNamespace = strings.TrimSpace(c.KagentSourceNamespace)
+	if c.KagentSourceNamespace == "" {
+		c.KagentSourceNamespace = "kagent"
+	}
+	c.KagentSourceControllerURL = strings.TrimRight(strings.TrimSpace(c.KagentSourceControllerURL), "/")
+	if c.KagentSourceSyncInterval < time.Minute {
+		c.KagentSourceSyncInterval = time.Minute
+	}
 
 	c.AdminOpenIDs = splitList(get("ADMIN_OPEN_IDS", ""))
 	c.AdminEmails = splitList(get("ADMIN_EMAILS", ""))

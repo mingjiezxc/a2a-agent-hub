@@ -15,6 +15,28 @@ export function agentStatus(status: string): { label: string; variant: BadgeVari
   }
 }
 
+export function kagentSourceStatus(status: string): { label: string; variant: BadgeVariant } {
+  switch (status) {
+    case 'ok':
+      return { label: '同步正常', variant: 'success' }
+    case 'error':
+      return { label: '同步异常', variant: 'danger' }
+    default:
+      return { label: '未同步', variant: 'warning' }
+  }
+}
+
+export function kagentSourceState(state: string): { label: string; variant: BadgeVariant } {
+  switch (state) {
+    case 'active':
+      return { label: '正常', variant: 'success' }
+    case 'missing':
+      return { label: '源端已不存在', variant: 'warning' }
+    default:
+      return { label: '未知', variant: 'neutral' }
+  }
+}
+
 export function larkStatus(status: string): { label: string; variant: BadgeVariant } {
   switch (status) {
     case 'active':
@@ -156,6 +178,10 @@ export const AUDIT_ACTION_OPTIONS = [
   { value: 'agent.delete', label: '删除 Agent' },
   { value: 'agent.refresh', label: '刷新 Agent 卡片' },
   { value: 'agent.access.update', label: '更新 Agent 访问控制' },
+  { value: 'agent_source.create', label: '新建 Kagent 关联' },
+  { value: 'agent_source.update', label: '更新 Kagent 关联' },
+  { value: 'agent_source.delete', label: '删除 Kagent 关联' },
+  { value: 'agent_source.sync', label: '同步 Kagent 关联' },
   { value: 'group.create', label: '新建用户组' },
   { value: 'group.update', label: '更新用户组' },
   { value: 'group.delete', label: '删除用户组' },

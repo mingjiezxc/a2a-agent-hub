@@ -2,6 +2,7 @@ package a2a
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -184,5 +185,49 @@ func TestResolveCardFallsBackToWellKnownForPathBase(t *testing.T) {
 	}
 	if resolved.Card.Name != "sre_signoz" {
 		t.Fatalf("card name = %q", resolved.Card.Name)
+	}
+}
+
+func TestPinJSONRPCInterfaces(t *testing.T) {
+	raw := []byte(`{
+	  "name": "sre-dev-agent",
+	  "supportedInterfaces": [
+	    {"url": "https://kagent.majorc.eu.org/a2a/agents/kagent/sre-dev-agent", "protocolBinding": "JSONRPC", "protocolVersion": "1.0"},
+	    {"url": "https://kagent.majorc.eu.org/a2a", "protocolBinding": "GRPC", "protocolVersion": "1.0"}
+	  ]
+	}`)
+	pinned, err := PinJSONRPCInterfaces(raw, "http://kagent-controller.kagent.svc.cluster.local:8083/agents/kagent/sre-dev-agent")
+	if err != nil {
+		t.Fatalf("pin: %v", err)
+	}
+	var doc struct {
+		SupportedInterfaces []struct {
+			URL     string `json:"url"`
+			Binding string `json:"protocolBinding"`
+		} `json:"supportedInterfaces"`
+	}
+	if err := json.Unmarshal(pinned, &doc); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if doc.SupportedInterfaces[0].URL != "http://kagent-controller.kagent.svc.cluster.local:8083/agents/kagent/sre-dev-agent" {
+		t.Fatalf("jsonrpc url = %q", doc.SupportedInterfaces[0].URL)
+	}
+	if doc.SupportedInterfaces[1].URL != "https://kagent.majorc.eu.org/a2a" {
+		t.Fatalf("grpc url must be untouched, got %q", doc.SupportedInterfaces[1].URL)
+	}
+
+	// A card without a JSON-RPC interface is returned unchanged.
+	untouched := []byte(`{"supportedInterfaces":[{"url":"https://x/a2a","protocolBinding":"GRPC"}]}`)
+	same, err := PinJSONRPCInterfaces(untouched, "http://y")
+	if err != nil {
+		t.Fatalf("pin untouched: %v", err)
+	}
+	if string(same) != string(untouched) {
+		t.Fatalf("expected unchanged card, got %s", same)
+	}
+
+	// Malformed input must not break; callers fall back to the raw card.
+	if _, err := PinJSONRPCInterfaces([]byte("not-json"), "http://y"); err == nil {
+		t.Fatal("expected an error for malformed json")
 	}
 }

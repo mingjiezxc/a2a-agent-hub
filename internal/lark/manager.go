@@ -78,6 +78,10 @@ type ManagerOptions struct {
 	WSFactory WSFactory
 	// Handler processes inbound messages; SetHandler can also wire it.
 	Handler MessageHandler
+	// DisableBot skips every long-connection/webhook client. OAuth login is
+	// unaffected; a staged cutover uses it to keep two instances off the same
+	// Lark app while the old one is still running.
+	DisableBot bool
 	// TurnTimeout bounds one bot turn (default: DefaultTurnTimeout).
 	TurnTimeout time.Duration
 	// PruneInterval is the de-duplication cleanup period (default: 1h).
@@ -109,6 +113,7 @@ type Manager struct {
 	baseURL     string
 	turnTimeout time.Duration
 	pruneEvery  time.Duration
+	disableBot  bool
 
 	mu       sync.Mutex
 	handler  MessageHandler
@@ -165,6 +170,7 @@ func NewManager(o ManagerOptions) (*Manager, error) {
 		turnTimeout: o.TurnTimeout,
 		pruneEvery:  o.PruneInterval,
 		handler:     o.Handler,
+		disableBot:  o.DisableBot,
 		bots:        make(map[string]*bot),
 	}, nil
 }
@@ -188,6 +194,11 @@ func (m *Manager) Start(ctx context.Context) error {
 	m.closed = false
 	m.baseCtx, m.cancel = context.WithCancel(context.Background())
 	m.mu.Unlock()
+
+	if m.disableBot {
+		m.log.Info("lark bot disabled by config")
+		return nil
+	}
 
 	apps, err := m.store.List(ctx)
 	if err != nil {
@@ -385,6 +396,9 @@ func (m *Manager) stopApp(appRecordID string, persistInactive bool) {
 
 // Enable starts an app's bot and marks it enabled.
 func (m *Manager) Enable(ctx context.Context, appRecordID string) error {
+	if m.disableBot {
+		return ErrBotDisabled
+	}
 	app, err := m.store.Get(ctx, appRecordID)
 	if err != nil {
 		return err
@@ -418,6 +432,9 @@ func (m *Manager) Disable(ctx context.Context, appRecordID string) error {
 
 // Restart rebuilds one bot (used after config changes).
 func (m *Manager) Restart(ctx context.Context, appRecordID string) error {
+	if m.disableBot {
+		return ErrBotDisabled
+	}
 	app, err := m.store.Get(ctx, appRecordID)
 	if err != nil {
 		return err

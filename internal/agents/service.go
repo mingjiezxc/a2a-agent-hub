@@ -662,8 +662,28 @@ func (s *Service) Delete(ctx context.Context, actor Actor, id string, cascade bo
 	return nil
 }
 
-// Refresh re-resolves the agent card.
+// Refresh re-resolves the agent card and records the audit event.
 func (s *Service) Refresh(ctx context.Context, actor Actor, id string) (*domain.Agent, error) {
+	agent, err := s.RefreshCard(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	outcome := domain.AuditOutcomeSuccess
+	reason := ""
+	if agent.Status == domain.AgentStatusError {
+		outcome = domain.AuditOutcomeFailure
+		reason = agent.StatusDetail
+	}
+	s.record(ctx, actor, audit.ActionAgentRefresh, agent.ID, outcome, reason, map[string]any{
+		"url":    agent.URL,
+		"status": agent.Status,
+	})
+	return agent, nil
+}
+
+// RefreshCard re-resolves the agent card without writing an audit event. The
+// source sync calls it per discovered agent, where one sync audit row is enough.
+func (s *Service) RefreshCard(ctx context.Context, id string) (*domain.Agent, error) {
 	agent, err := s.repo.get(ctx, id)
 	if err != nil {
 		return nil, err
@@ -677,18 +697,186 @@ func (s *Service) Refresh(ctx context.Context, actor Actor, id string) (*domain.
 	if err := s.repo.update(ctx, *agent); err != nil {
 		return nil, err
 	}
-	outcome := domain.AuditOutcomeSuccess
-	reason := ""
-	if agent.Status == domain.AgentStatusError {
-		outcome = domain.AuditOutcomeFailure
-		reason = agent.StatusDetail
-	}
-	s.record(ctx, actor, audit.ActionAgentRefresh, agent.ID, outcome, reason, map[string]any{
-		"url":    agent.URL,
-		"status": agent.Status,
-	})
 	s.invalidate(agent.ID)
 	return agent, nil
+}
+
+// ImportInput is one discovered agent the source sync wants to register. It
+// deliberately skips card resolution: the sync refreshes the cards afterwards
+// with a bounded worker pool.
+type ImportInput struct {
+	Name        string
+	Description string
+	URL         string
+	SourceID    string
+	SourceRef   string
+	SourceState string
+	SourceMeta  string
+}
+
+// Import registers a discovered agent without resolving its card. It returns
+// created=false when the URL is already registered (the caller adopts the row).
+func (s *Service) Import(ctx context.Context, actor Actor, in ImportInput) (*domain.Agent, bool, error) {
+	targetURL := strings.TrimSpace(in.URL)
+	if targetURL == "" {
+		return nil, false, apperr.Invalid("Agent 地址不能为空")
+	}
+	if err := s.validateTarget(ctx, targetURL); err != nil {
+		return nil, false, err
+	}
+	existing, err := s.repo.getByURL(ctx, targetURL)
+	if err != nil {
+		return nil, false, err
+	}
+	if existing != nil {
+		return existing, false, nil
+	}
+
+	now := s.nowFunc()
+	state := strings.TrimSpace(in.SourceState)
+	if state == "" {
+		state = domain.AgentSourceStateActive
+	}
+	agent := domain.Agent{
+		ID:          domain.NewID("ag"),
+		Name:        strings.TrimSpace(in.Name),
+		Description: strings.TrimSpace(in.Description),
+		URL:         targetURL,
+		CardURL:     a2a.CardURLFor(targetURL),
+		AuthType:    domain.AuthTypeNone,
+		Status:      domain.AgentStatusUnknown,
+		SourceID:    strings.TrimSpace(in.SourceID),
+		SourceRef:   strings.TrimSpace(in.SourceRef),
+		SourceState: state,
+		SourceMeta:  in.SourceMeta,
+		CreatedBy:   actor.User.ID,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
+	if agent.Name == "" {
+		agent.Name = strings.TrimSpace(in.SourceRef)
+	}
+	if err := s.repo.insert(ctx, agent); err != nil {
+		if strings.Contains(err.Error(), "UNIQUE") {
+			return nil, false, apperr.Conflict("该地址的 Agent 已存在")
+		}
+		return nil, false, apperr.Internal(err)
+	}
+	s.record(ctx, actor, audit.ActionAgentCreate, agent.ID, domain.AuditOutcomeSuccess, "", map[string]any{
+		"url":        agent.URL,
+		"status":     agent.Status,
+		"source_ref": agent.SourceRef,
+	})
+	s.invalidate(agent.ID)
+	return &agent, true, nil
+}
+
+// LinkPatch is the discovery link the source sync applies to an existing agent.
+// ClearAuth clears gateway credentials when the source talks to the controller
+// directly (no per-agent key).
+type LinkPatch struct {
+	SourceID    string
+	SourceRef   string
+	SourceState string
+	SourceMeta  string
+	// Description fills an empty hub description; a non-empty one is kept.
+	Description string
+	URL         string
+	ClearAuth   bool
+}
+
+// LinkSource converges one agent onto a source. It reports whether anything
+// changed so the sync can distinguish adopted/updated rows.
+func (s *Service) LinkSource(ctx context.Context, actor Actor, id string, patch LinkPatch) (*domain.Agent, bool, error) {
+	agent, err := s.repo.get(ctx, id)
+	if err != nil {
+		return nil, false, err
+	}
+	changed := false
+	if patch.SourceID != "" && agent.SourceID != patch.SourceID {
+		agent.SourceID = patch.SourceID
+		changed = true
+	}
+	if patch.SourceRef != "" && agent.SourceRef != patch.SourceRef {
+		agent.SourceRef = patch.SourceRef
+		changed = true
+	}
+	if patch.SourceState != "" && agent.SourceState != patch.SourceState {
+		agent.SourceState = patch.SourceState
+		changed = true
+	}
+	if patch.SourceMeta != "" && agent.SourceMeta != patch.SourceMeta {
+		agent.SourceMeta = patch.SourceMeta
+		changed = true
+	}
+	if desc := strings.TrimSpace(patch.Description); desc != "" && strings.TrimSpace(agent.Description) == "" {
+		agent.Description = desc
+		changed = true
+	}
+	urlChanged := false
+	if target := strings.TrimSpace(patch.URL); target != "" && target != agent.URL {
+		if err := s.validateTarget(ctx, target); err != nil {
+			return nil, false, err
+		}
+		agent.URL = target
+		agent.CardURL = a2a.CardURLFor(target)
+		urlChanged = true
+		changed = true
+	}
+	authCleared := false
+	if patch.ClearAuth && (agent.AuthType != domain.AuthTypeNone || agent.AuthSecretEnc != "" || agent.AuthHeaderName != "") {
+		agent.AuthType = domain.AuthTypeNone
+		agent.AuthHeaderName = ""
+		agent.AuthSecretEnc = ""
+		authCleared = true
+		changed = true
+	}
+	if !changed {
+		return agent, false, nil
+	}
+	agent.UpdatedAt = s.nowFunc()
+	if err := s.repo.updateSourceLink(ctx, *agent); err != nil {
+		return nil, false, err
+	}
+	if urlChanged || authCleared {
+		s.invalidate(agent.ID)
+	}
+	s.record(ctx, actor, audit.ActionAgentUpdate, agent.ID, domain.AuditOutcomeSuccess, "", map[string]any{
+		"source_ref":   agent.SourceRef,
+		"url":          agent.URL,
+		"url_changed":  urlChanged,
+		"auth_cleared": authCleared,
+	})
+	return agent, true, nil
+}
+
+// MarkSourceMissing keeps the row (and its conversations/ACL) but records that
+// the upstream agent disappeared. The next sync reactivates it if it returns.
+func (s *Service) MarkSourceMissing(ctx context.Context, actor Actor, id, detail string) (bool, error) {
+	agent, err := s.repo.get(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	if agent.SourceState == domain.AgentSourceStateMissing && agent.Status == domain.AgentStatusOffline {
+		return false, nil
+	}
+	agent.SourceState = domain.AgentSourceStateMissing
+	agent.Status = domain.AgentStatusOffline
+	agent.StatusDetail = truncate(detail, 500)
+	agent.UpdatedAt = s.nowFunc()
+	if err := s.repo.updateSourceLink(ctx, *agent); err != nil {
+		return false, err
+	}
+	s.invalidate(agent.ID)
+	s.record(ctx, actor, audit.ActionAgentUpdate, agent.ID, domain.AuditOutcomeSuccess, "source_missing", map[string]any{
+		"source_ref": agent.SourceRef,
+	})
+	return true, nil
+}
+
+// UnlinkSource detaches every agent of a source without deleting the agents.
+func (s *Service) UnlinkSource(ctx context.Context, sourceID string) (int64, error) {
+	return db.ClearAgentSourceLinks(ctx, s.db, sourceID, s.nowFunc())
 }
 
 // ToDTO renders the public representation used by the API and other services.
@@ -721,8 +909,20 @@ func (s *Service) ToDTO(ctx context.Context, agent domain.Agent, withCard bool) 
 	if count, err := s.repo.countMCPServers(ctx, agent.ID); err == nil {
 		dto.MCPServerCount = count
 	}
+	kagentMeta := ParseKagentMeta(agent.SourceMeta)
+	if agent.SourceID != "" {
+		dto.Source = &AgentSourceBrief{
+			ID:    agent.SourceID,
+			Name:  agent.SourceName,
+			Kind:  agent.SourceKind,
+			Ref:   agent.SourceRef,
+			State: agent.SourceState,
+			Ready: kagentMeta != nil && kagentMeta.Ready,
+		}
+	}
 	if withCard {
 		dto.Card = RawCard(agent.CardJSON)
+		dto.Kagent = kagentMeta
 	}
 	return dto
 }
@@ -770,7 +970,15 @@ func (s *Service) resolveInto(ctx context.Context, agent *domain.Agent, auth a2a
 		}
 		return
 	}
-	agent.CardJSON = a2a.CardRawJSON(resolved.JSON)
+	rawCard := resolved.JSON
+	if agent.SourceID != "" {
+		// kagent cards advertise the public gateway URL; a source-linked agent
+		// talks to the controller directly, so pin the JSON-RPC interface.
+		if pinned, pinErr := a2a.PinJSONRPCInterfaces(rawCard, agent.URL); pinErr == nil {
+			rawCard = pinned
+		}
+	}
+	agent.CardJSON = a2a.CardRawJSON(rawCard)
 	agent.CardURL = resolved.CardURL
 	agent.ProtocolVersion = resolved.ProtocolVersion
 	agent.Transport = resolved.Transport

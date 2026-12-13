@@ -23,6 +23,7 @@ import (
 	"github.com/mingjiezxc/a2a-agent-hub/internal/db"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/groups"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/httpx"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/kagent"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/lark"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/mcp"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/secrets"
@@ -120,6 +121,9 @@ func run() error {
 	agentSvc := agents.NewService(agents.Deps{
 		DB: sqlDB, Box: box, A2A: a2aFactory, Audit: auditSvc, Config: cfg,
 	})
+	kagentSvc := kagent.NewService(kagent.Deps{
+		DB: sqlDB, Agents: agentSvc, Audit: auditSvc, Config: cfg, Logger: log,
+	})
 	chatSvc := chat.NewService(chat.Deps{
 		DB: sqlDB, Agents: agentSvc, Access: agentSvc, A2A: a2aFactory, Usage: usageSvc, Audit: auditSvc, Config: cfg,
 		TracerProvider: tel.TracerProvider(), Metrics: tel.Metrics(),
@@ -143,6 +147,7 @@ func run() error {
 	larkManager, err := lark.NewManager(lark.ManagerOptions{
 		Config: cfg, DB: sqlDB, Store: larkRepo, Events: larkEvents,
 		Box: box, Logger: log, TurnTimeout: cfg.A2ATurnTimeout,
+		DisableBot: !cfg.LarkBotEnabled,
 	})
 	if err != nil {
 		return fmt.Errorf("lark manager: %w", err)
@@ -182,6 +187,7 @@ func run() error {
 	auditSvc.Register(mux, auth.RequireAdmin)
 	groupsSvc.Register(mux)
 	agentSvc.Register(mux)
+	kagentSvc.Register(mux)
 	chatSvc.Register(mux)
 	larkSvc.Register(mux)
 	credSvc.Register(mux)
@@ -195,6 +201,11 @@ func run() error {
 		httpx.WriteError(w, r, apperr.NotFound("接口不存在"))
 	})
 	mux.Handle("/", webui.Handler())
+
+	if err := kagentSvc.EnsureBootstrapSource(rootCtx); err != nil {
+		log.Warn("bootstrap kagent source failed", "err", err)
+	}
+	kagentSvc.StartScheduler(rootCtx)
 
 	limiter := httpx.NewPathRateLimiter(cfg.TrustProxy,
 		httpx.RateRule{Method: http.MethodPost, Prefix: "/api/auth/dev-login", PerMinute: 10, Burst: 5},

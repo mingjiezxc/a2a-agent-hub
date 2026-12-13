@@ -1,0 +1,22 @@
+# No Kubernetes Ingress: .11 Nginx proxies the public domain to the .102
+# agentgateway NodePort (32509), and this route selects the hub by Host.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: a2a-agent-hub
+  namespace: a2a-agent-hub
+spec:
+  parentRefs:
+    - name: agentgateway-proxy
+      namespace: agentgateway-system
+      sectionName: http
+  hostnames:
+    - a2a.majorc.eu.org
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        - name: a2a-agent-hub
+          port: 8788

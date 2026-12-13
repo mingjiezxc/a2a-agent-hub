@@ -1,0 +1,98 @@
+# Hub TimescaleDB on .102. Mirrors the .49 layout so the restored database and
+# the migration path are identical; the image is pullable through the .102
+# registries mirrors.
+apiVersion: v1
+kind: Service
+metadata:
+  name: a2a-hub-postgres
+  namespace: a2a-agent-hub
+  labels:
+    app.kubernetes.io/name: a2a-hub-postgres
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: a2a-hub-postgres
+  ports:
+    - name: pg
+      port: 5432
+      targetPort: 5432
+      protocol: TCP
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: a2a-hub-postgres
+  namespace: a2a-agent-hub
+  labels:
+    app.kubernetes.io/name: a2a-hub-postgres
+spec:
+  serviceName: a2a-hub-postgres
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: a2a-hub-postgres
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: a2a-hub-postgres
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        fsGroup: 999
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: postgres
+          # Restores use the same TimescaleDB version as the .103 source
+          # (2.11.1-pg14); the image is imported from .103 into .102 containerd.
+          image: timescale/timescaledb:latest-pg14
+          imagePullPolicy: Never
+          env:
+            - name: POSTGRES_USER
+              value: a2a_hub
+            - name: POSTGRES_DB
+              value: a2a_hub
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: a2a-hub-pg
+                  key: POSTGRES_PASSWORD
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          ports:
+            - name: pg
+              containerPort: 5432
+              protocol: TCP
+          readinessProbe:
+            exec:
+              # Probe the always-present postgres database: the hub database is
+              # created by the entrypoint on first init and must not gate liveness.
+              command: ["pg_isready", "-U", "a2a_hub", "-d", "postgres"]
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            exec:
+              command: ["pg_isready", "-U", "a2a_hub", "-d", "postgres"]
+            initialDelaySeconds: 30
+            periodSeconds: 20
+            timeoutSeconds: 3
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        storageClassName: local-path
+        resources:
+          requests:
+            storage: 5Gi

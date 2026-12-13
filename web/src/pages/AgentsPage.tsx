@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Bot,
   ExternalLink,
+  Link2,
   Pencil,
   Plus,
   RefreshCw,
@@ -255,6 +256,17 @@ export default function AgentsPage() {
                             <p className="max-w-40 truncate text-xs text-muted sm:max-w-52">
                               {agent.description || agent.status_detail || '—'}
                             </p>
+                            {agent.source ? (
+                              <Badge
+                                variant={agent.source.state === 'missing' ? 'warning' : 'outline'}
+                                className="mt-1"
+                                title={`来源：${agent.source.ref}`}
+                              >
+                                <Link2 aria-hidden className="h-3 w-3" />
+                                {agent.source.name || 'kagent'}
+                                {agent.source.state === 'missing' ? ' · 源端缺失' : ''}
+                              </Badge>
+                            ) : null}
                           </div>
                         </div>
                       </td>

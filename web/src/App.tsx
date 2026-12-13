@@ -16,6 +16,7 @@ import NotFoundPage from './pages/NotFoundPage'
 const ChatPage = lazy(() => import('./pages/ChatPage'))
 const AgentsPage = lazy(() => import('./pages/AgentsPage'))
 const AgentDetailPage = lazy(() => import('./pages/AgentDetailPage'))
+const KagentPage = lazy(() => import('./pages/KagentPage'))
 const LarkAppsPage = lazy(() => import('./pages/LarkAppsPage'))
 const CredentialsPage = lazy(() => import('./pages/CredentialsPage'))
 const GroupsPage = lazy(() => import('./pages/GroupsPage'))
@@ -91,6 +92,7 @@ export default function App() {
                 <Route index element={<ChatPage />} />
                 <Route path="agents" element={<AgentsPage />} />
                 <Route path="agents/:agentId" element={<AgentDetailPage />} />
+                <Route path="kagent" element={<KagentPage />} />
                 <Route path="lark" element={<LarkAppsPage />} />
                 <Route path="credentials" element={<CredentialsPage />} />
                 <Route path="groups" element={<GroupsPage />} />

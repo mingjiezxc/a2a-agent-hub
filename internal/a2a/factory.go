@@ -32,7 +32,11 @@ type Target struct {
 	// CardJSON is the card document stored on the agent row. When empty the
 	// factory resolves the card from URL.
 	CardJSON string
-	Auth     Auth
+	// InterfaceURL overrides the JSON-RPC endpoint taken from the card. A
+	// source-linked agent sets it to the in-cluster controller URL because
+	// kagent cards advertise the public gateway instead.
+	InterfaceURL string
+	Auth         Auth
 }
 
 // Factory builds hardened A2A clients and resolves agent cards.
@@ -154,6 +158,13 @@ func (f *Factory) build(ctx context.Context, tgt Target) (*Caller, error) {
 	preferred := preferredInterface(card)
 	if preferred == nil {
 		return nil, fmt.Errorf("agent card 未声明可用的通信接口")
+	}
+	if tgt.InterfaceURL != "" {
+		pinCardInterfaces(card, tgt.InterfaceURL)
+		preferred = preferredInterface(card)
+		if preferred == nil {
+			return nil, fmt.Errorf("agent card 未声明可用的通信接口")
+		}
 	}
 	// The card is remote input: never dial an interface that bypasses the SSRF
 	// policy (for example a metadata address declared by a hostile card).

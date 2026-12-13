@@ -88,11 +88,31 @@ Agent object (never includes secrets):
   "capabilities": { "streaming": true, "pushNotifications": false, "extendedAgentCard": false },
   "interfaces": [{ "url": "https://agent.example.com", "transport": "JSONRPC", "protocolVersion": "1.0" }],
   "mcp_server_count": 0,
+  "source": null,
   "created_at": "2026-12-09T00:00:00Z",
   "updated_at": "2026-12-09T00:00:00Z",
   "last_checked_at": "2026-12-09T00:00:00Z"
 }
 ```
+
+`source` is non-null only for an agent discovered from an agent source:
+
+```json
+{
+  "id": "src_...",
+  "name": "kagent 集群",
+  "kind": "kagent",
+  "ref": "kagent/kagent/sre-dev-agent",
+  "state": "active",
+  "ready": true
+}
+```
+
+`state` is `active` or `missing` (the upstream agent disappeared; the row and its
+history are kept). The detail endpoint additionally returns `kagent` for
+**admins only** — the whitelisted kagent snapshot (template, model, MCP tools,
+skills, Ready conditions, revisions, workload image). It never contains system
+prompts, environment variables or secret references.
 
 | Method | Path | Body | Notes |
 |---|---|---|---|
@@ -175,6 +195,57 @@ MCP server object:
 { "id": "mcps_...", "agent_id": "ag_...", "name": "search", "url": "https://mcp.example.com/mcp",
   "enabled": true, "tools": [{ "name": "search", "description": "" }], "tools_refreshed_at": "..." }
 ```
+
+## Kagent sources (admin)
+
+A source mirrors a kagent directory into the agent list. Discovery uses the hub
+pod's ServiceAccount (read-only `get/list` on `api.kagent.dev`); the source row
+stores only the namespace and controller URL — no token and no per-agent key.
+The console only offers this on an instance that runs inside a Kubernetes
+cluster (`GET /api/kagent/config` → `in_cluster`).
+
+```json
+{
+  "id": "src_...",
+  "name": "kagent 集群",
+  "kind": "kagent",
+  "namespace": "kagent",
+  "controller_url": "http://kagent-controller.kagent.svc.cluster.local:8083",
+  "sync_interval": 300,
+  "enabled": true,
+  "status": "ok",
+  "status_detail": "",
+  "last_synced_at": "2026-12-13T00:00:00Z",
+  "agent_count": 2,
+  "missing_count": 0,
+  "created_at": "2026-12-13T00:00:00Z",
+  "updated_at": "2026-12-13T00:00:00Z"
+}
+```
+
+| Method | Path | Body / query | Notes |
+|---|---|---|---|
+| GET | `/api/kagent/config` | — | `{ in_cluster, default_namespace, default_controller_url }` |
+| GET | `/api/kagent/sources` | — | array of sources with linked/missing counts |
+| POST | `/api/kagent/sources` | `{ "name", "namespace"?, "controller_url"?, "sync_interval"?, "enabled"?, "sync"? }` | `sync` defaults true; returns `{ source, sync }`; a failed first sync still creates the source with `status=error` |
+| GET | `/api/kagent/sources/{id}` | — | `{ source, items: [{ ref, name, template, model, ready, state, agent_id, agent_name, agent_url, agent_status }] }` |
+| PATCH | `/api/kagent/sources/{id}` | same fields, all optional; `sync` optional | partial update; returns `{ source, sync }` |
+| DELETE | `/api/kagent/sources/{id}` | — | unlinks every agent (they stay) and deletes the source; returns `{ unlinked }` |
+| POST | `/api/kagent/sources/{id}/sync` | — | 409 while another sync of the same source runs; returns `{ source, sync }`; a kube API failure is 502 and the source row carries `status=error` |
+
+`sync` is:
+
+```json
+{
+  "scanned": 11, "created": 1, "adopted": 10, "updated": 10, "missing": 0,
+  "refreshed": 1, "url_changed": 10, "auth_cleared": 10,
+  "warnings": [], "errors": []
+}
+```
+
+An unreachable/not-ready card is a per-agent `errors` entry, not a source
+failure. A hub agent whose upstream disappears is marked `source_state=missing`
+and `status=offline`; its conversations and ACL are kept.
 
 ## Users (admin)
 

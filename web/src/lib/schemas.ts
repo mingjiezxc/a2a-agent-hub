@@ -118,6 +118,17 @@ export const agentSchema = z.object({
   ),
   interfaces: z.preprocess(jsonValue, z.array(agentInterfaceSchema).default([])),
   mcp_server_count: count.default(0),
+  source: z
+    .object({
+      id: z.string().default(''),
+      name: z.string().default(''),
+      kind: z.string().default(''),
+      ref: z.string().default(''),
+      state: z.string().default(''),
+      ready: boolField,
+    })
+    .nullish()
+    .transform((value) => value ?? null),
   created_at: timestamp,
   updated_at: timestamp,
   last_checked_at: timestamp,
@@ -127,6 +138,67 @@ export type Agent = z.infer<typeof agentSchema>
 
 export const agentDetailSchema = agentSchema.extend({
   card: z.unknown().optional(),
+  kagent: z
+    .object({
+      v: count.default(1),
+      namespace: z.string().default(''),
+      name: z.string().default(''),
+      template: z.string().default(''),
+      inline_template: boolField,
+      harness: z.string().default(''),
+      description: z.string().default(''),
+      ready: boolField,
+      conditions: z
+        .array(
+          z.object({
+            type: z.string().default(''),
+            status: z.string().default(''),
+            reason: z.string().default(''),
+            message: z.string().default(''),
+          }),
+        )
+        .default([]),
+      model: z
+        .object({
+          config: z.string().default(''),
+          provider: z.string().default(''),
+          model: z.string().default(''),
+        })
+        .nullish()
+        .transform((value) => value ?? null),
+      skills: z
+        .array(z.object({ name: z.string().default(''), source: z.string().default('') }))
+        .default([]),
+      tools: z
+        .array(
+          z.object({
+            server: z.string().default(''),
+            namespace: z.string().default(''),
+            url: z.string().default(''),
+            protocol: z.string().default(''),
+            accepted: boolField,
+            discovered_count: count.default(0),
+            tools: z.array(z.string()).default([]),
+            require_approval: boolField,
+          }),
+        )
+        .default([]),
+      sub_agents: z
+        .array(
+          z.object({
+            name: z.string().default(''),
+            description: z.string().default(''),
+            template: z.string().default(''),
+          }),
+        )
+        .default([]),
+      desired_revision: z.string().default(''),
+      latest_successful_revision: z.string().default(''),
+      workload_image: z.string().default(''),
+      warnings: z.array(z.string()).default([]),
+    })
+    .nullish()
+    .transform((value) => value ?? null),
 })
 
 export type AgentDetail = z.infer<typeof agentDetailSchema>
@@ -451,6 +523,83 @@ export const agentListSchema = z.union([
   z.object({ items: z.array(agentSchema) }).transform((value) => value.items),
   z.object({ agents: z.array(agentSchema) }).transform((value) => value.agents),
 ])
+
+export const kagentConfigSchema = z.object({
+  in_cluster: boolField,
+  default_namespace: z.string().default('kagent'),
+  default_controller_url: z.string().default(''),
+})
+
+export type KagentConfig = z.infer<typeof kagentConfigSchema>
+
+export const agentSourceSchema = z.object({
+  id: z.string(),
+  name: z.string().default(''),
+  kind: z.string().default('kagent'),
+  namespace: z.string().default('kagent'),
+  controller_url: z.string().default(''),
+  sync_interval: count.default(300),
+  enabled: boolField,
+  status: z.string().default('unknown'),
+  status_detail: z.string().default(''),
+  last_synced_at: timestamp,
+  agent_count: count.default(0),
+  missing_count: count.default(0),
+  created_at: timestamp,
+  updated_at: timestamp,
+})
+
+export type AgentSource = z.infer<typeof agentSourceSchema>
+
+export const agentSourceItemSchema = z.object({
+  ref: z.string().default(''),
+  name: z.string().default(''),
+  template: z.string().default(''),
+  model: z.string().default(''),
+  ready: boolField,
+  state: z.string().default(''),
+  agent_id: z.string().default(''),
+  agent_name: z.string().default(''),
+  agent_url: z.string().default(''),
+  agent_status: z.string().default(''),
+})
+
+export type AgentSourceItem = z.infer<typeof agentSourceItemSchema>
+
+export const agentSourceDetailSchema = z.object({
+  source: agentSourceSchema,
+  items: z.array(agentSourceItemSchema).default([]),
+})
+
+export type AgentSourceDetail = z.infer<typeof agentSourceDetailSchema>
+
+export const agentSourceListSchema = z.union([
+  z.array(agentSourceSchema),
+  z.object({ items: z.array(agentSourceSchema) }).transform((value) => value.items),
+  z.object({ sources: z.array(agentSourceSchema) }).transform((value) => value.sources),
+])
+
+export const kagentSyncResultSchema = z.object({
+  scanned: count.default(0),
+  created: count.default(0),
+  adopted: count.default(0),
+  updated: count.default(0),
+  missing: count.default(0),
+  refreshed: count.default(0),
+  url_changed: count.default(0),
+  auth_cleared: count.default(0),
+  warnings: z.array(z.string()).default([]),
+  errors: z.array(z.string()).default([]),
+})
+
+export type KagentSyncResult = z.infer<typeof kagentSyncResultSchema>
+
+export const kagentSourceResponseSchema = z.object({
+  source: agentSourceSchema,
+  sync: kagentSyncResultSchema.nullish().transform((value) => value ?? null),
+})
+
+export type KagentSourceResponse = z.infer<typeof kagentSourceResponseSchema>
 
 export const userListSchema = z.union([
   z.array(userSummarySchema),

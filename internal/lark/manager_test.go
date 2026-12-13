@@ -189,6 +189,40 @@ func TestManagerStartsEnabledAppsOnly(t *testing.T) {
 	})
 }
 
+func TestManagerDisableBotSkipsConnections(t *testing.T) {
+	f := newManagerFixture(t)
+	app := f.createApp(t, domain.LarkApp{Name: "enabled", Enabled: true})
+
+	mgr, err := NewManager(ManagerOptions{
+		Config:        testutil.NewConfig(t),
+		Store:         f.store,
+		Events:        f.events,
+		Box:           f.box,
+		Logger:        testLogger(),
+		ClientFactory: SDKClientFactory{OpenBaseURL: f.server.URL},
+		WSFactory:     f.ws,
+		Handler:       f.handler,
+		DisableBot:    true,
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	if err := mgr.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() { _ = mgr.Close(context.Background()) })
+
+	if got := f.ws.count(); got != 0 {
+		t.Fatalf("websocket clients = %d, want 0", got)
+	}
+	if err := mgr.Enable(context.Background(), app.ID); !errors.Is(err, ErrBotDisabled) {
+		t.Fatalf("Enable = %v, want ErrBotDisabled", err)
+	}
+	if err := mgr.Restart(context.Background(), app.ID); !errors.Is(err, ErrBotDisabled) {
+		t.Fatalf("Restart = %v, want ErrBotDisabled", err)
+	}
+}
+
 func TestManagerStatusTransitions(t *testing.T) {
 	f := newManagerFixture(t)
 	ctx := context.Background()

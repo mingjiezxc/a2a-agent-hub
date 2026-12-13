@@ -80,7 +80,13 @@ func (s *Service) handleGet(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	httpx.WriteJSON(w, http.StatusOK, s.ToDTO(ctx, *agent, true), "ok", httpx.TraceID(ctx))
+	dto := s.ToDTO(ctx, *agent, true)
+	// The kagent snapshot can expose internal tool/server names; only admins get
+	// the detailed view (members still see the compact source badge).
+	if p, ok := auth.PrincipalFrom(ctx); ok && !p.IsAdmin() {
+		dto.Kagent = nil
+	}
+	httpx.WriteJSON(w, http.StatusOK, dto, "ok", httpx.TraceID(ctx))
 }
 
 func (s *Service) handleAccessGet(w http.ResponseWriter, r *http.Request) {

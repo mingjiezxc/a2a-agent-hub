@@ -1,0 +1,35 @@
+# The hub only lists the kagent catalog. No Secret/Pod access is granted.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: a2a-agent-hub
+  namespace: a2a-agent-hub
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: a2a-agent-hub-kagent-reader
+  namespace: kagent
+rules:
+  - apiGroups: ["api.kagent.dev"]
+    resources:
+      - agents
+      - agenttemplates
+      - modelconfigs
+      - remotemcpservers
+      - harnesses
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: a2a-agent-hub-kagent-reader
+  namespace: kagent
+subjects:
+  - kind: ServiceAccount
+    name: a2a-agent-hub
+    namespace: a2a-agent-hub
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: a2a-agent-hub-kagent-reader

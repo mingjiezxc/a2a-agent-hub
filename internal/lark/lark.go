@@ -37,6 +37,9 @@ var (
 	ErrNoAgent = errors.New("lark: no agent available")
 	// ErrNoBoundAgent reports that an app has no bound agent and must not run.
 	ErrNoBoundAgent = errors.New("lark: no bound agent")
+	// ErrBotDisabled reports that this instance is configured without bot
+	// clients (LARK_BOT_ENABLED=false), e.g. during a staged cutover.
+	ErrBotDisabled = errors.New("机器人已在配置中停用（LARK_BOT_ENABLED=false）")
 	// ErrNoAgentAccess reports that none of an app's bound agents is available
 	// to the sender (missing, unbound or not allowed by the agent ACL).
 	ErrNoAgentAccess = errors.New("lark: no agent accessible")

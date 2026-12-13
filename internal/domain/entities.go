@@ -173,24 +173,43 @@ type OAuthState struct {
 
 // Agent is a registered A2A agent.
 type Agent struct {
-	ID              string     `json:"id"`
-	Name            string     `json:"name"`
-	Description     string     `json:"description"`
-	URL             string     `json:"url"`
-	CardURL         string     `json:"card_url"`
-	CardJSON        string     `json:"card_json,omitempty"`
-	ProtocolVersion string     `json:"protocol_version"`
-	Transport       string     `json:"transport"`
-	Status          string     `json:"status"`
-	StatusDetail    string     `json:"status_detail"`
-	AccessMode      string     `json:"access_mode"`
-	AuthType        string     `json:"auth_type"`
-	AuthHeaderName  string     `json:"auth_header_name"`
-	AuthSecretEnc   string     `json:"-"`
-	CreatedBy       string     `json:"created_by,omitempty"`
-	CreatedAt       time.Time  `json:"created_at"`
-	UpdatedAt       time.Time  `json:"updated_at"`
-	LastCheckedAt   *time.Time `json:"last_checked_at,omitempty"`
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	Description     string `json:"description"`
+	URL             string `json:"url"`
+	CardURL         string `json:"card_url"`
+	CardJSON        string `json:"card_json,omitempty"`
+	ProtocolVersion string `json:"protocol_version"`
+	Transport       string `json:"transport"`
+	Status          string `json:"status"`
+	StatusDetail    string `json:"status_detail"`
+	AccessMode      string `json:"access_mode"`
+	AuthType        string `json:"auth_type"`
+	AuthHeaderName  string `json:"auth_header_name"`
+	AuthSecretEnc   string `json:"-"`
+	// SourceID/source_ref link an agent to a discovered directory (kagent).
+	// SourceName/SourceKind are populated by the repository join for display.
+	SourceID      string     `json:"source_id,omitempty"`
+	SourceRef     string     `json:"source_ref,omitempty"`
+	SourceState   string     `json:"source_state,omitempty"`
+	SourceMeta    string     `json:"-"`
+	SourceName    string     `json:"source_name,omitempty"`
+	SourceKind    string     `json:"source_kind,omitempty"`
+	CreatedBy     string     `json:"created_by,omitempty"`
+	CreatedAt     time.Time  `json:"created_at"`
+	UpdatedAt     time.Time  `json:"updated_at"`
+	LastCheckedAt *time.Time `json:"last_checked_at,omitempty"`
+}
+
+// PinnedInterfaceURL returns the JSON-RPC endpoint the A2A client must dial when
+// the agent comes from a discovered source. kagent cards advertise the public
+// gateway URL even when the hub talks to the controller directly, so a linked
+// agent pins the interface to its own URL.
+func (a Agent) PinnedInterfaceURL() string {
+	if a.SourceID == "" {
+		return ""
+	}
+	return a.URL
 }
 
 // AgentAccessEntry is one user rule of an agent ACL. Effect is

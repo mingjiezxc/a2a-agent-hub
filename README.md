@@ -21,6 +21,14 @@ MCP clients ──┘        │                  └─ upstream MCP tools
   Path-based endpoints (for example kagent `/agents/<ns>/<name>`) are
   auto-completed with `/.well-known/agent-card.json`; supply the agent's
   Bearer key when the gateway requires one.
+- **Kagent sources** — add a cluster-internal kagent directory once and the hub
+  discovers its Agents through the read-only ServiceAccount: new Agents are
+  registered automatically, existing rows are adopted, and the kagent snapshot
+  (template, model, MCP tools, skills, Ready conditions, revisions) is shown on
+  the agent page. The hub talks to `kagent-controller` directly, so no per-agent
+  gateway key is needed; card JSON-RPC interfaces are pinned to the in-cluster
+  endpoint. Deleting an upstream Agent marks the hub row `missing` without
+  deleting its conversations/ACL.
 - **Streaming chat** — web SSE chat with status, deltas, artifacts, tool calls,
   token usage, cancellation, history, and `INPUT_REQUIRED` continuation.
 - **Per-agent access control** — each agent is `open` (everyone, deny list
@@ -167,10 +175,16 @@ hub's MCP gateway. See [docs/otlp-conventions.md](docs/otlp-conventions.md).
 | `LARK_BRAND` | `feishu` | `feishu` or `lark` |
 | `LARK_OAUTH_SCOPES` | `contact:user.base:readonly` | space/comma separated |
 | `BOOTSTRAP_LARK_APP_ID/SECRET` | empty | optional first-run app seeding |
+| `LARK_BOT_ENABLED` | `true` | `false` keeps OAuth login but opens no bot long connection (staged cutovers) |
 | `A2A_ALLOW_PRIVATE_HOSTS` | `true` | allow LAN A2A URLs |
 | `A2A_CARD_TIMEOUT` / `A2A_TURN_TIMEOUT` | `15s` / `180s` | |
 | `MCP_ALLOW_PRIVATE_HOSTS` | `true` | allow LAN upstream MCP URLs |
 | `MCP_TOOL_TIMEOUT` | `60s` | |
+| `KAGENT_SYNC_ENABLED` | `true` | background discovery loop; manual sync still works when off |
+| `KAGENT_SOURCE_NAME` | empty | when set on an in-cluster instance, create this source on startup |
+| `KAGENT_SOURCE_NAMESPACE` | `kagent` | namespace the source discovers |
+| `KAGENT_SOURCE_CONTROLLER_URL` | `http://kagent-controller.kagent.svc.cluster.local:8083` | A2A endpoint prefix |
+| `KAGENT_SOURCE_SYNC_INTERVAL` | `5m` | minimum 60s |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | empty | empty disables export |
 | `OTEL_METRIC_USER_LABELS` | `true` | disable for high-cardinality metrics |
 | `TRUST_PROXY` | `false` | trust `X-Forwarded-For` from Nginx |
