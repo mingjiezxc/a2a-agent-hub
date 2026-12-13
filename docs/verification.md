@@ -834,3 +834,20 @@ proved the real runtime path:
 | message | `messages.usage_json` is the same `reported` payload, so the chat page shows `1686 tokens` |
 | cleanup | the temporary PAT row was deleted and its local token file removed |
 | rollback | `a2a-agent-hub:test-20261213-2212` remains in containerd; the migration only adds indexes |
+
+### 生产 `.49` 发布 (2026-12-13)
+
+`10.82.64.172:5000/ops/a2a-agent-hub:93f4893` was built from the same tree,
+pushed to the registry, and rolled out through
+`/root/agent-for-dev/agent-deploy/a2a-agent-hub` (the deployment and seed-job
+manifests now carry that tag; `90-verify-a2a-hub.sh` expects it too).
+
+| check | evidence |
+|---|---|
+| Rollout | `1/1`, 0 restarts; `/api/auth/config` reports `93f4893` |
+| Migrations | production PG went from 0001–0002 to 0001–0005; `idx_turns_task` / `idx_usage_turn` exist |
+| Verify script | `90-verify-a2a-hub.sh` **PASS=26 FAIL=0** (workloads, HTTP, Timescale, 10 agents, Lark app, netpol, secrets) |
+| Agent cards | all 10 production agents advertise `https://kagent.dev/extensions/usage/v1` |
+| Live chat | production has 0 users/turns yet; the first Feishu OAuth login creates the admin, then a kagent turn reports usage |
+| Backup | `.data/pg-backups/a2a_hub-prod-pre-usage-20261213-235736.dump` |
+| Rollback | previous image `b6aa48e` is still in the registry; schema additions are additive (0003–0005 only add tables/columns/indexes) |
