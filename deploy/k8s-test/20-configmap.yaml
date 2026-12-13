@@ -15,9 +15,10 @@ data:
   AUTH_DEV_LOGIN: "0"
   LARK_BRAND: "feishu"
   LARK_OAUTH_SCOPES: "contact:user.base:readonly"
-  # Staged cutover: .101 still owns the bot until it is stopped. Flip to true
-  # (or remove) after stopping the old container.
-  LARK_BOT_ENABLED: "false"
+  # Final state: .102 owns the bot after the staged cutover. For a staged
+  # cutover, set this to "false" while the old instance still runs, stop the old
+  # container, then set it back to "true" and restart.
+  LARK_BOT_ENABLED: "true"
   BOOTSTRAP_LARK_APP_ID: "cli_a8d2473d27b0d00c"
   BOOTSTRAP_LARK_APP_NAME: "A2A Agent Hub"
   BOOTSTRAP_LARK_USE_FOR_LOGIN: "true"

@@ -44,6 +44,26 @@ func (r *repo) list(ctx context.Context) ([]domain.Agent, error) {
 	return out, rows.Err()
 }
 
+// listBySource returns only the agents linked to one source. The source detail
+// page must not load the whole directory (including every card) to filter.
+func (r *repo) listBySource(ctx context.Context, sourceID string) ([]domain.Agent, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT `+agentColumns+agentFrom+
+		` WHERE a.source_id = ? ORDER BY a.created_at DESC`, sourceID)
+	if err != nil {
+		return nil, fmt.Errorf("list agents by source: %w", err)
+	}
+	defer rows.Close()
+	var out []domain.Agent
+	for rows.Next() {
+		a, err := scanAgent(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
 func (r *repo) get(ctx context.Context, id string) (*domain.Agent, error) {
 	row := r.db.QueryRowContext(ctx, `SELECT `+agentColumns+agentFrom+` WHERE a.id = ?`, id)
 	a, err := scanAgent(row)
@@ -131,11 +151,11 @@ func (r *repo) update(ctx context.Context, a domain.Agent) error {
 func (r *repo) updateSourceLink(ctx context.Context, a domain.Agent) error {
 	res, err := r.db.ExecContext(ctx, `UPDATE agents SET
 		source_id = ?, source_ref = ?, source_state = ?, source_meta = ?,
-		url = ?, card_url = ?, auth_type = ?, auth_header_name = ?, auth_secret_enc = ?,
+		description = ?, url = ?, card_url = ?, auth_type = ?, auth_header_name = ?, auth_secret_enc = ?,
 		status = ?, status_detail = ?, updated_at = ?
 		WHERE id = ?`,
 		nullableString(a.SourceID), a.SourceRef, a.SourceState, a.SourceMeta,
-		a.URL, a.CardURL, a.AuthType, a.AuthHeaderName, a.AuthSecretEnc,
+		a.Description, a.URL, a.CardURL, a.AuthType, a.AuthHeaderName, a.AuthSecretEnc,
 		a.Status, a.StatusDetail, domain.MS(a.UpdatedAt), a.ID,
 	)
 	if err != nil {

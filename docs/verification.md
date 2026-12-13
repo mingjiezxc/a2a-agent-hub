@@ -670,3 +670,102 @@ Authenticated smoke (create the first group, mark it default, assign it to an
 agent) needs a browser Lark OAuth login because production runs with
 `AUTH_DEV_LOGIN=0`; every server path behind it is covered by the gates above
 and the E2E suite.
+
+## Kagent sources + .102 cutover (2026-12-13)
+
+Commit `370b592` adds the Kagent source feature and the `.102` deployment assets.
+The `.101` docker console was retired and its `.103` database was migrated into
+the new `.102` TimescaleDB.
+
+### Gates
+
+| gate | command | result |
+|---|---|---|
+| Go tests | `TEST_DATABASE_URL="$(genc dec - < .deploy/pg_test_dsn.genc)" go test -race ./...` | every package ok (`internal/kagent` 12.4s, `internal/agents` 50.2s, `internal/lark` 58.4s) |
+| Go lint | `make lint` | pass (gofmt + vet) |
+| Web lint/typecheck/tests | `cd web && pnpm lint && pnpm typecheck && pnpm test` | lint 0/0, `tsc -b` clean, **87 passed / 16 files** |
+| Web build | `make web` | Vite build ok (KagentPage chunk served) |
+| E2E | `cd e2e && E2E_UI=1 E2E_DATABASE_URL="$(genc dec - < .deploy/pg_e2e_dsn.genc)" pnpm test` | **40 passed (54.9s)**, including `/kagent` in the console route matrix |
+
+### `.102` kagent prerequisites (environment-only)
+
+- PostgreSQL grant fix (`kagent_readwrite` tables/sequences) → controller
+  `Running 1/1` instead of CrashLoopBackOff.
+- Substrate authorization bootstrap owner
+  (`spiffe://cluster.local/ns/kagent/sa/kagent-controller`) added to the
+  `ate-api-server` args → AgentTemplate reconcile succeeds.
+- Test `Harness`/`AgentTemplate`/`Agent` (`test-echo`, `test-echo-2`) applied and
+  `Ready=True`; the model uses the in-cluster agentgateway `deepseek-flash`
+  virtual model.
+- Scripts: `deploy/k8s-test/kagent/00-fix-substrate-authz.sh`,
+  `01-fix-db-grants.sh`.
+
+### Migration (`.103` → `.102`)
+
+| step | evidence |
+|---|---|
+| Source | PostgreSQL 14.17, TimescaleDB **2.11.1**, 13 MB; `schema_migrations` 1,2 |
+| Dump | `ssh .103 'docker exec dev-pgdb pg_dump -U postgres -d a2a_hub -Fc'` → 146,560-byte dump (no permission errors; the app user cannot read TimescaleDB internal tables) |
+| Target | `.102` TimescaleDB on `timescale/timescaledb:latest-pg14` (2.11.1), DB created from `template0`, `CREATE EXTENSION timescaledb VERSION '2.11.1'`, then `timescaledb_pre_restore()` → `pg_restore --no-owner --no-privileges` → `timescaledb_post_restore()` |
+| Data | users=1, agents=3, lark_apps=1, conversations=8, messages=22, audit_logs=40, usage_events=11, tool_calls=7 — identical to the source |
+| Structure | `timescaledb_information.hypertables` = `audit_logs`, `usage_events`, `tool_calls`; `schema_migrations` 1,2 before the hub start, 1,2,3 after |
+
+### Kagent source on `.102`
+
+| step | evidence |
+|---|---|
+| Source bootstrap | `KAGENT_SOURCE_*` created `kagent .102` (`status=ok`, `agent_count=2`) |
+| First sync | log `kagent source synced … scanned=2 created=2 adopted=0 updated=0 missing=0` |
+| Agent rows | `test-echo` / `test-echo-2`: `source_ref=kagent/kagent/...`, `source_state=active`, `auth_type=none`, URL `http://kagent-controller.kagent.svc.cluster.local:8083/agents/kagent/...` |
+| Interface pinning | stored `card_json` JSON-RPC URL is the controller URL; the GRPC entry retains the public gateway URL (display only) |
+| Periodic sync | `last_synced_at` advanced by the 120s scheduler; no-change runs are silent and idempotent |
+| Direct card | hub pod `wget` of the controller card returns 200; agentgateway `Host: a2a.majorc.eu.org` → `/healthz` 200, `/readyz` 200 |
+
+### Cutover
+
+| step | evidence |
+|---|---|
+| Image | `a2a-agent-hub:test-20261213-1425`, imported into `.102` containerd; `/api/auth/config` reports that version |
+| Hub | `.102` Deployment 1/1; migrations 1,2,3; `/healthz` + `/readyz` 200 |
+| Domain | `.11` vhost upstream changed to `192.168.188.102:32509` (backup `a2a.majorc.eu.org.conf.bak-20261213-065104`, `nginx -t` ok); `https://a2a.majorc.eu.org/healthz` 200; OAuth start 302 to Feishu with the existing app and callback |
+| UI | deployed main bundle resolves `KagentPage-DeTbVV4i.js` (200); `/api/kagent/sources` 401 without a session |
+| Lark | app binding rewritten to the two test agents (default `test-echo`); `.101` container removed; `.102` bot `lark_apps.status=active`, log `lark bot starting` (WS) |
+| Legacy agents | `sre-signoz`/`penpot`/`sre-dev-agent` set to `offline` with a deprecation detail; rows/conversations/audit retained (not deleted) |
+| `.101` | container removed; image `a2a-agent-hub:local`, `.data` volume and `.103` source DB retained for rollback |
+| `.103` | source DB untouched: users=1, agents=3, conversations=8 |
+
+### Pending human acceptance
+
+The real chat path was exercised end-to-end through the hub's MCP endpoint: a
+temporary PAT (inserted, used, then deleted) called `send_message` on
+`test-echo`; the reply was
+`我是 test-echo，来自 kagent 测试环境的测试 Agent。` with
+`state=completed`, a real `task_id`/`context_id`/`conversation_id`, and
+`trace_id=49852baa44fb75deb5ca0b8d759e9d37`. This proves the pinned controller
+endpoint, the kagent runtime and the in-cluster model path. A temporary PAT
+leaves `mcp.authenticate.success` + `mcp.tool.call` audit rows; the token row
+was removed.
+
+The browser Lark OAuth login itself still needs the human's Feishu session; the
+login start redirect and callback registration were verified, and the existing
+user row/session table is in the migrated database.
+
+### OCR review (commit 370b592)
+
+`/usr/local/bin/ocr review --from b6aa48e --to HEAD --audience agent --format json`
+completed: **32 findings across 47 files** (7m37s, 17.0M tokens). All were
+addressed or closed:
+
+| area | findings | closure |
+|---|---|---|
+| Agent source badges / detail | duplicate wording, nested ternary, member link to an admin page | shared `agentSourceBadge()` + flat badge; the `/kagent` link renders only for admins |
+| Dialog | no client validation, hardcoded controller fallback, success toast on a failed sync | `kagentSourceFormSchema` + field errors; preview derives from `config.default_controller_url`; toast uses `source.status`/`sync.errors`/`sync.warnings` |
+| Kagent service | manual sync unbounded and status writes on a cancelled ctx; whole-row status writes revert admin PATCH; namespace edit orphans linked rows; `Get` loads every agent; source-level sync failure hidden from the result; 404 wrapped as 502 | `SyncNow` uses `syncTimeout`; status writes use `UpdateAgentSourceSyncState` on a detached 5s ctx; namespace change is rejected when agents are linked; `ListBySource`; the error is appended to `sync.errors`; app errors pass through |
+| Sync correctness | card-error count conflated with DB errors; byte truncation splits runes; URL-suffix adoption can cross clusters or adopt a public ingress | dedicated `cardErrors`; rune-safe truncation; suffix adoption requires the same host or a `.svc` service URL |
+| Agents backend | `updateSourceLink` never persisted a filled description (audit churn); case-sensitive `UNIQUE` | description added to the statement; `db.IsUniqueViolation` |
+| A2A | v0.3 cards were not pinned | `PinJSONRPCInterfaces` handles the v0.3 `url` + `additionalInterfaces` shape (test added) |
+| Lark | `ErrBotDisabled` mapped in a dead branch, so Enable/Restart returned 500 | mapping moved into `controlBot` → 400 |
+| Deploy scripts | over-broad grants; secrets script rotates the PG password and does not validate the key; substrate patcher assumed `containers[0]` and one flag form; A2A prefix rewrite double slash; moving PG tag; 30s grace vs 300s turn | DML-only grants + `ON_ERROR_STOP`; secrets reuse existing values and validate a 32-byte key; patcher handles both flag forms and verifies; `/a2a/` match; pinned `2.11.1-pg14`; `terminationGracePeriodSeconds: 330` |
+
+The fixes were re-tested: `go test -race ./...` (all packages ok), `make lint`,
+`pnpm lint/typecheck/test` (87 passed) and the 40-case E2E suite.

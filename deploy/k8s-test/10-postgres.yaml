@@ -43,9 +43,11 @@ spec:
           type: RuntimeDefault
       containers:
         - name: postgres
-          # Restores use the same TimescaleDB version as the .103 source
-          # (2.11.1-pg14); the image is imported from .103 into .102 containerd.
-          image: timescale/timescaledb:latest-pg14
+          # Pinned to the .103 source version (2.11.1-pg14); the image is
+          # imported from .103 into .102 containerd. Do not use the moving
+          # latest-pg14 tag: a later image swap under the restored PGDATA
+          # breaks the catalog.
+          image: timescale/timescaledb:2.11.1-pg14
           imagePullPolicy: Never
           env:
             - name: POSTGRES_USER

@@ -1,12 +1,14 @@
 import { useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { apiRequest, describeApiError } from '../../lib/api'
-import { queryKeys } from '../../lib/query-keys'
-import { syncSummary } from '../../lib/kagent'
+import { invalidateKagentData, syncSummary } from '../../lib/kagent'
+import { zodFieldErrors, type FieldErrors } from '../../lib/forms'
 import {
+  kagentSourceFormSchema,
   kagentSourceResponseSchema,
   type AgentSource,
   type KagentConfig,
+  type KagentSourceForm,
 } from '../../lib/schemas'
 import { Button } from '../ui/Button'
 import { Field, Input } from '../ui/Field'
@@ -62,14 +64,12 @@ function KagentSourceForm({
   const [enabled, setEnabled] = useState(source?.enabled ?? true)
   const [sync, setSync] = useState(!editing)
   const [error, setError] = useState('')
+  const [errors, setErrors] = useState<FieldErrors>({})
 
   const saveMutation = useMutation({
-    mutationFn: () => {
+    mutationFn: (form: KagentSourceForm) => {
       const body = {
-        name,
-        namespace,
-        controller_url: controllerURL,
-        sync_interval: Number(interval),
+        ...form,
         enabled,
         sync,
       }
@@ -81,15 +81,13 @@ function KagentSourceForm({
       )
     },
     onSuccess: (data) => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.kagentSources })
-      if (data.source.id) {
-        void queryClient.invalidateQueries({ queryKey: queryKeys.kagentSource(data.source.id) })
-      }
-      void queryClient.invalidateQueries({ queryKey: queryKeys.agents })
+      invalidateKagentData(queryClient, data.source.id)
+      const failed = data.source.status === 'error' || (data.sync?.errors.length ?? 0) > 0
+      const warned = (data.sync?.warnings.length ?? 0) > 0
       notify({
         title: editing ? 'Kagent 关联已保存' : 'Kagent 关联已创建',
-        description: syncSummary(data.sync),
-        variant: data.sync?.errors.length ? 'error' : 'success',
+        description: failed ? data.source.status_detail || syncSummary(data.sync) : syncSummary(data.sync),
+        variant: failed ? 'error' : warned ? 'default' : 'success',
       })
       onOpenChange(false)
     },
@@ -98,7 +96,8 @@ function KagentSourceForm({
     },
   })
 
-  const previewBase = controllerURL.trim().replace(/\/+$/, '')
+  const configuredController = (config?.default_controller_url ?? '').trim().replace(/\/+$/, '')
+  const previewBase = controllerURL.trim().replace(/\/+$/, '') || configuredController
   const previewURL = previewBase
     ? `${previewBase}/agents/${namespace || 'kagent'}/<agent>`
     : 'http://kagent-controller.kagent.svc.cluster.local:8083/agents/kagent/<agent>'
@@ -120,7 +119,18 @@ function KagentSourceForm({
             loading={saveMutation.isPending}
             onClick={() => {
               setError('')
-              saveMutation.mutate()
+              const parsed = kagentSourceFormSchema.safeParse({
+                name,
+                namespace,
+                controller_url: controllerURL,
+                sync_interval: interval,
+              })
+              if (!parsed.success) {
+                setErrors(zodFieldErrors(parsed.error))
+                return
+              }
+              setErrors({})
+              saveMutation.mutate(parsed.data)
             }}
           >
             {editing ? '保存' : '创建并同步'}
@@ -139,7 +149,7 @@ function KagentSourceForm({
             {error}
           </InlineAlert>
         ) : null}
-        <Field label="关联名称" htmlFor="kagent-name" required hint="控制台展示用，不能与已有名称重复。">
+        <Field label="关联名称" htmlFor="kagent-name" required hint="控制台展示用，不能与已有名称重复。" error={errors.name}>
           <Input
             id="kagent-name"
             value={name}
@@ -148,7 +158,7 @@ function KagentSourceForm({
           />
         </Field>
         <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="命名空间" htmlFor="kagent-namespace" required hint="kagent 资源所在 namespace。">
+          <Field label="命名空间" htmlFor="kagent-namespace" required hint="kagent 资源所在 namespace。" error={errors.namespace}>
             <Input
               id="kagent-namespace"
               value={namespace}
@@ -160,6 +170,7 @@ function KagentSourceForm({
             label="同步间隔（秒）"
             htmlFor="kagent-interval"
             hint="60–86400；后台按此间隔自动同步。"
+            error={errors.sync_interval}
           >
             <Input
               id="kagent-interval"
@@ -176,12 +187,13 @@ function KagentSourceForm({
           htmlFor="kagent-controller"
           required
           hint={`Agent 的 A2A 地址按此拼接：${previewURL}`}
+          error={errors.controller_url}
         >
           <Input
             id="kagent-controller"
             value={controllerURL}
             onChange={(event) => setControllerURL(event.target.value)}
-            placeholder="http://kagent-controller.kagent.svc.cluster.local:8083"
+            placeholder={config?.default_controller_url || 'http://kagent-controller.kagent.svc.cluster.local:8083'}
             className="font-mono"
           />
         </Field>

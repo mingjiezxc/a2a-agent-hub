@@ -16,7 +16,7 @@ import { apiRequest, describeApiError, toApiError } from '../lib/api'
 import { queryKeys } from '../lib/query-keys'
 import { agentListSchema, agentSchema, type Agent } from '../lib/schemas'
 import { formatRelativeTime } from '../lib/format'
-import { agentStatus, authTypeLabel } from '../lib/labels'
+import { agentSourceBadge, agentStatus, authTypeLabel } from '../lib/labels'
 import { useCurrentUser } from '../hooks/use-me'
 import { AgentDialog } from '../components/agents/AgentDialog'
 import { Badge, StatusBadge } from '../components/ui/Badge'
@@ -234,6 +234,7 @@ export default function AgentsPage() {
               <tbody>
                 {filtered.map((agent) => {
                   const statusInfo = agentStatus(agent.status)
+                  const sourceBadge = agent.source ? agentSourceBadge(agent.source) : null
                   const refreshing =
                     refreshMutation.isPending && refreshMutation.variables?.id === agent.id
                   return (
@@ -258,13 +259,13 @@ export default function AgentsPage() {
                             </p>
                             {agent.source ? (
                               <Badge
-                                variant={agent.source.state === 'missing' ? 'warning' : 'outline'}
+                                variant={sourceBadge?.variant === 'warning' ? 'warning' : 'outline'}
                                 className="mt-1"
-                                title={`来源：${agent.source.ref}`}
+                                title={agent.source.ref ? `来源：${agent.source.ref}` : undefined}
                               >
                                 <Link2 aria-hidden className="h-3 w-3" />
                                 {agent.source.name || 'kagent'}
-                                {agent.source.state === 'missing' ? ' · 源端缺失' : ''}
+                                {sourceBadge?.label === '源端已不存在' ? ` · ${sourceBadge.label}` : ''}
                               </Badge>
                             ) : null}
                           </div>

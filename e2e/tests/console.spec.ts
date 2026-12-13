@@ -206,6 +206,7 @@ test.describe.serial('console page audit', () => {
       '/',
       '/agents',
       `/agents/${baseAgentId}`,
+      '/kagent',
       '/lark',
       '/credentials',
       '/groups',

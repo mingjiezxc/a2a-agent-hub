@@ -160,7 +160,9 @@ func (s *Service) syncSource(ctx context.Context, src domain.AgentSource, actor 
 			existing, found = byURL[item.url]
 		}
 		if !found {
-			existing, found = unlinkedBySuffix[item.namespace+"/"+item.name]
+			if candidate, ok := unlinkedBySuffix[item.namespace+"/"+item.name]; ok && adoptableURL(candidate.URL, item.url) {
+				existing, found = candidate, true
+			}
 		}
 		if found && existing.SourceID != "" && existing.SourceID != src.ID {
 			res.Warnings = append(res.Warnings,
@@ -244,6 +246,9 @@ func (s *Service) syncSource(ctx context.Context, src domain.AgentSource, actor 
 		})
 		if linkErr != nil {
 			res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", item.ref, linkErr))
+			if sourceErr == nil {
+				sourceErr = linkErr
+			}
 			continue
 		}
 		res.Adopted++
@@ -265,6 +270,9 @@ func (s *Service) syncSource(ctx context.Context, src domain.AgentSource, actor 
 			"kagent 源端已不存在（保留会话与访问控制）")
 		if missErr != nil {
 			res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", agent.SourceRef, missErr))
+			if sourceErr == nil {
+				sourceErr = missErr
+			}
 			continue
 		}
 		if changed {
@@ -272,7 +280,8 @@ func (s *Service) syncSource(ctx context.Context, src domain.AgentSource, actor 
 		}
 	}
 
-	res.Refreshed = s.refreshCards(ctx, refreshIDs, &res)
+	refreshed, cardErrors := s.refreshCards(ctx, refreshIDs, &res)
+	res.Refreshed = refreshed
 
 	status := domain.AgentSourceStatusOK
 	detail := ""
@@ -280,7 +289,7 @@ func (s *Service) syncSource(ctx context.Context, src domain.AgentSource, actor 
 		status = domain.AgentSourceStatusError
 		detail = truncate(sourceErr.Error(), 500)
 	}
-	s.finishSource(ctx, src, status, detail, now, len(res.Errors))
+	s.finishSource(ctx, src, status, detail, now, cardErrors)
 	if auditAlways || res.changed() || sourceErr != nil {
 		outcome := domain.AuditOutcomeSuccess
 		reason := ""
@@ -309,14 +318,13 @@ func (s *Service) syncSource(ctx context.Context, src domain.AgentSource, actor 
 
 // refreshCards refreshes at most four cards concurrently. Failures are
 // per-agent diagnostics and never abort the sync.
-func (s *Service) refreshCards(ctx context.Context, ids map[string]struct{}, res *SyncResult) int {
+func (s *Service) refreshCards(ctx context.Context, ids map[string]struct{}, res *SyncResult) (refreshed, cardErrors int) {
 	if len(ids) == 0 {
-		return 0
+		return 0, 0
 	}
 	sem := make(chan struct{}, 4)
 	var wg sync.WaitGroup
 	var mu sync.Mutex
-	refreshed := 0
 	for id := range ids {
 		wg.Add(1)
 		sem <- struct{}{}
@@ -328,6 +336,7 @@ func (s *Service) refreshCards(ctx context.Context, ids map[string]struct{}, res
 			if _, err := s.agents.RefreshCard(cardCtx, agentID); err != nil {
 				mu.Lock()
 				res.Errors = append(res.Errors, fmt.Sprintf("刷新卡片 %s: %v", agentID, err))
+				cardErrors++
 				mu.Unlock()
 				return
 			}
@@ -337,29 +346,26 @@ func (s *Service) refreshCards(ctx context.Context, ids map[string]struct{}, res
 		}(id)
 	}
 	wg.Wait()
-	return refreshed
+	return refreshed, cardErrors
 }
 
 func (s *Service) markSource(ctx context.Context, src domain.AgentSource, cause error, now time.Time) {
-	src.Status = domain.AgentSourceStatusError
-	src.StatusDetail = truncate(cause.Error(), 500)
-	src.LastSyncedAt = &now
-	src.UpdatedAt = now
-	if err := db.UpdateAgentSource(ctx, s.db, src); err != nil {
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := db.UpdateAgentSourceSyncState(writeCtx, s.db, src.ID,
+		domain.AgentSourceStatusError, truncate(cause.Error(), 500), now, now); err != nil {
 		s.log.Warn("record kagent source error failed", "source", src.ID, "err", err)
 	}
 	s.log.Warn("kagent source sync failed", "source", src.ID, "err", cause)
 }
 
 func (s *Service) finishSource(ctx context.Context, src domain.AgentSource, status, detail string, now time.Time, cardErrors int) {
-	src.Status = status
-	src.StatusDetail = detail
 	if cardErrors > 0 && status == domain.AgentSourceStatusOK {
-		src.StatusDetail = fmt.Sprintf("%d 个 Agent 的卡片或元数据未完全刷新", cardErrors)
+		detail = fmt.Sprintf("%d 个 Agent 的卡片或元数据未完全刷新", cardErrors)
 	}
-	src.LastSyncedAt = &now
-	src.UpdatedAt = now
-	if err := db.UpdateAgentSource(ctx, s.db, src); err != nil {
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := db.UpdateAgentSourceSyncState(writeCtx, s.db, src.ID, status, detail, now, now); err != nil {
 		s.log.Warn("record kagent source status failed", "source", src.ID, "err", err)
 	}
 }
@@ -388,4 +394,25 @@ func staleCard(last *time.Time, now time.Time) bool {
 		return true
 	}
 	return now.Sub(*last) > 15*time.Minute
+}
+
+// adoptableURL guards the URL-suffix adoption fallback. A candidate is adopted
+// only when it points at the same host as the source, or uses a Kubernetes
+// service DNS name (.svc[.cluster.local]) — the shape of the seed rows behind
+// the gateway. A public ingress URL is not silently re-pointed at another
+// cluster's controller.
+func adoptableURL(candidate, source string) bool {
+	cu, err := url.Parse(strings.TrimSpace(candidate))
+	if err != nil || cu.Host == "" {
+		return false
+	}
+	su, err := url.Parse(strings.TrimSpace(source))
+	if err != nil || su.Host == "" {
+		return false
+	}
+	if cu.Host == su.Host {
+		return true
+	}
+	host := strings.ToLower(cu.Hostname())
+	return strings.Contains(host, ".svc.") || strings.HasSuffix(host, ".svc")
 }

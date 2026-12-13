@@ -232,22 +232,45 @@ func PinJSONRPCInterfaces(body []byte, target string) ([]byte, error) {
 	if err := json.Unmarshal(body, &doc); err != nil {
 		return body, err
 	}
-	rawList, ok := doc["supportedInterfaces"].([]any)
-	if !ok {
-		return body, nil
-	}
 	pinned := 0
-	for _, item := range rawList {
-		iface, ok := item.(map[string]any)
-		if !ok {
-			continue
+	if rawList, ok := doc["supportedInterfaces"].([]any); ok {
+		for _, item := range rawList {
+			iface, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			binding, _ := iface["protocolBinding"].(string)
+			if !strings.EqualFold(binding, string(a2a.TransportProtocolJSONRPC)) {
+				continue
+			}
+			iface["url"] = target
+			pinned++
 		}
-		binding, _ := iface["protocolBinding"].(string)
-		if !strings.EqualFold(binding, string(a2a.TransportProtocolJSONRPC)) {
-			continue
+		if pinned == 0 {
+			return body, nil
 		}
-		iface["url"] = target
-		pinned++
+	} else {
+		// v0.3 cards have no supportedInterfaces: the top-level url is the
+		// preferred transport and additionalInterfaces carries the rest.
+		if list, ok := doc["additionalInterfaces"].([]any); ok {
+			for _, item := range list {
+				iface, ok := item.(map[string]any)
+				if !ok {
+					continue
+				}
+				transport, _ := iface["transport"].(string)
+				if !strings.EqualFold(transport, string(a2a.TransportProtocolJSONRPC)) {
+					continue
+				}
+				iface["url"] = target
+				pinned++
+			}
+		}
+		preferred, _ := doc["preferredTransport"].(string)
+		if _, ok := doc["url"].(string); ok && (preferred == "" || strings.EqualFold(preferred, string(a2a.TransportProtocolJSONRPC))) {
+			doc["url"] = target
+			pinned++
+		}
 	}
 	if pinned == 0 {
 		return body, nil

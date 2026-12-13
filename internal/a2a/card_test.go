@@ -231,3 +231,29 @@ func TestPinJSONRPCInterfaces(t *testing.T) {
 		t.Fatal("expected an error for malformed json")
 	}
 }
+
+func TestPinJSONRPCInterfacesV03(t *testing.T) {
+	raw := []byte(`{
+	  "name": "legacy",
+	  "url": "https://gateway.invalid/a2a",
+	  "preferredTransport": "JSONRPC",
+	  "additionalInterfaces": [
+	    {"url": "https://gateway.invalid/grpc", "transport": "GRPC"}
+	  ]
+	}`)
+	pinned, err := PinJSONRPCInterfaces(raw, "http://controller/agents/kagent/legacy")
+	if err != nil {
+		t.Fatalf("pin: %v", err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(pinned, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc["url"] != "http://controller/agents/kagent/legacy" {
+		t.Fatalf("v0.3 url = %v", doc["url"])
+	}
+	additional := doc["additionalInterfaces"].([]any)
+	if additional[0].(map[string]any)["url"] != "https://gateway.invalid/grpc" {
+		t.Fatalf("GRPC interface must stay untouched: %v", additional[0])
+	}
+}

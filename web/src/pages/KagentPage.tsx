@@ -10,7 +10,7 @@ import {
   type AgentSource,
 } from '../lib/schemas'
 import { formatDateTime, formatRelativeTime } from '../lib/format'
-import { syncSummary } from '../lib/kagent'
+import { invalidateKagentData, syncSummary } from '../lib/kagent'
 import { kagentSourceStatus } from '../lib/labels'
 import { AdminGate } from '../components/layout/AuthStates'
 import { KagentItemsDialog } from '../components/kagent/KagentItemsDialog'
@@ -56,13 +56,13 @@ function KagentContent() {
         schema: kagentSourceResponseSchema,
       }),
     onSuccess: (data) => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.kagentSources })
-      void queryClient.invalidateQueries({ queryKey: queryKeys.kagentSource(data.source.id) })
-      void queryClient.invalidateQueries({ queryKey: queryKeys.agents })
+      invalidateKagentData(queryClient, data.source.id)
+      const failed = data.source.status === 'error' || (data.sync?.errors.length ?? 0) > 0
+      const warned = (data.sync?.warnings.length ?? 0) > 0
       notify({
         title: 'Kagent 同步完成',
-        description: syncSummary(data.sync),
-        variant: data.sync?.errors.length ? 'error' : 'success',
+        description: failed ? data.source.status_detail || syncSummary(data.sync) : syncSummary(data.sync),
+        variant: failed ? 'error' : warned ? 'default' : 'success',
       })
     },
     onError: (error) => {
@@ -77,8 +77,7 @@ function KagentContent() {
         method: 'DELETE',
       }),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.kagentSources })
-      void queryClient.invalidateQueries({ queryKey: queryKeys.agents })
+      invalidateKagentData(queryClient)
       setDeleteTarget(null)
       notify({ title: 'Kagent 关联已删除', description: '已发现的 Agent 行保留，仅解除来源关联。' })
     },
@@ -87,7 +86,9 @@ function KagentContent() {
     },
   })
 
-  const inCluster = configQuery.data?.in_cluster ?? true
+  // "Unknown" must not be treated as in-cluster: otherwise an out-of-cluster or
+  // failed config request leaves the add button enabled until the server 400s.
+  const inCluster = configQuery.data?.in_cluster === true
   const sources = sourcesQuery.data ?? []
 
   return (
@@ -113,7 +114,7 @@ function KagentContent() {
         </InlineAlert>
       ) : null}
 
-      {!configQuery.isPending && !inCluster ? (
+      {configQuery.isSuccess && !inCluster ? (
         <InlineAlert tone="warning" title="当前实例不在 Kubernetes 集群内" className="mt-4">
           发现 kagent 需要集群内 ServiceAccount；只有部署在 kagent 同集群的实例才能添加关联。
         </InlineAlert>

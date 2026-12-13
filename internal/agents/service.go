@@ -111,6 +111,15 @@ func (s *Service) List(ctx context.Context) ([]domain.Agent, error) {
 	return s.repo.list(ctx)
 }
 
+// ListBySource returns the agents linked to one source.
+func (s *Service) ListBySource(ctx context.Context, sourceID string) ([]domain.Agent, error) {
+	sourceID = strings.TrimSpace(sourceID)
+	if sourceID == "" {
+		return nil, nil
+	}
+	return s.repo.listBySource(ctx, sourceID)
+}
+
 // Get loads one agent by id.
 func (s *Service) Get(ctx context.Context, id string) (*domain.Agent, error) {
 	id = strings.TrimSpace(id)
@@ -535,7 +544,7 @@ func (s *Service) Create(ctx context.Context, actor Actor, in CreateInput) (*dom
 	}
 
 	if err := s.repo.insert(ctx, agent); err != nil {
-		if strings.Contains(err.Error(), "UNIQUE") {
+		if db.IsUniqueViolation(err) {
 			return nil, apperr.Conflict("该地址的 Agent 已存在")
 		}
 		return nil, apperr.Internal(err)
@@ -757,7 +766,7 @@ func (s *Service) Import(ctx context.Context, actor Actor, in ImportInput) (*dom
 		agent.Name = strings.TrimSpace(in.SourceRef)
 	}
 	if err := s.repo.insert(ctx, agent); err != nil {
-		if strings.Contains(err.Error(), "UNIQUE") {
+		if db.IsUniqueViolation(err) {
 			return nil, false, apperr.Conflict("该地址的 Agent 已存在")
 		}
 		return nil, false, apperr.Internal(err)

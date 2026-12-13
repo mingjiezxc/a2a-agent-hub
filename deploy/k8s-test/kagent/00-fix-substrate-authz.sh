@@ -26,28 +26,60 @@ path = sys.argv[1]
 with open(path) as fh:
     deployment = json.load(fh)
 
-container = deployment["spec"]["template"]["spec"]["containers"][0]
+containers = deployment["spec"]["template"]["spec"].get("containers", [])
+container = next((c for c in containers if c.get("name") == "ate-api-server"), None)
+if container is None:
+    container = containers[0]
+
 owners = [
     "spiffe://cluster.local/ns/kagent/sa/kagent-controller",
     "system:serviceaccount:ate-system:ate-client",
 ]
+
+def dedupe(values):
+    seen = set()
+    out = []
+    for value in values:
+        if value and value not in seen:
+            seen.add(value)
+            out.append(value)
+    return out
+
+args = list(container.get("args") or [])
+merged = []
 found = False
-args = []
-for arg in container["args"]:
+i = 0
+while i < len(args):
+    arg = args[i]
+    if arg == "--authz-bootstrap-owners" and i + 1 < len(args):
+        existing = [part for part in args[i + 1].split(",") if part]
+        merged.append("--authz-bootstrap-owners=" + ",".join(dedupe(existing + owners)))
+        found = True
+        i += 2
+        continue
     if arg.startswith("--authz-bootstrap-owners="):
-        existing = [item for item in arg.split("=", 1)[1].split(",") if item]
-        merged = existing + [item for item in owners if item not in existing]
-        args.append("--authz-bootstrap-owners=" + ",".join(merged))
+        existing = [part for part in arg.split("=", 1)[1].split(",") if part]
+        merged.append("--authz-bootstrap-owners=" + ",".join(dedupe(existing + owners)))
         found = True
     else:
-        args.append(arg)
+        merged.append(arg)
+    i += 1
+
 if not found:
-    args.append("--authz-bootstrap-owners=" + ",".join(owners))
-container["args"] = args
+    merged.append("--authz-bootstrap-owners=" + ",".join(owners))
+container["args"] = merged
+
 with open(path, "w") as fh:
     json.dump(deployment, fh)
 PY
 
 kubectl replace -f "$TMP" >/dev/null
 kubectl -n "$NS" rollout status deploy/ate-api-server --timeout=180s
+
+# Verify the merged owner list is actually present on the live object.
+if ! kubectl -n "$NS" get deploy ate-api-server -o jsonpath='{..args}' \
+  | grep -q 'spiffe://cluster.local/ns/kagent/sa/kagent-controller'; then
+  echo "kagent-controller owner was not applied" >&2
+  exit 1
+fi
 echo "substrate authorization bootstrap owners updated"

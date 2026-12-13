@@ -129,6 +129,13 @@ func (s *Service) handleSync(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteError(w, r, ErrSyncBusy)
 			return
 		}
+		var appErr *apperr.Error
+		if errors.As(err, &appErr) {
+			// Source-not-found and validation errors keep their own status;
+			// only transport/upstream failures become 502.
+			httpx.WriteError(w, r, err)
+			return
+		}
 		// The source row already carries the failure; return the upstream
 		// error so the console can toast it.
 		httpx.WriteError(w, r, apperr.Wrap(apperr.CodeUpstream, http.StatusBadGateway, "Kagent 同步失败", err))

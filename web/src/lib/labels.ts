@@ -37,6 +37,19 @@ export function kagentSourceState(state: string): { label: string; variant: Badg
   }
 }
 
+/** Badge for an agent's source: missing wins over ready/not-ready. */
+export function agentSourceBadge(source: { state: string; ready: boolean }): {
+  label: string
+  variant: BadgeVariant
+} {
+  if (source.state === 'missing') {
+    return kagentSourceState('missing')
+  }
+  return source.ready
+    ? { label: '源端就绪', variant: 'success' }
+    : { label: '源端未就绪', variant: 'warning' }
+}
+
 export function larkStatus(status: string): { label: string; variant: BadgeVariant } {
   switch (status) {
     case 'active':

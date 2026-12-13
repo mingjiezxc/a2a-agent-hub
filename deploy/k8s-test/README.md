@@ -52,7 +52,8 @@ kubectl apply -f deploy/k8s-test/00-namespace.yaml
 bash deploy/k8s-test/render-secrets.sh
 
 # 2.3 TimescaleDB 必须用与源库同版本的镜像（2.11.1-pg14）：
-ssh root@192.168.188.103 'docker save timescale/timescaledb:latest-pg14' \
+ssh root@192.168.188.103 'docker tag timescale/timescaledb:latest-pg14 timescale/timescaledb:2.11.1-pg14 \
+  && docker save timescale/timescaledb:2.11.1-pg14' \
   | ssh root@192.168.188.102 'k3s ctr images import -'
 kubectl apply -f deploy/k8s-test/10-postgres.yaml
 kubectl -n a2a-agent-hub rollout status statefulset/a2a-hub-postgres --timeout=300s
@@ -133,7 +134,8 @@ nginx -t && nginx -s reload
 cd /root/github/a2a-agent-hub
 ENV_FILE=.deploy/env docker compose down
 
-# 5.2 打开 .102 机器人
+# 5.2 打开 .102 机器人（清单默认已是 "true"；分阶段切流时先设 "false"，
+#     停掉 .101 后再 patch 回 "true"）
 kubectl -n a2a-agent-hub patch configmap a2a-hub-config --type merge \
   -p '{"data":{"LARK_BOT_ENABLED":"true"}}'
 kubectl -n a2a-agent-hub rollout restart deploy/a2a-agent-hub

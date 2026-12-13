@@ -18,7 +18,7 @@ import { apiRequest, describeApiError, toApiError } from '../lib/api'
 import { queryKeys } from '../lib/query-keys'
 import { agentDetailSchema, agentSchema, type AgentDetail } from '../lib/schemas'
 import { formatDateTime } from '../lib/format'
-import { agentStatus, authTypeLabel, toolSource } from '../lib/labels'
+import { agentSourceBadge, agentStatus, authTypeLabel, toolSource } from '../lib/labels'
 import { useCurrentUser } from '../hooks/use-me'
 import { AgentAccessPanel } from '../components/agents/AgentAccessPanel'
 import { AgentDialog } from '../components/agents/AgentDialog'
@@ -166,6 +166,7 @@ export default function AgentDetailPage() {
 
   const agent: AgentDetail = agentQuery.data
   const statusInfo = agentStatus(agent.status)
+  const sourceBadge = agent.source ? agentSourceBadge(agent.source) : null
   const capabilities = agent.capabilities
 
   return (
@@ -399,21 +400,22 @@ export default function AgentDetailPage() {
                 {agent.source ? (
                   <KeyValue label="来源">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <Link
-                        to="/kagent"
-                        className="inline-flex items-center gap-1 text-xs text-accent hover:text-accent-strong"
-                      >
-                        <Link2 aria-hidden className="h-3 w-3" />
-                        {agent.source.name || 'Kagent 关联'}
-                      </Link>
-                      <span className="break-all font-mono text-xs text-subtle">{agent.source.ref}</span>
-                      {agent.source.state === 'missing' ? (
-                        <Badge variant="warning">源端已不存在</Badge>
-                      ) : agent.source.ready ? (
-                        <Badge variant="success">源端就绪</Badge>
+                      {isAdmin ? (
+                        <Link
+                          to="/kagent"
+                          className="inline-flex items-center gap-1 text-xs text-accent hover:text-accent-strong"
+                        >
+                          <Link2 aria-hidden className="h-3 w-3" />
+                          {agent.source.name || 'Kagent 关联'}
+                        </Link>
                       ) : (
-                        <Badge variant="warning">源端未就绪</Badge>
+                        <span className="inline-flex items-center gap-1 text-xs text-muted">
+                          <Link2 aria-hidden className="h-3 w-3" />
+                          {agent.source.name || 'Kagent 关联'}
+                        </span>
                       )}
+                      <span className="break-all font-mono text-xs text-subtle">{agent.source.ref}</span>
+                      {sourceBadge ? <Badge variant={sourceBadge.variant}>{sourceBadge.label}</Badge> : null}
                     </div>
                   </KeyValue>
                 ) : null}

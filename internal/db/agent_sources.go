@@ -116,6 +116,24 @@ func UpdateAgentSource(ctx context.Context, q DBTX, src domain.AgentSource) erro
 	return nil
 }
 
+// UpdateAgentSourceSyncState writes only the sync-owned columns. A running sync
+// must never rewrite name/namespace/controller_url/enabled: an admin PATCH
+// accepted during the run would otherwise be silently reverted.
+func UpdateAgentSourceSyncState(ctx context.Context, q DBTX, id, status, detail string, syncedAt, updatedAt time.Time) error {
+	res, err := q.ExecContext(ctx, `UPDATE agent_sources SET
+		status = ?, status_detail = ?, last_synced_at = ?, updated_at = ?
+		WHERE id = ?`,
+		status, detail, domain.MS(syncedAt), domain.MS(updatedAt), id,
+	)
+	if err != nil {
+		return fmt.Errorf("update agent source sync state: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrAgentSourceNotFound
+	}
+	return nil
+}
+
 // DeleteAgentSource removes one source.
 func DeleteAgentSource(ctx context.Context, q DBTX, id string) error {
 	res, err := q.ExecContext(ctx, `DELETE FROM agent_sources WHERE id = ?`, id)

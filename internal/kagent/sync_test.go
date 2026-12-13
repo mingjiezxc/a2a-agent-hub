@@ -246,7 +246,8 @@ func TestSyncAdoptsSeededAgentAndClearsAuth(t *testing.T) {
 	if _, err := env.db.ExecContext(context.Background(), `INSERT INTO agents
 		(id, name, description, url, status, auth_type, auth_secret_enc, created_at, updated_at)
 		VALUES (?,?,?,?,?,?,?,?,?)`,
-		seededID, "seeded echo", "kept description", "http://old-gateway.local/agents/kagent/test-echo",
+		seededID, "seeded echo", "kept description",
+		"http://agentgateway-proxy.agentgateway-system.svc.cluster.local:9001/agents/kagent/test-echo",
 		domain.AgentStatusOnline, domain.AuthTypeBearer, "encrypted-token", domain.MS(now), domain.MS(now)); err != nil {
 		t.Fatalf("seed agent: %v", err)
 	}

@@ -207,15 +207,12 @@ func (s *Service) Get(ctx context.Context, id string) (SourceDetail, error) {
 	if err != nil {
 		return SourceDetail{}, apperr.Internal(err)
 	}
-	list, err := s.agents.List(ctx)
+	list, err := s.agents.ListBySource(ctx, src.ID)
 	if err != nil {
 		return SourceDetail{}, err
 	}
 	items := make([]SourceItemDTO, 0)
 	for _, agent := range list {
-		if agent.SourceID != src.ID {
-			continue
-		}
 		items = append(items, toItemDTO(agent))
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].Ref < items[j].Ref })
@@ -298,6 +295,7 @@ func (s *Service) Create(ctx context.Context, actor agents.Actor, in CreateInput
 			// The source exists; surface the sync failure in its result rather
 			// than losing the created row.
 			s.log.Warn("kagent source initial sync failed", "source", src.ID, "err", syncErr)
+			res.Errors = append(res.Errors, truncate(syncErr.Error(), 500))
 		}
 		syncRes = &res
 	}
@@ -332,6 +330,9 @@ func (s *Service) Update(ctx context.Context, actor agents.Actor, id string, in 
 	if in.Enabled != nil {
 		src.Enabled = *in.Enabled
 	}
+	if in.Namespace != nil && strings.TrimSpace(*in.Namespace) != src.Namespace && src.AgentCount > 0 {
+		return SourceDTO{}, nil, apperr.Conflict("该关联已有 Agent，不能修改命名空间；请先删除关联或保持原命名空间")
+	}
 	src, err = s.normalize(src)
 	if err != nil {
 		return SourceDTO{}, nil, err
@@ -356,6 +357,7 @@ func (s *Service) Update(ctx context.Context, actor agents.Actor, id string, in 
 		res, syncErr := s.SyncNow(ctx, actor, src.ID)
 		if syncErr != nil && !errors.Is(syncErr, ErrSyncBusy) {
 			s.log.Warn("kagent source sync after update failed", "source", src.ID, "err", syncErr)
+			res.Errors = append(res.Errors, truncate(syncErr.Error(), 500))
 		}
 		syncRes = &res
 	}
@@ -409,7 +411,9 @@ func (s *Service) SyncNow(ctx context.Context, actor agents.Actor, id string) (S
 		return SyncResult{}, ErrSyncBusy
 	}
 	defer release()
-	return s.syncSource(ctx, src, actor, true)
+	syncCtx, cancel := context.WithTimeout(ctx, syncTimeout)
+	defer cancel()
+	return s.syncSource(syncCtx, src, actor, true)
 }
 
 func (s *Service) normalize(src domain.AgentSource) (domain.AgentSource, error) {

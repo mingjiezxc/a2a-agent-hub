@@ -601,6 +601,30 @@ export const kagentSourceResponseSchema = z.object({
 
 export type KagentSourceResponse = z.infer<typeof kagentSourceResponseSchema>
 
+// Client-side validation mirrors the server rules so an empty name or a bad
+// interval fails in the dialog instead of as a 400 after the request.
+export const kagentSourceFormSchema = z.object({
+  name: z.string().trim().min(1, '请输入关联名称').max(64, '最多 64 个字符'),
+  namespace: z
+    .string()
+    .trim()
+    .min(1, '请输入命名空间')
+    .max(63, '最多 63 个字符')
+    .regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/, '命名空间必须是小写 Kubernetes 标签'),
+  controller_url: z
+    .string()
+    .trim()
+    .min(1, '请输入 controller 地址')
+    .refine((value) => /^https?:\/\/[^\s/]+/i.test(value), '只支持 http(s) 绝对地址'),
+  sync_interval: z.coerce
+    .number()
+    .int('请输入整数秒')
+    .min(60, '最小 60 秒')
+    .max(86400, '最大 86400 秒'),
+})
+
+export type KagentSourceForm = z.infer<typeof kagentSourceFormSchema>
+
 export const userListSchema = z.union([
   z.array(userSummarySchema),
   z.object({ items: z.array(userSummarySchema) }).transform((value) => value.items),

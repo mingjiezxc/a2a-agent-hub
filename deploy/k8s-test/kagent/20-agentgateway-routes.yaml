@@ -38,7 +38,9 @@ spec:
     - matches:
         - path:
             type: PathPrefix
-            value: /a2a
+            # Trailing slash: replacing the prefix with "/" must produce
+            # /agents/... rather than //agents/...
+            value: /a2a/
       filters:
         - type: URLRewrite
           urlRewrite:
