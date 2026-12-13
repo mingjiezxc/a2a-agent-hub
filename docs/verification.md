@@ -685,7 +685,7 @@ the new `.102` TimescaleDB.
 | Go lint | `make lint` | pass (gofmt + vet) |
 | Web lint/typecheck/tests | `cd web && pnpm lint && pnpm typecheck && pnpm test` | lint 0/0, `tsc -b` clean, **87 passed / 16 files** |
 | Web build | `make web` | Vite build ok (KagentPage chunk served) |
-| E2E | `cd e2e && E2E_UI=1 E2E_DATABASE_URL="$(genc dec - < .deploy/pg_e2e_dsn.genc)" pnpm test` | **40 passed (54.9s)**, including `/kagent` in the console route matrix |
+| E2E | `cd e2e && E2E_UI=1 E2E_DATABASE_URL="$(genc dec - < .deploy/pg_e2e_dsn.genc)" pnpm test` | **40 passed (54.9s)**, including `/kagent` in the console route matrix; a later rerun flaked once on the chat test, which passed in isolation and on the full rerun (**40 passed, 39.5s**) |
 
 ### `.102` kagent prerequisites (environment-only)
 
@@ -725,7 +725,7 @@ the new `.102` TimescaleDB.
 
 | step | evidence |
 |---|---|
-| Image | `a2a-agent-hub:test-20261213-1425`, imported into `.102` containerd; `/api/auth/config` reports that version |
+| Image | initial cutover `a2a-agent-hub:test-20261213-1425`, then the review-fixed `a2a-agent-hub:test-20261213-1529`; `/api/auth/config` reports `test-20261213-1529` |
 | Hub | `.102` Deployment 1/1; migrations 1,2,3; `/healthz` + `/readyz` 200 |
 | Domain | `.11` vhost upstream changed to `192.168.188.102:32509` (backup `a2a.majorc.eu.org.conf.bak-20261213-065104`, `nginx -t` ok); `https://a2a.majorc.eu.org/healthz` 200; OAuth start 302 to Feishu with the existing app and callback |
 | UI | deployed main bundle resolves `KagentPage-DeTbVV4i.js` (200); `/api/kagent/sources` 401 without a session |
@@ -768,4 +768,7 @@ addressed or closed:
 | Deploy scripts | over-broad grants; secrets script rotates the PG password and does not validate the key; substrate patcher assumed `containers[0]` and one flag form; A2A prefix rewrite double slash; moving PG tag; 30s grace vs 300s turn | DML-only grants + `ON_ERROR_STOP`; secrets reuse existing values and validate a 32-byte key; patcher handles both flag forms and verifies; `/a2a/` match; pinned `2.11.1-pg14`; `terminationGracePeriodSeconds: 330` |
 
 The fixes were re-tested: `go test -race ./...` (all packages ok), `make lint`,
-`pnpm lint/typecheck/test` (87 passed) and the 40-case E2E suite.
+`pnpm lint/typecheck/test` (87 passed) and the 40-case E2E suite. The fixed
+image (`test-20261213-1529`) is live on `.102`; the Deployment runs with
+`terminationGracePeriodSeconds: 330`, the bot is `active`, and the source
+continues to sync the two test Agents.
