@@ -813,4 +813,24 @@ lookup's dependence on `turns` row retention is documented in the code.
 | Frontend gate | `make web-check` — lint/typecheck clean, Vitest 16 files / 87 tests passed (no web change) |
 | Independent review | subagent found 1 Important (cumulative double count) and 4 Minor (per-response fallback, cross-carrier precedence, zero payload, test gaps); all closed or documented |
 | OCR | full feature `--from 6e06304^ --to HEAD` (session `7ed0dbd3`) 9 files / 4 findings, all closed in `2a8b188`; hardening `--commit 2a8b188` (session `23d7c570`) 5 files / 1 comment, fixed in `8bbcdf8`; both exit 0 |
-| Live effect | pending deploy — existing kagent turns stay `unknown`; new turns report per-turn usage after the hub is rebuilt, restarted and the schema migrations run |
+| Live effect | `.102` deployed as `test-20261213-2348` with a live reported turn; production still pending (existing turns stay `unknown`) |
+
+### .102 部署与真机验证 (2026-12-13)
+
+Image `a2a-agent-hub:test-20261213-2348` was built from the commits above,
+imported into `.102` containerd and rolled out (the deployment manifest carries
+the same tag). The rollout is `1/1`, `/healthz` and `/readyz` return 200, and
+`/api/auth/config` reports the new version. PostgreSQL applied
+`0005_usage_task_indexes.sql`: `schema_migrations` is 1–5 and both
+`idx_turns_task` / `idx_usage_turn` exist.
+
+A live kagent turn through a temporary PAT (`send_message` to `test-echo`)
+proved the real runtime path:
+
+| check | evidence |
+|---|---|
+| MCP response | `usage: {input_tokens:1633, output_tokens:53, total_tokens:1686, source:"reported"}` |
+| usage_events | `reported\|1633\|53\|1686` for the new turn (one reported row; the 13 earlier rows stay `unknown`) |
+| message | `messages.usage_json` is the same `reported` payload, so the chat page shows `1686 tokens` |
+| cleanup | the temporary PAT row was deleted and its local token file removed |
+| rollback | `a2a-agent-hub:test-20261213-2212` remains in containerd; the migration only adds indexes |
