@@ -540,7 +540,9 @@ as well: the task-lifetime extension under
 agent card advertises it. Reasoning tokens are folded into `output_tokens`
 because the hub's usage model has no separate bucket. Unknown usage is recorded
 as `unknown`, never estimated. Because the extension covers the lifetime of the
-task, a task resumed after `input-required` reports a cumulative total.
+task, a task resumed after `input-required` reports a cumulative total; the hub
+subtracts the usage already recorded for the earlier turns before storing the
+row, so per-turn usage and summaries are not double counted.
 
 ### Agent process metadata (consumed)
 
