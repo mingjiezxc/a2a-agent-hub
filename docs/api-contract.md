@@ -529,8 +529,17 @@ Agents may report usage/tools back on any Task/Status/Artifact event metadata:
 ```
 
 Top-level `usage` / `token_usage` / `prompt_tokens` / `completion_tokens` /
-`total_tokens` are also accepted. Unknown usage is recorded as `unknown`, never
-estimated.
+`total_tokens` are also accepted.
+
+kagent runtimes report usage in their own camelCase format, which the hub reads
+as well: the task-lifetime extension under
+`https://kagent.dev/extensions/usage/v1` (`inputTokens`, `outputTokens`,
+`reasoningTokens`, `totalTokens`) or the per-response `kagent.dev/a2a/usage`
+(`promptTokenCount`, `candidatesTokenCount`, `thoughtsTokenCount`,
+`totalTokenCount`). The hub activates the extension on the A2A request when the
+agent card advertises it. Reasoning tokens are folded into `output_tokens`
+because the hub's usage model has no separate bucket. Unknown usage is recorded
+as `unknown`, never estimated.
 
 ### Agent process metadata (consumed)
 

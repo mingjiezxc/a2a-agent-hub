@@ -77,9 +77,17 @@ The hub looks for usage on A2A `Task`, `TaskStatusUpdateEvent`,
 `TaskArtifactUpdateEvent` and `Message` metadata:
 
 1. `metadata.a2a_hub.usage.{input_tokens,output_tokens,total_tokens}`
-2. `metadata.usage` / `metadata.token_usage` / `metadata.tokens`
-3. flat `prompt_tokens` / `completion_tokens` / `total_tokens`
-4. `gen_ai.usage.input_tokens` / `gen_ai.usage.output_tokens`
+2. kagent: `metadata["https://kagent.dev/extensions/usage/v1"]`
+   (`inputTokens`, `outputTokens`, `reasoningTokens`, `totalTokens`) or
+   `metadata["kagent.dev/a2a/usage"]` (`promptTokenCount`,
+   `candidatesTokenCount`, `thoughtsTokenCount`, `totalTokenCount`)
+3. `metadata.usage` / `metadata.token_usage` / `metadata.tokens`
+4. flat `prompt_tokens` / `completion_tokens` / `total_tokens`
+5. `gen_ai.usage.input_tokens` / `gen_ai.usage.output_tokens`
+
+The kagent extension carries task-lifetime totals and wins over its
+per-response key when both are present. Reasoning tokens are added to
+`output_tokens` because the hub's usage model has no separate field.
 
 Tools are read from `metadata.a2a_hub.tools`, `metadata.tools`, or
 `metadata.tool_calls` (`[{name,status,duration_ms}]`), and from data parts
