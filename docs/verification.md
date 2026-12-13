@@ -725,7 +725,7 @@ the new `.102` TimescaleDB.
 
 | step | evidence |
 |---|---|
-| Image | initial cutover `a2a-agent-hub:test-20261213-1425`, then the review-fixed `a2a-agent-hub:test-20261213-1529`; `/api/auth/config` reports `test-20261213-1529` |
+| Image | initial cutover `a2a-agent-hub:test-20261213-1425`, review-fixed `test-20261213-1529`, default-access-mode `test-20261213-2212`; `/api/auth/config` reports `test-20261213-2212` |
 | Hub | `.102` Deployment 1/1; migrations 1,2,3; `/healthz` + `/readyz` 200 |
 | Domain | `.11` vhost upstream changed to `192.168.188.102:32509` (backup `a2a.majorc.eu.org.conf.bak-20261213-065104`, `nginx -t` ok); `https://a2a.majorc.eu.org/healthz` 200; OAuth start 302 to Feishu with the existing app and callback |
 | UI | deployed main bundle resolves `KagentPage-DeTbVV4i.js` (200); `/api/kagent/sources` 401 without a session |
@@ -772,3 +772,20 @@ The fixes were re-tested: `go test -race ./...` (all packages ok), `make lint`,
 image (`test-20261213-1529`) is live on `.102`; the Deployment runs with
 `terminationGracePeriodSeconds: 330`, the bot is `active`, and the source
 continues to sync the two test Agents.
+
+## Kagent default access mode (2026-12-13)
+
+Commit `0b97919` adds `agent_sources.default_access_mode` (migrations
+`postgres/0004` and SQLite `0006`): `restricted` (default) or `open`. It is
+applied only when a sync **creates** an agent; adopted/existing agents keep
+their manual `access_mode`/ACL, so a re-sync or a default change never overwrites
+an admin's policy.
+
+| check | evidence |
+|---|---|
+| Migrations | `.102` `schema_migrations` = 1,2,3,4 (`0004_agent_source_access_mode.sql`) |
+| Source | `agent_sources.default_access_mode = restricted` for `kagent .102` |
+| Existing agents | the two test agents created before the setting remain `open`; a new source-created agent gets `restricted` (covered by `TestImportUsesRequestedAccessMode` and the sync test assertion) |
+| API/UI | source DTO carries `default_access_mode`; the dialog has “新 Agent 默认权限（受限/开放）” and the page shows “默认受限” |
+| Gates | `go test -race ./...` all packages ok; `make lint`; `pnpm lint/typecheck/test` 87 passed |
+| Live image | `a2a-agent-hub:test-20261213-2212`, `/api/auth/config` reports it; bot `active` |
