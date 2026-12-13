@@ -789,3 +789,19 @@ an admin's policy.
 | API/UI | source DTO carries `default_access_mode`; the dialog has “新 Agent 默认权限（受限/开放）” and the page shows “默认受限” |
 | Gates | `go test -race ./...` all packages ok; `make lint`; `pnpm lint/typecheck/test` 87 passed; E2E **40 passed (50.5s)** |
 | Live image | `a2a-agent-hub:test-20261213-2212`, `/api/auth/config` reports it; bot `active` |
+
+## Kagent 用量上报 (2026-12-13)
+
+`internal/a2a` now reads the token usage kagent reports: the task-lifetime
+`https://kagent.dev/extensions/usage/v1` payload and the per-response
+`kagent.dev/a2a/usage` key (camelCase). Reasoning tokens are folded into
+`output_tokens`; the hub still never estimates. The A2A client activates the
+extension when the agent card advertises it.
+
+| check | evidence |
+|---|---|
+| Unit/stream tests | `TestExtractUsage` (12 cases), `TestSendTurnReadsKagentUsageExtension`, `TestSendTurnActivatesKagentUsageExtension`, `TestSendTurnSkipsUnadvertisedUsageExtension` |
+| Go gates | `make lint`; `go test -race -count=1 ./...` all packages ok |
+| Frontend gate | `make web-check` — lint/typecheck clean, Vitest 16 files / 87 tests passed (no web change) |
+| OCR | `ocr review --from HEAD~3 --to HEAD --audience agent` exit 0, 0 findings across 2 files; it could not read a2a-go module-cache paths outside the repository (tool limitation, no changed file affected) |
+| Live effect | pending deploy — existing kagent turns stay `unknown`; new turns report usage after the hub is rebuilt and restarted |
