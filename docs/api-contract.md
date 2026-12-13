@@ -539,7 +539,8 @@ as well: the task-lifetime extension under
 `totalTokenCount`). The hub activates the extension on the A2A request when the
 agent card advertises it. Reasoning tokens are folded into `output_tokens`
 because the hub's usage model has no separate bucket. Unknown usage is recorded
-as `unknown`, never estimated.
+as `unknown`, never estimated. Because the extension covers the lifetime of the
+task, a task resumed after `input-required` reports a cumulative total.
 
 ### Agent process metadata (consumed)
 

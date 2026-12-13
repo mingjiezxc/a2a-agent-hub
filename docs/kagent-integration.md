@@ -81,7 +81,8 @@ Agent 保留自己的 ACL，重新同步不会覆盖人工策略。默认受限�
 - 用量：Hub 读取 kagent 的 token-usage 扩展
   （`https://kagent.dev/extensions/usage/v1`，结束任务的状态更新 metadata）
   并在卡片声明该扩展时于 A2A 请求中激活它；聊天页与观测页因此能显示
-  kagent Agent 上报的 Token。推理 Token 计入输出，Hub 仍不做估算。
+  kagent Agent 上报的 Token。推理 Token 计入输出，Hub 仍不做估算；扩展是
+  任务生命周期累计值，`input-required` 续跑时包含前一轮的 Token。
 - 管理员「Kagent」tab：Ready 条件、期望/成功 revision、workload image、模型、
   MCP Server（URL/协议/Accepted/已发现工具数/工具选择/审批）、子 Agent、
   技能（OCI/Git）、Harness、controller warnings。
