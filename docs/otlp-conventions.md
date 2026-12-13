@@ -92,7 +92,10 @@ cumulative report reaches the stored message, `usage_events` or the OTLP
 export, the hub subtracts the usage already recorded for the earlier turns of
 the same task, so live frames, the chat page, summaries and counters all stay
 per-turn. The per-response key is a single-model-response fallback; without the
-extension a turn with several model calls can be under-reported.
+extension a turn with several model calls can be under-reported. If the prior
+lookup fails, that turn is recorded as unknown rather than risking a double
+count on the next resume; deleting the conversation also clears the turns rows
+the lookup joins on, so a task resumed after that delete is treated as new.
 
 Tools are read from `metadata.a2a_hub.tools`, `metadata.tools`, or
 `metadata.tool_calls` (`[{name,status,duration_ms}]`), and from data parts

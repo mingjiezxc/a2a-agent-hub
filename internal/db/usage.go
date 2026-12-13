@@ -155,6 +155,12 @@ type TokenTotals struct {
 // agent-generated, so the lookup is scoped by agent rather than by conversation
 // or user: a task can be resumed from another conversation, and a Lark group
 // chat can continue it as a different member.
+//
+// The join is intentionally lossy: turns rows cascade when a conversation,
+// user or agent is deleted while usage_events rows survive, so a task resumed
+// after such a delete loses its prior baseline and is recorded as if it were
+// new. Adding task_id to usage_events would make the aggregate independent of
+// turn retention; that is a schema change this fix deliberately avoids.
 func TaskUsagePrior(ctx context.Context, sqlDB *sql.DB, agentID, taskID, excludeTurnID string) (TokenTotals, error) {
 	var t TokenTotals
 	taskID = strings.TrimSpace(taskID)

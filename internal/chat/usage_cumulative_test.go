@@ -152,3 +152,23 @@ func TestSubtractTokens(t *testing.T) {
 		})
 	}
 }
+
+func TestNormalizeCumulativeUsageDegradesOnLookupError(t *testing.T) {
+	sqlDB := testutil.NewDB(t)
+	svc := NewService(Deps{DB: sqlDB})
+	st := &turnState{
+		agent:  &domain.Agent{ID: "ag_test"},
+		turnID: "tn_test",
+		ctx:    context.Background(),
+	}
+	res := &turn.Result{TaskID: "task_test", Usage: turn.Usage{
+		InputTokens: 100, OutputTokens: 50, TotalTokens: 150, Source: "reported", Cumulative: true,
+	}}
+	if err := sqlDB.Close(); err != nil {
+		t.Fatalf("close test db: %v", err)
+	}
+	svc.normalizeCumulativeUsage(context.Background(), st, res)
+	if res.Usage.Source != "unknown" || res.Usage.TotalTokens != 0 || res.Usage.Cumulative {
+		t.Fatalf("usage after lookup error = %+v; want unknown with zero tokens", res.Usage)
+	}
+}

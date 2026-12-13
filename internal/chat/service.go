@@ -770,6 +770,9 @@ func (s *Service) normalizeCumulativeUsage(ctx context.Context, st *turnState, r
 	if err != nil {
 		slog.Warn("normalize cumulative usage",
 			"turn_id", st.turnID, "task_id", res.TaskID, "error", err)
+		// Storing the raw task-lifetime total would inflate this turn and make
+		// the next resume subtract it again. Degrade to unknown instead.
+		res.Usage = turn.Usage{Source: domain.UsageSourceUnknown}
 		return
 	}
 	res.Usage.InputTokens = subtractTokens(res.Usage.InputTokens, prior.InputTokens)

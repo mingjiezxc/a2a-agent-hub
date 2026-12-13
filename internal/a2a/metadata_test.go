@@ -204,6 +204,34 @@ func TestExtractUsage(t *testing.T) {
 			ok:   true,
 		},
 		{
+			name: "a zero primary count does not mask the fallback",
+			metas: []map[string]any{{
+				kagentUsageExtensionKey: map[string]any{
+					"inputTokens":          0,
+					"promptTokenCount":     1300,
+					"outputTokens":         0,
+					"candidatesTokenCount": 210,
+					"totalTokens":          0,
+					"totalTokenCount":      1550,
+				},
+			}},
+			want: turn.Usage{InputTokens: 1300, OutputTokens: 210, TotalTokens: 1550, Source: "reported", Cumulative: true},
+			ok:   true,
+		},
+		{
+			name: "an unparseable primary count does not mask the fallback",
+			metas: []map[string]any{{
+				kagentUsageExtensionKey: map[string]any{
+					"inputTokens":          "",
+					"promptTokenCount":     1300,
+					"outputTokens":         "n/a",
+					"candidatesTokenCount": 210,
+				},
+			}},
+			want: turn.Usage{InputTokens: 1300, OutputTokens: 210, TotalTokens: 1510, Source: "reported", Cumulative: true},
+			ok:   true,
+		},
+		{
 			name: "cache-only kagent payload is not usage",
 			metas: []map[string]any{{
 				kagentUsageMetadataKey: map[string]any{"cachedContentTokenCount": 800},

@@ -210,10 +210,10 @@ func kagentUsageFromMap(m map[string]any, cumulative bool) (turn.Usage, bool) {
 	if len(m) == 0 {
 		return turn.Usage{}, false
 	}
-	in, hasIn := intFromAny(firstNonNil(m["inputTokens"], m["promptTokenCount"]))
-	out, hasOut := intFromAny(firstNonNil(m["outputTokens"], m["candidatesTokenCount"]))
-	reasoning, hasReasoning := intFromAny(firstNonNil(m["reasoningTokens"], m["thoughtsTokenCount"]))
-	total, hasTotal := intFromAny(firstNonNil(m["totalTokens"], m["totalTokenCount"]))
+	in, hasIn := firstTokenCount(m["inputTokens"], m["promptTokenCount"])
+	out, hasOut := firstTokenCount(m["outputTokens"], m["candidatesTokenCount"])
+	reasoning, hasReasoning := firstTokenCount(m["reasoningTokens"], m["thoughtsTokenCount"])
+	total, hasTotal := firstTokenCount(m["totalTokens"], m["totalTokenCount"])
 	if !hasIn && !hasOut && !hasReasoning && !hasTotal {
 		return turn.Usage{}, false
 	}
@@ -224,6 +224,26 @@ func kagentUsageFromMap(m map[string]any, cumulative bool) (turn.Usage, bool) {
 	usage := normalizeUsage(in, out, total)
 	usage.Cumulative = cumulative
 	return usage, true
+}
+
+// firstTokenCount returns the first value that parses to a count, preferring a
+// positive value over an explicit zero so a zero primary key cannot mask a
+// populated fallback. Negative or unparseable values are skipped.
+func firstTokenCount(values ...any) (int, bool) {
+	zero, hasZero := 0, false
+	for _, value := range values {
+		n, ok := intFromAny(value)
+		if !ok || n < 0 {
+			continue
+		}
+		if n > 0 {
+			return n, true
+		}
+		if !hasZero {
+			zero, hasZero = n, true
+		}
+	}
+	return zero, hasZero
 }
 
 func usageFromMap(m map[string]any) (turn.Usage, bool) {
