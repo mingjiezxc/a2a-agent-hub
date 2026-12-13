@@ -761,7 +761,8 @@ func (s *Service) persist(st *turnState, res *turn.Result, runErr error) {
 
 // normalizeCumulativeUsage converts a task-lifetime report into this turn's
 // delta before the assistant message, usage row and OTLP export read it. A
-// failed lookup leaves the report unadjusted rather than dropping it.
+// failed lookup degrades the turn to unknown rather than risking a double count
+// on the next resume.
 func (s *Service) normalizeCumulativeUsage(ctx context.Context, st *turnState, res *turn.Result) {
 	if s.db == nil || st.agent == nil || !res.Usage.Cumulative || res.Usage.Source != domain.UsageSourceReported {
 		return
