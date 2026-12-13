@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/mingjiezxc/a2a-agent-hub/internal/apperr"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/audit"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/config"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/db"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/domain"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/httpx"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/telemetry"
@@ -685,6 +687,7 @@ func (s *Service) fail(st *turnState, sink turn.Sink, err error) (turn.Result, e
 func (s *Service) persist(st *turnState, res *turn.Result, runErr error) {
 	ctx := context.WithoutCancel(st.ctx)
 	now := s.now()
+	s.normalizeCumulativeUsage(ctx, st, res)
 
 	errorCode := ""
 	if runErr != nil || res.State == turn.StateFailed {
@@ -748,6 +751,37 @@ func (s *Service) persist(st *turnState, res *turn.Result, runErr error) {
 	s.recordUsage(ctx, st, *res)
 }
 
+// normalizeCumulativeUsage converts a task-lifetime report into this turn's
+// delta before the assistant message, usage row and OTLP export read it. A
+// failed lookup leaves the report unadjusted rather than dropping it.
+func (s *Service) normalizeCumulativeUsage(ctx context.Context, st *turnState, res *turn.Result) {
+	if s.db == nil || st.agent == nil || !res.Usage.Cumulative || res.Usage.Source != domain.UsageSourceReported {
+		return
+	}
+	prior, err := db.TaskUsagePrior(ctx, s.db, st.agent.ID, res.TaskID, st.turnID)
+	if err != nil {
+		slog.Warn("normalize cumulative usage",
+			"turn_id", st.turnID, "task_id", res.TaskID, "error", err)
+		return
+	}
+	res.Usage.InputTokens = subtractTokens(res.Usage.InputTokens, prior.InputTokens)
+	res.Usage.OutputTokens = subtractTokens(res.Usage.OutputTokens, prior.OutputTokens)
+	res.Usage.TotalTokens = subtractTokens(res.Usage.TotalTokens, prior.TotalTokens)
+	res.Usage.Cumulative = false
+}
+
+// subtractTokens converts a cumulative counter into this turn's delta. A
+// counter that shrank or did not move contributes zero rather than a negative.
+func subtractTokens(current int, prior int64) int {
+	if prior <= 0 {
+		return current
+	}
+	if int64(current) <= prior {
+		return 0
+	}
+	return current - int(prior)
+}
+
 func (s *Service) recordUsage(ctx context.Context, st *turnState, res turn.Result) {
 	if s.usage == nil {
 		return
@@ -762,13 +796,11 @@ func (s *Service) recordUsage(ctx context.Context, st *turnState, res turn.Resul
 		AgentID:        st.agent.ID,
 		ConversationID: st.conversation.ID,
 		TurnID:         st.turnID,
-		TaskID:         res.TaskID,
 		Source:         string(st.input.Source),
 		InputTokens:    res.Usage.InputTokens,
 		OutputTokens:   res.Usage.OutputTokens,
 		TotalTokens:    res.Usage.TotalTokens,
 		UsageSource:    usageSource,
-		Cumulative:     res.Usage.Cumulative,
 		ToolsJSON:      toolsJSON,
 		TraceID:        traceIDOf(res, st.traceID),
 	})

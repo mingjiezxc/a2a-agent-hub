@@ -141,31 +141,38 @@ func SumUsage(ctx context.Context, sqlDB *sql.DB, q UsageQuery) (UsageTotals, er
 	return t, nil
 }
 
+// TokenTotals is a lean token-only aggregate.
+type TokenTotals struct {
+	InputTokens  int64
+	OutputTokens int64
+	TotalTokens  int64
+}
+
 // TaskUsagePrior sums the usage already recorded for the earlier turns of one
 // A2A task, excluding excludeTurnID. kagent's token-usage extension reports a
 // task-lifetime cumulative total, so a resumed turn subtracts these counts
-// before the row is stored and usage_events stays per-turn.
-func TaskUsagePrior(ctx context.Context, sqlDB *sql.DB, conversationID, taskID, excludeTurnID string) (UsageTotals, error) {
-	var t UsageTotals
-	conversationID = strings.TrimSpace(conversationID)
+// before the message, usage row and OTLP export are written. The task id is
+// agent-generated, so the lookup is scoped by agent rather than by conversation
+// or user: a task can be resumed from another conversation, and a Lark group
+// chat can continue it as a different member.
+func TaskUsagePrior(ctx context.Context, sqlDB *sql.DB, agentID, taskID, excludeTurnID string) (TokenTotals, error) {
+	var t TokenTotals
 	taskID = strings.TrimSpace(taskID)
-	if conversationID == "" || taskID == "" {
+	if taskID == "" {
 		return t, nil
 	}
 	err := sqlDB.QueryRowContext(ctx, `SELECT
-			COUNT(*),
 			COALESCE(SUM(ue.input_tokens), 0),
 			COALESCE(SUM(ue.output_tokens), 0),
-			COALESCE(SUM(ue.total_tokens), 0),
-			COALESCE(SUM(CASE WHEN ue.usage_source = ? THEN 1 ELSE 0 END), 0)
+			COALESCE(SUM(ue.total_tokens), 0)
 		FROM usage_events ue
 		JOIN turns t ON t.id = ue.turn_id
-		WHERE t.conversation_id = ? AND t.task_id = ? AND ue.turn_id <> ?`,
-		domain.UsageSourceReported, conversationID, taskID, excludeTurnID).Scan(
-		&t.Turns, &t.InputTokens, &t.OutputTokens, &t.TotalTokens, &t.ReportedTurns,
+		WHERE t.task_id = ? AND t.agent_id = ? AND ue.turn_id <> ?`,
+		taskID, agentID, excludeTurnID).Scan(
+		&t.InputTokens, &t.OutputTokens, &t.TotalTokens,
 	)
 	if err != nil {
-		return UsageTotals{}, fmt.Errorf("task usage prior: %w", err)
+		return TokenTotals{}, fmt.Errorf("task usage prior: %w", err)
 	}
 	return t, nil
 }

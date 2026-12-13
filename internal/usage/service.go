@@ -42,15 +42,6 @@ func (s *Service) SetClock(now func() time.Time) {
 // "unknown" with the reported zero counts; the hub never estimates tokens.
 func (s *Service) RecordTurn(ctx context.Context, u TurnUsage) error {
 	usageSource := normalizeUsageSource(u.UsageSource)
-	if u.Cumulative && usageSource == domain.UsageSourceReported {
-		prior, err := db.TaskUsagePrior(ctx, s.db, u.ConversationID, u.TaskID, u.TurnID)
-		if err != nil {
-			return err
-		}
-		u.InputTokens = subtractTokens(u.InputTokens, prior.InputTokens)
-		u.OutputTokens = subtractTokens(u.OutputTokens, prior.OutputTokens)
-		u.TotalTokens = subtractTokens(u.TotalTokens, prior.TotalTokens)
-	}
 	event := domain.UsageEvent{
 		ID:             domain.NewID("ue"),
 		UserID:         u.UserID,
@@ -67,18 +58,6 @@ func (s *Service) RecordTurn(ctx context.Context, u TurnUsage) error {
 		CreatedAt:      s.now(),
 	}
 	return db.InsertUsageEvent(ctx, s.db, event)
-}
-
-// subtractTokens converts a cumulative report into this turn's delta. A
-// counter that shrank or did not move contributes zero rather than a negative.
-func subtractTokens(current int, prior int64) int {
-	if prior <= 0 {
-		return current
-	}
-	if int64(current) <= prior {
-		return 0
-	}
-	return current - int(prior)
 }
 
 // RecordTool inserts one tool_calls row.
