@@ -30,6 +30,12 @@ type fakeAgent struct {
 
 // newFakeAgent starts a v1.0 JSON-RPC A2A agent and returns its base URL.
 func newFakeAgent(t *testing.T, executor a2asrv.AgentExecutor, streaming bool) *fakeAgent {
+	return newFakeAgentWithExtensions(t, executor, streaming)
+}
+
+// newFakeAgentWithExtensions starts a v1.0 JSON-RPC A2A agent that advertises
+// the given protocol extensions on its card.
+func newFakeAgentWithExtensions(t *testing.T, executor a2asrv.AgentExecutor, streaming bool, extensions ...a2a.AgentExtension) *fakeAgent {
 	t.Helper()
 	fa := &fakeAgent{t: t}
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -45,7 +51,7 @@ func newFakeAgent(t *testing.T, executor a2asrv.AgentExecutor, streaming bool) *
 			ProtocolBinding: a2a.TransportProtocolJSONRPC,
 			ProtocolVersion: a2a.Version,
 		}},
-		Capabilities:       a2a.AgentCapabilities{Streaming: streaming},
+		Capabilities:       a2a.AgentCapabilities{Streaming: streaming, Extensions: extensions},
 		DefaultInputModes:  []string{"text/plain"},
 		DefaultOutputModes: []string{"text/plain"},
 		Skills: []a2a.AgentSkill{{
@@ -152,6 +158,35 @@ func usageMetadata() map[string]any {
 			},
 		},
 	}
+}
+
+// kagentUsageExecutor terminates a task with the camelCase usage payload a
+// kagent runtime attaches to the final status update.
+func kagentUsageExecutor(t *testing.T) a2asrv.AgentExecutor {
+	t.Helper()
+	return a2asrv.AgentExecutorFunc(func(ctx context.Context, ec *a2asrv.ExecutorContext) iter.Seq2[a2a.Event, error] {
+		return func(yield func(a2a.Event, error) bool) {
+			if !yield(a2a.NewSubmittedTask(ec, ec.Message), nil) {
+				return
+			}
+			artifact := a2a.NewArtifactEvent(ec, a2a.NewTextPart("done"))
+			artifact.Artifact.ID = "artifact-1"
+			if !yield(artifact, nil) {
+				return
+			}
+			final := a2a.NewStatusUpdateEvent(ec, a2a.TaskStateCompleted, nil)
+			final.Metadata = map[string]any{
+				kagentUsageExtensionKey: map[string]any{
+					"inputTokens":       float64(1300),
+					"outputTokens":      float64(210),
+					"reasoningTokens":   float64(40),
+					"cachedInputTokens": float64(800),
+					"totalTokens":       float64(1550),
+				},
+			}
+			yield(final, nil)
+		}
+	})
 }
 
 func messageText(msg *a2a.Message) string {

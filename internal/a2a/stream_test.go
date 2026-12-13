@@ -139,6 +139,50 @@ func TestSendTurnPropagatesAuthHeader(t *testing.T) {
 	}
 }
 
+func TestSendTurnActivatesKagentUsageExtension(t *testing.T) {
+	agentServer := newFakeAgentWithExtensions(t, echoExecutor(t), true,
+		a2a.AgentExtension{URI: kagentUsageExtensionKey, Description: "Task-lifetime token usage"})
+	factory := newFactory(t, true)
+	caller := mustCaller(t, factory, targetFor(agentServer, Auth{}))
+
+	meta := CallMeta{UserID: "u_1", AgentID: "ag_test", TurnID: "tr_1"}
+	if _, err := caller.SendTurn(context.Background(), NewUserMessage("hi", "", "", meta), meta, turn.NoopSink{}); err != nil {
+		t.Fatalf("send turn: %v", err)
+	}
+	if got := agentServer.lastHeader(a2a.SvcParamExtensions); got != kagentUsageExtensionKey {
+		t.Fatalf("A2A-Extensions = %q; want %q", got, kagentUsageExtensionKey)
+	}
+}
+
+func TestSendTurnSkipsUnadvertisedUsageExtension(t *testing.T) {
+	agentServer := newFakeAgent(t, echoExecutor(t), true)
+	factory := newFactory(t, true)
+	caller := mustCaller(t, factory, targetFor(agentServer, Auth{}))
+
+	if _, err := caller.SendTurn(context.Background(), NewUserMessage("hi", "", "", CallMeta{}), CallMeta{}, turn.NoopSink{}); err != nil {
+		t.Fatalf("send turn: %v", err)
+	}
+	if got := agentServer.lastHeader(a2a.SvcParamExtensions); got != "" {
+		t.Fatalf("A2A-Extensions = %q; want no activation", got)
+	}
+}
+
+func TestSendTurnReadsKagentUsageExtension(t *testing.T) {
+	agentServer := newFakeAgentWithExtensions(t, kagentUsageExecutor(t), true,
+		a2a.AgentExtension{URI: kagentUsageExtensionKey})
+	factory := newFactory(t, true)
+	caller := mustCaller(t, factory, targetFor(agentServer, Auth{}))
+
+	result, err := caller.SendTurn(context.Background(), NewUserMessage("hi", "", "", CallMeta{}), CallMeta{}, turn.NoopSink{})
+	if err != nil {
+		t.Fatalf("send turn: %v", err)
+	}
+	want := turn.Usage{InputTokens: 1300, OutputTokens: 250, TotalTokens: 1550, Source: "reported"}
+	if result.Usage != want {
+		t.Fatalf("usage = %+v; want %+v", result.Usage, want)
+	}
+}
+
 func TestSendTurnInputRequired(t *testing.T) {
 	agentServer := newFakeAgent(t, echoExecutor(t), true)
 	factory := newFactory(t, true)
