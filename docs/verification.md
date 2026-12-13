@@ -787,5 +787,5 @@ an admin's policy.
 | Source | `agent_sources.default_access_mode = restricted` for `kagent .102` |
 | Existing agents | the two test agents created before the setting remain `open`; a new source-created agent gets `restricted` (covered by `TestImportUsesRequestedAccessMode` and the sync test assertion) |
 | API/UI | source DTO carries `default_access_mode`; the dialog has “新 Agent 默认权限（受限/开放）” and the page shows “默认受限” |
-| Gates | `go test -race ./...` all packages ok; `make lint`; `pnpm lint/typecheck/test` 87 passed |
+| Gates | `go test -race ./...` all packages ok; `make lint`; `pnpm lint/typecheck/test` 87 passed; E2E **40 passed (50.5s)** |
 | Live image | `a2a-agent-hub:test-20261213-2212`, `/api/auth/config` reports it; bot `active` |
