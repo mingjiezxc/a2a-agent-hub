@@ -366,7 +366,7 @@ func TestHandlerCommands(t *testing.T) {
 		if err := f.h.HandleMessage(ctx, f.rt, p2pMessage("/agents")); err != nil {
 			t.Fatal(err)
 		}
-		assertCardReply(t, f, "agents", "Research Agent", "Writer Bot", "← 当前")
+		assertCardReply(t, f, "agents", "Research Agent", "Writer Bot", "✓ Research Agent")
 	})
 
 	t.Run("agent switch by name", func(t *testing.T) {
@@ -787,7 +787,7 @@ func TestHandlerListsOnlyBoundAndAllowedAgents(t *testing.T) {
 			t.Fatal(err)
 		}
 		raw := lastCardMarkdown(t, f)
-		for _, want := range []string{"Research Agent", "Writer Bot", "← 当前"} {
+		for _, want := range []string{"Research Agent", "Writer Bot", "✓ Research Agent"} {
 			if !strings.Contains(raw, want) {
 				t.Errorf("card missing %q: %s", want, raw)
 			}
@@ -812,7 +812,7 @@ func TestHandlerListsOnlyBoundAndAllowedAgents(t *testing.T) {
 		if strings.Contains(raw, "Writer Bot") {
 			t.Errorf("denied agent must not be listed: %s", raw)
 		}
-		if !strings.Contains(raw, "← 当前") {
+		if !strings.Contains(raw, "✓ Research Agent") {
 			t.Errorf("default allowed agent must be marked current: %s", raw)
 		}
 	})
@@ -1066,12 +1066,12 @@ func TestHandlerPreservesBindingOrderAfterFilter(t *testing.T) {
 		t.Fatal(err)
 	}
 	raw := lastCardMarkdown(t, f)
-	iWriter := strings.Index(raw, "Writer Bot")
-	iResearch := strings.Index(raw, "Research Agent")
+	iWriter := strings.Index(raw, `"agent_id":"ag_2"`)
+	iResearch := strings.Index(raw, `"agent_id":"ag_1"`)
 	if iWriter < 0 || iResearch < 0 || iWriter > iResearch {
 		t.Fatalf("agents must follow binding order: %s", raw)
 	}
-	if !strings.Contains(raw, "Research Agent（ag_1） ← 当前") {
+	if !strings.Contains(raw, "✓ Research Agent") {
 		t.Errorf("default marker = %s", raw)
 	}
 
@@ -1089,7 +1089,7 @@ func TestHandlerPreservesBindingOrderAfterFilter(t *testing.T) {
 	if strings.Contains(raw, "Research Agent") {
 		t.Errorf("denied default must not be listed: %s", raw)
 	}
-	if !strings.Contains(raw, "Writer Bot（ag_2） ← 当前") {
+	if !strings.Contains(raw, "✓ Writer Bot") {
 		t.Errorf("first allowed agent must be current: %s", raw)
 	}
 }

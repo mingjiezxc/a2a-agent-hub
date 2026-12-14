@@ -3,6 +3,7 @@ package lark
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	larkcore "github.com/larksuite/oapi-sdk-go/v3/core"
 	larkevent "github.com/larksuite/oapi-sdk-go/v3/event"
 	"github.com/larksuite/oapi-sdk-go/v3/event/dispatcher"
+	larkcallback "github.com/larksuite/oapi-sdk-go/v3/event/dispatcher/callback"
 	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
 	"github.com/larksuite/oapi-sdk-go/v3/ws"
 
@@ -296,6 +298,9 @@ func (m *Manager) startApp(ctx context.Context, app domain.LarkApp) error {
 		m.dispatchEvent(recordID, ev)
 		return nil
 	})
+	disp.OnP2CardActionTrigger(func(c context.Context, ev *larkcallback.CardActionTriggerEvent) (*larkcallback.CardActionTriggerResponse, error) {
+		return m.dispatchCardAction(c, recordID, ev)
+	})
 
 	b := &bot{app: app, secret: secret, client: client, disp: disp, status: domain.LarkAppStatusConnecting}
 	m.mu.Lock()
@@ -570,6 +575,81 @@ func (m *Manager) dispatchEvent(appRecordID string, ev *larkim.P2MessageReceiveV
 		m.log.Warn("lark message handling failed",
 			"app_id", app.AppID, "message_id", msg.MessageID, "err", err)
 	}
+}
+
+// dispatchCardAction turns one card button callback into a handler call and a
+// Feishu response. Feishu expects an answer within 3 seconds, so the handler
+// gets a 2.5s budget; DB-only work leaves plenty of room.
+func (m *Manager) dispatchCardAction(ctx context.Context, appRecordID string, ev *larkcallback.CardActionTriggerEvent) (*larkcallback.CardActionTriggerResponse, error) {
+	m.mu.Lock()
+	b := m.bots[appRecordID]
+	h := m.handler
+	m.mu.Unlock()
+	if b == nil || h == nil {
+		return nil, fmt.Errorf("lark: card action for unknown app")
+	}
+	handler, ok := h.(CardActionHandler)
+	if !ok {
+		return nil, fmt.Errorf("lark: card actions are not supported")
+	}
+	if ev == nil || ev.Event == nil {
+		return nil, fmt.Errorf("lark: empty card action")
+	}
+	if ev.EventV2Base != nil && ev.EventV2Base.Header != nil &&
+		ev.EventV2Base.Header.AppID != "" && b.app.AppID != "" &&
+		ev.EventV2Base.Header.AppID != b.app.AppID {
+		return nil, fmt.Errorf("lark: card action app mismatch")
+	}
+
+	action := CardAction{
+		Action:  cardActionValue(ev.Event.Action, "action"),
+		AgentID: cardActionValue(ev.Event.Action, "agent_id"),
+	}
+	if op := ev.Event.Operator; op != nil {
+		action.OpenID = op.OpenID
+		if op.UserID != nil {
+			action.UserID = *op.UserID
+		}
+	}
+	if c := ev.Event.Context; c != nil {
+		action.ChatID = c.OpenChatID
+	}
+
+	rt := &AppRuntime{App: b.app, Cards: NewOpenAPI(b.client), Client: b.client}
+	actionCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+	defer cancel()
+	out, err := handler.HandleCardAction(actionCtx, rt, action)
+	if err != nil {
+		m.log.Warn("lark card action failed",
+			"app_id", b.app.AppID, "chat_id", action.ChatID, "agent_id", action.AgentID, "err", err)
+		return &larkcallback.CardActionTriggerResponse{
+			Toast: &larkcallback.Toast{Type: "error", Content: "操作失败，请稍后重试"},
+		}, nil
+	}
+	if out == nil {
+		return &larkcallback.CardActionTriggerResponse{}, nil
+	}
+	resp := &larkcallback.CardActionTriggerResponse{}
+	if out.Toast != "" {
+		toastType := out.ToastType
+		if toastType == "" {
+			toastType = "info"
+		}
+		resp.Toast = &larkcallback.Toast{Type: toastType, Content: out.Toast}
+	}
+	if out.CardJSON != "" {
+		resp.Card = &larkcallback.Card{Type: "raw", Data: json.RawMessage(out.CardJSON)}
+	}
+	return resp, nil
+}
+
+// cardActionValue reads one string value from a card callback action.
+func cardActionValue(action *larkcallback.CallBackAction, key string) string {
+	if action == nil || action.Value == nil {
+		return ""
+	}
+	value, _ := action.Value[key].(string)
+	return strings.TrimSpace(value)
 }
 
 // refreshBotInfo records the bot identity when the app credentials work. It is

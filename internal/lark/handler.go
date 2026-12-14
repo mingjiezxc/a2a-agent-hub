@@ -228,6 +228,11 @@ func (h *Handler) replyCard(ctx context.Context, rt *AppRuntime, msg InboundMess
 	if err != nil {
 		return err
 	}
+	return h.sendCard(ctx, rt, msg, cardJSON)
+}
+
+// sendCard creates and sends an already-built card JSON document.
+func (h *Handler) sendCard(ctx context.Context, rt *AppRuntime, msg InboundMessage, cardJSON string) error {
 	cardID, err := rt.Cards.CreateCard(ctx, cardJSON)
 	if err != nil {
 		return err
@@ -302,17 +307,66 @@ func (h *Handler) handleAgents(ctx context.Context, rt *AppRuntime, msg InboundM
 		return h.reply(ctx, rt, msg, agentUnavailableText(err))
 	}
 	current := h.currentAgentID(ctx, rt.App, msg.ChatID, agents)
-	var b strings.Builder
-	b.WriteString("**可用 Agent**\n")
-	for _, a := range agents {
-		marker := ""
-		if a.ID == current {
-			marker = " ← 当前"
-		}
-		fmt.Fprintf(&b, "• %s（%s）%s\n", displayAgentName(a), a.ID, marker)
+	if rt.Cards == nil {
+		return nil
 	}
-	b.WriteString("\n使用 `/agent <名称或ID>` 切换。")
-	return h.reply(ctx, rt, msg, b.String())
+	cardJSON, err := BuildAgentPicker(AgentPickerSpec{Agents: agents, CurrentID: current})
+	if err == nil {
+		if sendErr := h.sendCard(ctx, rt, msg, cardJSON); sendErr == nil {
+			return nil
+		} else {
+			h.opts.Logger.Warn("lark agents card failed, falling back to text", "chat_id", msg.ChatID, "err", sendErr)
+			h.recordCardError(ctx, rt, msg, "command.agents", sendErr)
+		}
+	} else {
+		h.opts.Logger.Warn("lark agents card build failed, falling back to text", "err", err)
+	}
+	_, sendErr := rt.Cards.SendText(ctx, msg.ChatID, replyTarget(msg), msg.ThreadID, agentListText(agents, current))
+	return sendErr
+}
+
+// HandleCardAction switches the chat's agent when a picker button is clicked.
+func (h *Handler) HandleCardAction(ctx context.Context, rt *AppRuntime, action CardAction) (*CardActionResponse, error) {
+	if rt == nil {
+		return nil, fmt.Errorf("lark: nil app runtime")
+	}
+	if strings.TrimSpace(action.Action) != CardActionSwitchAgent {
+		return nil, fmt.Errorf("lark: unsupported card action %q", action.Action)
+	}
+	if strings.TrimSpace(action.ChatID) == "" {
+		return &CardActionResponse{ToastType: "error", Toast: "无法识别当前会话"}, nil
+	}
+	if strings.TrimSpace(action.AgentID) == "" {
+		return &CardActionResponse{ToastType: "error", Toast: "缺少 Agent 信息"}, nil
+	}
+	user, err := h.opts.Users.UpsertBotUser(ctx, action.OpenID, "", action.UserID, "")
+	if err != nil {
+		return nil, fmt.Errorf("lark: upsert card-action user: %w", err)
+	}
+	agents, err := h.availableAgents(ctx, rt.App, user)
+	if err != nil {
+		return &CardActionResponse{ToastType: "error", Toast: agentUnavailableText(err)}, nil
+	}
+	agent, ok := findAvailableAgent(agents, action.AgentID)
+	if !ok {
+		return &CardActionResponse{ToastType: "error", Toast: "该 Agent 当前不可用"}, nil
+	}
+	if h.opts.Conversations == nil {
+		return nil, fmt.Errorf("lark: card actions need a conversation store")
+	}
+	if err := h.opts.Conversations.SetBindingAgent(ctx, rt.App.ID, action.ChatID, user.ID, agent.ID); err != nil {
+		return nil, fmt.Errorf("lark: save card-action binding: %w", err)
+	}
+	current := h.currentAgentID(ctx, rt.App, action.ChatID, agents)
+	cardJSON, err := BuildAgentPicker(AgentPickerSpec{Agents: agents, CurrentID: current})
+	if err != nil {
+		return nil, fmt.Errorf("lark: rebuild agent picker: %w", err)
+	}
+	return &CardActionResponse{
+		ToastType: "success",
+		Toast:     "已切换到 Agent：" + displayAgentName(agent),
+		CardJSON:  cardJSON,
+	}, nil
 }
 
 // currentAgentID reports the agent selected for this chat, restricted to the

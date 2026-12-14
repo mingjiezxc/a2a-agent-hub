@@ -134,6 +134,29 @@ type MessageHandler interface {
 	HandleMessage(ctx context.Context, rt *AppRuntime, msg InboundMessage) error
 }
 
+// CardAction is one card button callback normalized for the handler.
+type CardAction struct {
+	OpenID  string
+	UserID  string
+	ChatID  string
+	Action  string
+	AgentID string
+}
+
+// CardActionResponse is the handler's answer to a card callback: an optional
+// toast and an optional replacement card document.
+type CardActionResponse struct {
+	ToastType string
+	Toast     string
+	CardJSON  string
+}
+
+// CardActionHandler is implemented by handlers that can answer card callbacks.
+// It is optional so tests and embedders that only handle messages keep working.
+type CardActionHandler interface {
+	HandleCardAction(ctx context.Context, rt *AppRuntime, action CardAction) (*CardActionResponse, error)
+}
+
 // BotController runs the long-connection clients. *Manager implements it.
 type BotController interface {
 	Start(ctx context.Context) error
