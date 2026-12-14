@@ -44,6 +44,12 @@ const (
 	seenTouchInterval = 5 * time.Minute
 	maxUserAgentBytes = 512
 	maxNameRunes      = 64
+
+	// larkHTTPTimeout covers the Feishu OAuth token endpoint. A real app can
+	// take ~10s to answer (measured on the .49 production cluster on
+	// 2026-12-14); the previous 10s client timeout produced
+	// token_exchange_failed just before the response arrived.
+	larkHTTPTimeout = 30 * time.Second
 )
 
 var (
@@ -207,7 +213,7 @@ func NewService(cfg *config.Config, sqlDB *sql.DB, recorder audit.Recorder, prov
 		db:         sqlDB,
 		recorder:   recorder,
 		provider:   provider,
-		client:     &http.Client{Timeout: 10 * time.Second},
+		client:     &http.Client{Timeout: larkHTTPTimeout},
 		now:        time.Now,
 		logger:     slog.Default(),
 		sessionTTL: defaultSessionTTL,
