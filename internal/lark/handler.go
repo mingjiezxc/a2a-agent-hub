@@ -360,16 +360,24 @@ func (h *Handler) HandleCardAction(ctx context.Context, rt *AppRuntime, action C
 	if !ok {
 		return &CardActionResponse{ToastType: "error", Toast: "该 Agent 当前不可用"}, nil
 	}
+	if agent.ID == h.currentAgentID(ctx, rt.App, action.ChatID, agents) {
+		cardJSON, err := BuildAgentPicker(AgentPickerSpec{Agents: agents, CurrentID: agent.ID})
+		if err != nil {
+			return nil, fmt.Errorf("lark: rebuild agent picker: %w", err)
+		}
+		return &CardActionResponse{ToastType: "info", Toast: "当前已是该 Agent", CardJSON: cardJSON}, nil
+	}
 	if h.opts.Conversations == nil {
 		return nil, fmt.Errorf("lark: card actions need a conversation store")
 	}
-	if err := h.opts.Conversations.SetBindingAgent(ctx, rt.App.ID, action.ChatID, user.ID, agent.ID); err != nil {
-		return nil, fmt.Errorf("lark: save card-action binding: %w", err)
-	}
-	current := h.currentAgentID(ctx, rt.App, action.ChatID, agents)
-	cardJSON, err := BuildAgentPicker(AgentPickerSpec{Agents: agents, CurrentID: current})
+	// Build the replacement before writing the binding: a card build failure
+	// must not switch the chat while leaving the old card on screen.
+	cardJSON, err := BuildAgentPicker(AgentPickerSpec{Agents: agents, CurrentID: agent.ID})
 	if err != nil {
 		return nil, fmt.Errorf("lark: rebuild agent picker: %w", err)
+	}
+	if err := h.opts.Conversations.SetBindingAgent(ctx, rt.App.ID, action.ChatID, user.ID, agent.ID); err != nil {
+		return nil, fmt.Errorf("lark: save card-action binding: %w", err)
 	}
 	return &CardActionResponse{
 		ToastType: "success",

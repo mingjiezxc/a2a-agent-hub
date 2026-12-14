@@ -366,7 +366,7 @@ func TestHandlerCommands(t *testing.T) {
 		if err := f.h.HandleMessage(ctx, f.rt, p2pMessage("/agents")); err != nil {
 			t.Fatal(err)
 		}
-		assertCardReply(t, f, "agents", "Research Agent", "Writer Bot", "✓ Research Agent")
+		assertCardReply(t, f, "agents", "Research Agent", "Writer Bot", "当前使用：Research Agent")
 	})
 
 	t.Run("agent switch by name", func(t *testing.T) {
@@ -787,7 +787,7 @@ func TestHandlerListsOnlyBoundAndAllowedAgents(t *testing.T) {
 			t.Fatal(err)
 		}
 		raw := lastCardMarkdown(t, f)
-		for _, want := range []string{"Research Agent", "Writer Bot", "✓ Research Agent"} {
+		for _, want := range []string{"Research Agent", "Writer Bot", "当前使用：Research Agent"} {
 			if !strings.Contains(raw, want) {
 				t.Errorf("card missing %q: %s", want, raw)
 			}
@@ -812,7 +812,7 @@ func TestHandlerListsOnlyBoundAndAllowedAgents(t *testing.T) {
 		if strings.Contains(raw, "Writer Bot") {
 			t.Errorf("denied agent must not be listed: %s", raw)
 		}
-		if !strings.Contains(raw, "✓ Research Agent") {
+		if !strings.Contains(raw, "当前使用：Research Agent") {
 			t.Errorf("default allowed agent must be marked current: %s", raw)
 		}
 	})
@@ -1071,7 +1071,7 @@ func TestHandlerPreservesBindingOrderAfterFilter(t *testing.T) {
 	if iWriter < 0 || iResearch < 0 || iWriter > iResearch {
 		t.Fatalf("agents must follow binding order: %s", raw)
 	}
-	if !strings.Contains(raw, "✓ Research Agent") {
+	if !strings.Contains(raw, "当前使用：Research Agent") {
 		t.Errorf("default marker = %s", raw)
 	}
 
@@ -1089,7 +1089,7 @@ func TestHandlerPreservesBindingOrderAfterFilter(t *testing.T) {
 	if strings.Contains(raw, "Research Agent") {
 		t.Errorf("denied default must not be listed: %s", raw)
 	}
-	if !strings.Contains(raw, "✓ Writer Bot") {
+	if !strings.Contains(raw, "当前使用：Writer Bot") {
 		t.Errorf("first allowed agent must be current: %s", raw)
 	}
 }

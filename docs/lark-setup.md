@@ -91,9 +91,10 @@ as a normal message — the bot parses text commands.
   tool calls (name, status, duration).
 - Command replies (`/help`, `/agent`, ...) are static Markdown cards, so bold,
   inline code and lists render instead of literal `**`. `/agents` is the
-  exception: it renders one callback button per available agent (the current
-  agent is highlighted); clicking a button switches the chat binding and updates
-  the card in place.
+  exception: each available agent is a bordered, clickable card with its name,
+  description and a switch button. The current agent has a blue border and a
+  `当前` tag; clicking the card or its button switches the chat binding and
+  updates the card in place.
 - Agents that mark reasoning with `kagent.dev/a2a/thought` and tool data parts
   with `kagent.dev/a2a/part-type` get the clean split; unmarked intermediate
   narration still streams as part of the answer.
