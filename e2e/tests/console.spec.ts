@@ -271,7 +271,7 @@ test.describe.serial('console page audit', () => {
     expect(errors).toEqual([])
   })
 
-  test('restricts an agent from the access panel and shows the restricted badge', async ({
+  test('restricts an agent from the access panel', async ({
     page,
   }) => {
     await authenticate(page)

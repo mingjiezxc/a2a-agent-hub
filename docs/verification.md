@@ -868,3 +868,21 @@ manifests now carry that tag; `90-verify-a2a-hub.sh` expects it too).
 | 验收 | `90-verify-a2a-hub.sh` **PASS=26 FAIL=0**；pod ready、0 重启 |
 | 端点对比 | v3 `accounts.feishu.cn` >25s 超时；v2 `open.feishu.cn/open-apis/authen/v2/oauth/token` ~0.2s |
 | 复测 | 需用新的一次性 code 重新点飞书登录（旧回调的 state/code 已失效） |
+
+## 控制台移除 Agents、切到 Kagent 关联 (2026-12-14)
+
+控制台不再提供手动的 Agents 列表页：`/agents` 导航、路由和页面已移除
+（`/agents/:id` 详情保留，供访问控制/MCP 面板与 kagent 目录链接使用），
+空态/返回链接改到 `/kagent`。生产 `.49` 同时把 Agent 管理切到 kagent 关联。
+
+| check | evidence |
+|---|---|
+| UI | 删除 `AgentsPage`，Vitest **86 passed**，`pnpm lint`/`typecheck` 干净；Playwright **39 passed**（路由矩阵改为 `/agents/:id` + `/kagent`） |
+| 生产 RBAC | `31-rbac.yaml`（SA/Role/RoleBinding）+ `70-kagent-controller-access.yaml`（additive NetPol 放行 hub → controller 8083） |
+| 生产来源 | `KAGENT_SOURCE_*` 启动引导；`agent_sources=1`，首次同步 `scanned=11 created=1 adopted=10` |
+| Agent 状态 | 11 个 Agent 全部 `auth_type=none`、URL 指向 `kagent-controller...:8083`、`source_id` 已关联；新 `sre-dev-agent` 默认 `restricted` |
+| 飞书 | 10 个历史 Agent 仍绑定，默认 `sre-investigator`；seed Job 标记为历史引导，不再重跑 |
+| 真机对话 | 临时 member+PAT 调 `send_message` → `sre-signoz` 完成，`usage reported 20902/109/21011`；临时用户/令牌/会话/用量已清理 |
+| 登录 | v2 token 端点切换后，真实管理员 OAuth 登录成功（`users` 行创建于 06:56 UTC） |
+| 验收 | `90-verify-a2a-hub.sh` **PASS=28 FAIL=0**（含 source/直连/绑定/密钥检查） |
+| 回滚 | 镜像回 `1cd4f02`；gateway 模式需恢复 agent URL/Bearer 并重跑 seed（当前 seed 已标注不要重跑） |
