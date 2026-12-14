@@ -353,11 +353,11 @@ export default function SettingsPage() {
           <SectionHeader title="快捷入口" description="常用管理页面。" icon={ShieldCheck} />
           <ul className="mt-3 space-y-1">
             {[
-              { to: '/agents', label: 'Agents 目录' },
               { to: '/credentials', label: '访问令牌' },
               { to: '/observability', label: '可观测与用量' },
               ...(user?.role === 'admin'
                 ? [
+                    { to: '/kagent', label: 'Kagent 关联' },
                     { to: '/lark', label: '飞书应用' },
                     { to: '/audit', label: '审计日志' },
                   ]

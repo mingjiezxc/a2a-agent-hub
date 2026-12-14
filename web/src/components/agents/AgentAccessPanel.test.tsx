@@ -4,7 +4,6 @@ import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { QueryClient } from '@tanstack/react-query'
 import { AgentAccessPanel } from './AgentAccessPanel'
 import { queryKeys } from '../../lib/query-keys'
-import AgentsPage from '../../pages/AgentsPage'
 import ChatPage from '../../pages/ChatPage'
 import { agentSchema, conversationSchema, type AgentAccess } from '../../lib/schemas'
 import { jsonResponse, renderWithProviders, urlOf } from '../../test/harness'
@@ -351,49 +350,6 @@ describe('AgentAccessPanel', () => {
   })
 })
 
-describe('AgentsPage access badge', () => {
-  it('marks restricted agents with a 受限 badge', async () => {
-    const restricted = agentSchema.parse({
-      id: 'ag_restricted',
-      name: '受限 Agent',
-      status: 'online',
-      access_mode: 'restricted',
-    })
-    const open = agentSchema.parse({
-      id: 'ag_open',
-      name: '开放 Agent',
-      status: 'online',
-      access_mode: 'open',
-    })
-    stubFetch((input) => {
-      const url = urlOf(input)
-      if (url.includes('/api/me')) {
-        return jsonResponse({
-          user: {
-            id: 'u_admin',
-            open_id: 'ou_admin',
-            name: '管理员',
-            avatar_url: '',
-            email: 'admin@example.com',
-            role: 'admin',
-          },
-          csrf_token: 'csrf',
-          features: { dev_login: false, oauth_enabled: true },
-          version: 'test',
-        })
-      }
-      if (url.includes('/api/agents')) return jsonResponse([restricted, open])
-      return jsonResponse(null)
-    })
-
-    renderWithProviders(<AgentsPage />)
-
-    expect(await screen.findByRole('heading', { name: 'Agents' })).toBeInTheDocument()
-    expect(await screen.findByText('受限 Agent')).toBeInTheDocument()
-    expect(screen.getAllByText('受限')).toHaveLength(1)
-  })
-})
-
 describe('ChatPage access denials', () => {
   it('warns and disables the composer for a conversation whose agent was revoked', async () => {
     const allowed = agentSchema.parse({ id: 'ag_allowed', name: '可用 Agent', status: 'online' })
@@ -431,7 +387,7 @@ describe('ChatPage access denials', () => {
     renderWithProviders(<ChatPage />)
 
     expect(
-      await screen.findByText('没有可用的 Agent；请联系管理员授权或添加 Agent'),
+      await screen.findByText('没有可用的 Agent；请联系管理员在 Kagent 关联中授权'),
     ).toBeInTheDocument()
     expect(screen.getByLabelText('输入消息')).toBeDisabled()
   })

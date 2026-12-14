@@ -52,7 +52,7 @@ test.describe('web console shell', () => {
       await api.dispose()
     }
 
-    for (const route of ['/agents', '/credentials', '/audit']) {
+    for (const route of ['/kagent', '/credentials', '/audit']) {
       await page.goto(route)
       await expect(page.locator('#root')).toBeAttached()
       await page.locator('#root > *').first().waitFor({ state: 'attached' })
