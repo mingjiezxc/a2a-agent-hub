@@ -13,8 +13,8 @@ import (
 func TestBuildAgentPicker(t *testing.T) {
 	raw, err := BuildAgentPicker(AgentPickerSpec{
 		Agents: []domain.Agent{
-			{ID: "ag_1", Name: "Alpha"},
-			{ID: "ag_2", Name: "Beta"},
+			{ID: "ag_1", Name: "Alpha", Description: "第一个 Agent"},
+			{ID: "ag_2", Name: "Beta", Description: "第二个 Agent"},
 		},
 		CurrentID: "ag_1",
 	})
@@ -70,6 +70,9 @@ func TestBuildAgentPicker(t *testing.T) {
 	}
 	if buttons[1]["type"] != "default" {
 		t.Errorf("other button type = %v", buttons[1]["type"])
+	}
+	if !strings.Contains(raw, "第一个 Agent") || !strings.Contains(raw, "第二个 Agent") {
+		t.Errorf("agent descriptions missing from card: %s", raw)
 	}
 }
 

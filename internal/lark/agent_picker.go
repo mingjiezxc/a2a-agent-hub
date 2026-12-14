@@ -39,17 +39,26 @@ func BuildAgentPicker(spec AgentPickerSpec) (string, error) {
 			break
 		}
 	}
-	intro := "点击按钮切换当前会话使用的 Agent。"
+	intro := "点击对应 Agent 下方的按钮切换当前会话使用的 Agent。"
 	if current != "" {
 		intro += fmt.Sprintf("\n当前：**%s**", current)
 	}
 	elements = append(elements, cardMarkdown{Tag: "markdown", Content: intro})
 
 	for _, agent := range spec.Agents {
-		label := displayAgentName(agent)
+		name := displayAgentName(agent)
+		description := oneLineTruncate(strings.Join(strings.Fields(agent.Description), " "), 100)
+		if description == "" {
+			description = "暂无简介"
+		}
+		elements = append(elements, cardMarkdown{
+			Tag:     "markdown",
+			Content: fmt.Sprintf("**%s**\n%s", name, description),
+		})
+		label := "切换"
 		buttonType := "default"
 		if agent.ID == spec.CurrentID {
-			label = "✓ " + label
+			label = "✓ " + name
 			buttonType = "primary"
 		}
 		elements = append(elements, cardButton{
