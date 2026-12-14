@@ -886,3 +886,7 @@ manifests now carry that tag; `90-verify-a2a-hub.sh` expects it too).
 | 登录 | v2 token 端点切换后，真实管理员 OAuth 登录成功（`users` 行创建于 06:56 UTC） |
 | 验收 | `90-verify-a2a-hub.sh` **PASS=28 FAIL=0**（含 source/直连/绑定/密钥检查） |
 | 回滚 | 镜像回 `1cd4f02`；gateway 模式需恢复 agent URL/Bearer 并重跑 seed（当前 seed 已标注不要重跑） |
+
+> 2026-12-14 追加：用户确认“只移除 Agents 配置，保留 Agent 功能”。控制台
+> `/agents` 列表/详情与增删改已完整恢复（新镜像重新发布）；`/kagent` 关联与
+> controller 直连保持不动，两个入口并存。

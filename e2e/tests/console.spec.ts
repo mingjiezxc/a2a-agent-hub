@@ -204,6 +204,7 @@ test.describe.serial('console page audit', () => {
 
     const routes = [
       '/',
+      '/agents',
       `/agents/${baseAgentId}`,
       '/kagent',
       '/lark',
@@ -237,9 +238,45 @@ test.describe.serial('console page audit', () => {
     await page.goto('/login')
     await expect(page.getByRole('heading', { name: '登录控制台' })).toBeVisible()
 
-    await page.goto('/kagent')
+    await page.goto('/agents')
     await expect(page).toHaveURL(/\/login/)
     await expect(page.getByRole('heading', { name: '登录控制台' })).toBeVisible()
+
+    expect(errors).toEqual([])
+  })
+
+  test('creates, edits and deletes an agent from the console', async ({ page }) => {
+    await authenticate(page)
+    const errors = collectPageErrors(page)
+    const name = `Console CRUD ${Date.now()}`
+    // A unique, closed local port keeps `agents.url` unique across runs; the
+    // failed card fetch is expected and the agent is still saved.
+    const unreachableURL = `http://127.0.0.1:1/console-e2e-${Date.now()}`
+
+    await page.goto('/agents')
+    await expect(page.getByRole('heading', { name: 'Agents' })).toBeVisible()
+
+    await page.getByRole('button', { name: '添加 Agent' }).click()
+    const createDialog = page.getByRole('dialog')
+    await createDialog.getByLabel('Agent URL').fill(unreachableURL)
+    await createDialog.getByLabel('名称').fill(name)
+    await createDialog.getByRole('button', { name: '添加 Agent' }).click()
+    await expect(page.getByRole('link', { name, exact: true })).toBeVisible({
+      timeout: 30_000,
+    })
+
+    const renamed = `${name} 改`
+    await page.getByRole('button', { name: `编辑 ${name}` }).click()
+    const editDialog = page.getByRole('dialog')
+    await editDialog.getByLabel('名称').fill(renamed)
+    await editDialog.getByRole('button', { name: '保存修改' }).click()
+    await expect(page.getByRole('link', { name: renamed, exact: true })).toBeVisible({
+      timeout: 30_000,
+    })
+
+    await page.getByRole('button', { name: `删除 ${renamed}` }).click()
+    await page.getByRole('dialog').getByRole('button', { name: '删除 Agent' }).click()
+    await expect(page.getByRole('link', { name: renamed, exact: true })).not.toBeVisible()
 
     expect(errors).toEqual([])
   })
@@ -271,7 +308,7 @@ test.describe.serial('console page audit', () => {
     expect(errors).toEqual([])
   })
 
-  test('restricts an agent from the access panel', async ({
+  test('restricts an agent from the access panel and shows the restricted badge', async ({
     page,
   }) => {
     await authenticate(page)
@@ -302,6 +339,10 @@ test.describe.serial('console page audit', () => {
       deny_group_ids: [],
     })
     await expect(page.getByText('访问控制已保存', { exact: true })).toBeVisible()
+
+    await page.goto('/agents')
+    await expect(page.getByRole('heading', { name: 'Agents' })).toBeVisible()
+    await expect(page.getByText('受限').first()).toBeVisible()
 
     // Restore the fixture: admin bypasses ACL either way, but later specs must
     // not inherit a restricted agent.

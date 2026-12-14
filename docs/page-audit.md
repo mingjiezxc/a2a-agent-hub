@@ -20,8 +20,9 @@
 |---|---|---|---|---|---|
 | `/login` | 飞书 OAuth 启动、开发登录、错误/过期提示 | `GET /api/auth/config`、`POST /api/auth/dev-login`、`GET /api/auth/lark/start` | 公开 | `App.test`（未登录跳转/登录页）、`console.spec`（未登录守卫 + 无 console 错误） | — |
 | `/` 对话 | Agent 选择、发送/流式回复、停止/取消、会话新建/**重命名**/删除、撤销访问提示、空态文案 | `GET /api/agents`；`GET/POST /api/conversations`；`GET/PATCH/DELETE /api/conversations/{id}`；`POST /api/conversations/{id}/turns`；`POST /api/turns/{id}/cancel` | 成员（管理员额外看到受限 Agent） | `App.test`；`ConversationPanel.test`（重命名 5 例）；`AgentAccessPanel.test`（撤销提示/空态/无可用 Agent）；`console.spec`（发送/重命名/删除） | 重命名仅行内键盘（Enter 保存 / Esc 取消）；P2：双击标题、右键菜单、移动端长按。成员被撤销时的 banner/禁发是成员视角（管理员 ACL 放行），浏览器 e2e 不造 member 会话，由 `AgentAccessPanel.test` + Go chat 403 测试覆盖 |
-| `/agents/:id` | 概览/技能/接口/原始 Card/能力；MCP Servers 增删改、刷新缓存；**访问控制 tab（管理员）** | `GET /api/agents/{id}`；`GET/POST /api/agents/{id}/mcp-servers`；`PATCH/DELETE /api/mcp-servers/{id}`；`POST /api/mcp-servers/{id}/refresh`；`GET/PUT /api/agents/{id}/access` | 详情读取：成员；MCP/访问控制：管理员 | `McpServersPanel.test`（编辑 2 例）；`AgentAccessPanel.test`（面板 7 例，含组白/黑名单、组在名单间移动、组目录无匹配提示）；`console.spec` 访问控制 tab（切 restricted → 加白名单 → `PUT …/access` 200 + toast） | MCP Headers 只能覆盖、不能显式清空（P2：新增“清除 Headers”动作） |
-| `/kagent` | Agent 目录入口（管理员）：来源列表（命名空间/controller/状态/数量/最近同步）、创建/编辑/删除、立即同步、Agent 目录弹窗（链接到详情）、非集群内提示 | `GET /api/kagent/config`；`GET/POST /api/kagent/sources`；`GET/PATCH/DELETE /api/kagent/sources/{id}`；`POST /api/kagent/sources/{id}/sync` | 管理员（AdminGate） | `KagentPage.test`（5 例：列表、创建、同步、目录、删除）；e2e 路由矩阵 + 请求体桩 | 需要集群内 ServiceAccount；非集群实例只显示说明，不支持添加 |
+| `/agents` | 列表、搜索、状态筛选、新增、编辑、刷新卡片、删除、**受限徽标** | `GET/POST /api/agents`；`PATCH/DELETE /api/agents/{id}`；`POST /api/agents/{id}/refresh` | 读取：成员；增删改：管理员 | `console.spec`（Agents 增删改 + 受限徽标）；受限徽标另有 `AgentAccessPanel.test` 覆盖 | — |
+| `/agents/:id` | 概览/技能/接口/原始 Card/能力；MCP Servers 增删改、刷新缓存；**访问控制 tab（管理员）** | `GET /api/agents/{id}`；`GET/POST /api/agents/{id}/mcp-servers`；`PATCH/DELETE /api/mcp-servers/{id}`；`POST /api/mcp-servers/{id}/refresh`；`GET/PUT /api/agents/{id}/access` | 详情读取：成员；MCP/访问控制：管理员 | `McpServersPanel.test`（编辑 2 例）；`AgentAccessPanel.test`（面板 7 例，含组白/黑名单、组在名单间移动、组目录无匹配提示）；`console.spec` 访问控制 tab（切 restricted → 加白名单 → `PUT …/access` 200 + toast → Agents 列表「受限」徽标） | MCP Headers 只能覆盖、不能显式清空（P2：新增“清除 Headers”动作） |
+| `/kagent` | Kagent 关联（管理员）：来源列表（命名空间/controller/状态/数量/最近同步）、创建/编辑/删除、立即同步、Agent 目录弹窗、非集群内提示 | `GET /api/kagent/config`；`GET/POST /api/kagent/sources`；`GET/PATCH/DELETE /api/kagent/sources/{id}`；`POST /api/kagent/sources/{id}/sync` | 管理员（AdminGate） | `KagentPage.test`（5 例：列表、创建、同步、目录、删除）；e2e 路由矩阵 + 请求体桩 | 需要集群内 ServiceAccount；非集群实例只显示说明，不支持添加 |
 | `/lark` | 应用列表/添加/编辑（多 Agent、默认 Agent、品牌、`app_id`）/测试连接/**发送测试消息**/启用/停用/重启/配置清单 | `GET/POST /api/lark/apps`；`PATCH/DELETE /api/lark/apps/{id}`；`POST /api/lark/apps/{id}/{test,test-message,enable,disable,restart}` | 管理员（`AdminGate`） | `LarkAppDialog.test`（9 例）；`console.spec` 假应用编辑 + 绑定 Agent（PATCH body 含 `app_id`/`agent_ids`/`default_agent_id`）+ `test-message` 502 桩错误提示 | `/agents`、`/agent` 运行时属于飞书消息侧，浏览器 e2e 无法触达，由 `internal/lark` Go handler 测试覆盖；未绑定 `enable` 400 同样由 Go 测试覆盖 |
 | `/credentials` | 创建令牌、一次性展示/复制、撤销、作用域说明 | `GET/POST /api/credentials`；`DELETE /api/credentials/{id}` | 成员（仅自己的令牌） | `TokenRevealDialog.test`（2 例）；`console.spec`（创建/一次性展示/撤销） | — |
 | `/groups` | 用户组列表（成员数/引用 Agent 数/默认徽标）、新建/编辑（名称、描述、默认开关、成员选择）、表格内默认开关、删除（级联提示） | `GET/POST /api/groups`；`GET/PATCH/DELETE /api/groups/{id}`；`GET /api/users?q=` | 管理员（`AdminGate`） | `GroupsPage.test`（6 例：列表/默认徽标、新建含默认与成员、编辑保留成员、默认开关 PATCH、删除级联提示、重名 409）；`console.spec`（建组→加入 Agent 白名单→删除） | 成员选择为搜索式（无分页浏览）；默认组只影响新建用户，不回填 |
@@ -42,8 +43,8 @@
 | `auth.logout` | 退出登录 | 顶栏用户菜单 |
 | `auth.admin.bootstrap` | 管理员初始化 | 首次管理员引导 |
 | `credential.create` / `credential.revoke` | 创建访问令牌 / 撤销访问令牌 | `/credentials` |
-| `agent.create` / `agent.update` / `agent.delete` | 新增/更新/删除 Agent | API（控制台手动入口已移除；Agent 由 kagent 关联发现） |
-| `agent.refresh` | 刷新 Agent 卡片 | Agent 详情“刷新卡片” |
+| `agent.create` / `agent.update` / `agent.delete` | 新增/更新/删除 Agent | `/agents` 与 `/agents/:id` |
+| `agent.refresh` | 刷新 Agent 卡片 | Agents 列表/详情“刷新卡片” |
 | `agent_source.create` / `update` / `delete` / `sync` | 新建/更新/删除/同步 Kagent 关联 | `/kagent` |
 | `agent.access.update` | 更新 Agent 访问控制 | `/agents/:id` → 访问控制 tab |
 | `group.create` / `update` / `delete` | 新建/更新/删除用户组 | `/groups` |
@@ -63,7 +64,7 @@
 |---|---|---|
 | `src/App.test.tsx` | 2 | 未登录重定向、登录页、登录后外壳与空态 |
 | `src/components/lark/LarkAppDialog.test.tsx` | 9 | `app_id` 回传、改 App ID 无 Secret 拦截、多 Agent/默认序列化、测试消息成功/失败、服务端 `webhook_url`、未绑定禁用启用 |
-| `src/components/agents/AgentAccessPanel.test.tsx` | 9 | 访问模式保存（含四个数组的请求体）、黑白名单互斥、组白/黑名单分配与移动、组目录无匹配提示、管理员放行/黑名单优先文案、切换 Agent 重置、身份标签、撤销会话提示与禁用发送、无可用 Agent 文案 |
+| `src/components/agents/AgentAccessPanel.test.tsx` | 10 | 访问模式保存（含四个数组的请求体）、黑白名单互斥、组白/黑名单分配与移动、组目录无匹配提示、管理员放行/黑名单优先文案、切换 Agent 重置、身份标签、受限徽标、撤销会话提示与禁用发送、无可用 Agent 文案 |
 | `src/components/chat/ConversationPanel.test.tsx` | 5 | 行内重命名（Enter/Esc/空标题）、ChatPage PATCH + 列表/详情刷新、失败 toast |
 | `src/components/agents/McpServersPanel.test.tsx` | 2 | 编辑名称/URL/enabled、Headers 留空保留、Headers 覆盖 |
 | `src/components/audit/AuditFilterBar.test.tsx` | 2 | 筛选草稿与统一应用、重置 |
@@ -77,10 +78,11 @@
 
 | 用例 | 覆盖 |
 |---|---|
-| 路由矩阵无页面错误 | `/`、`/agents/:id`、`/kagent`、`/lark`、`/credentials`、`/groups`、`/users`、`/audit`、`/observability`、`/settings`、`/404` 逐路由断言无 `pageerror` / `console.error` |
+| 路由矩阵无页面错误 | `/`、`/agents`、`/agents/:id`、`/lark`、`/credentials`、`/groups`、`/users`、`/audit`、`/observability`、`/settings`、`/404` 逐路由断言无 `pageerror` / `console.error` |
 | 未登录守卫 | `/login` 渲染、访问受保护路由跳转 `/login` |
+| Agents 增删改 | UI 创建 → 编辑名称 → 删除，均校验列表变化 |
 | Chat 发送/重命名/删除 | 发送消息收到 echo、行内重命名（PATCH）、删除会话 |
-| 访问控制 | Agent 详情 →「访问控制」tab → 切 `restricted` → 搜索并加入当前管理员 → `PUT /api/agents/{id}/access` 200 + toast；后台恢复 `open` 保持夹具干净 |
+| 访问控制 | Agent 详情 →「访问控制」tab → 切 `restricted` → 搜索并加入当前管理员 → `PUT /api/agents/{id}/access` 200 + toast；后台恢复 `open` 保持夹具干净；返回 Agents 列表断言「受限」徽标 |
 | 用户组生命周期 | `/groups` 建组（默认开关 + 成员）→ Agent 访问控制把组加入白名单（`PUT …/access` 含 `allow_group_ids`）→ 回 `/groups` 删除（确认框显示 `1 个 Agent` 级联提示）→ 恢复 Agent `open` |
 | 飞书假应用编辑 + 绑定 | API 创建 `enabled:false` 假应用 → UI 编辑改名并勾选绑定 Agent → PATCH 200 + toast，请求体含 `app_id`、`agent_ids`、`default_agent_id` |
 | 飞书测试消息错误 | `page.route` 桩 `test-message` 返回 502 → 断言界面展示后端 `message` |
@@ -93,7 +95,7 @@
 默认组的自动授权在浏览器 e2e 中用一次 dev 登录验证「新用户 → 默认组成员」；成员视角的 Agent 403 仍由 Go service/handler 测试与 Vitest 覆盖（管理员会话绕过 ACL）。
 
 
-1. ~~ACL e2e 断言~~ **已补（T9b）**：访问控制 tab 保存 `PUT /api/agents/{id}/access` 200 + toast 已加入 `console.spec`。成员访问受限 Agent 的 403 空态、撤销后 Chat 提示/禁发属成员视角（管理员放行），由 `AgentAccessPanel.test`（Vitest）+ Go chat/MCP 403 测试覆盖，不再造 member 浏览器会话。
+1. ~~ACL e2e 断言~~ **已补（T9b）**：访问控制 tab 保存 `PUT /api/agents/{id}/access` 200 + toast、Agents 列表「受限」徽标已加入 `console.spec`。成员访问受限 Agent 的 403 空态、撤销后 Chat 提示/禁发属成员视角（管理员放行），由 `AgentAccessPanel.test`（Vitest）+ Go chat/MCP 403 测试覆盖，不再造 member 浏览器会话。
 2. ~~飞书多 Agent e2e~~ **已补（T9b）**：`agent_ids` PATCH 往返、绑定 Agent、`test-message` 502 错误提示已加入 `console.spec`。`/agents`、`/agent` 命令与未绑定 `enable` 400 在飞书消息侧，由 `internal/lark` Go handler 测试覆盖，浏览器 E2E 不可达。
 3. ~~完整 e2e 待执行~~ **已完成**：`make web` + `cd e2e && E2E_UI=1 pnpm test` → **37 passed (35.4s)**。首跑捕获 CSP 内联脚本错误（已改为 `/theme-boot.js`），另修正 toast/审计标签定位歧义；全量结果见 `docs/verification.md` 的 T10 收尾节。
 4. **MCP Headers 显式清空**：当前“留空 = 保留”，无法清空已配置 Headers；后续可加“清除 Headers”开关。

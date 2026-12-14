@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Bot,
@@ -406,7 +406,7 @@ export default function ChatPage() {
           ? effectiveAgent
             ? `当前将发送给 ${effectiveAgent.name}。描述你的任务，Hub 会实时展示回复、工具链与 Token 用量。`
             : '在顶部选择一个 Agent，然后开始对话。'
-          : '没有可用的 Agent；请联系管理员在 Kagent 关联中授权'}
+          : '没有可用的 Agent；请联系管理员授权或添加 Agent'}
       </p>
 
       {effectiveAgent && effectiveAgent.skills.length ? (
@@ -432,6 +432,16 @@ export default function ChatPage() {
             </button>
           ))}
         </div>
+      ) : (
+        <Link
+          to="/agents"
+          className="mt-5 inline-flex h-9 items-center rounded-lg border border-line-strong bg-surface px-3.5 text-sm font-medium text-ink hover:bg-surface-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+        >
+          查看 Agents
+        </Link>
+      )}
+      {!agents.length ? (
+        <p className="mt-3 text-xs text-subtle">普通成员请联系管理员添加 Agent。</p>
       ) : null}
     </div>
   )

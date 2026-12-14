@@ -72,7 +72,7 @@ describe('App shell', () => {
     ).toBeInTheDocument()
     const nav = screen.getByRole('navigation', { name: '主导航' })
     expect(nav).toHaveTextContent('对话')
-    expect(nav).toHaveTextContent('Kagent 关联')
+    expect(nav).toHaveTextContent('Agents')
     expect(nav).toHaveTextContent('访问令牌')
     expect(screen.getByRole('button', { name: '用户菜单' })).toBeInTheDocument()
   })

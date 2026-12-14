@@ -105,7 +105,7 @@ export default function AgentDetailPage() {
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.agents })
       notify({ title: 'Agent 已删除', variant: 'success' })
-      navigate('/kagent', { replace: true })
+      navigate('/agents', { replace: true })
     },
     onError: (error) => {
       notify({ title: '删除失败', description: describeApiError(error), variant: 'error' })
@@ -153,11 +153,11 @@ export default function AgentDetailPage() {
             onRetry={error.isNotFound ? undefined : () => void agentQuery.refetch()}
           />
           <Link
-            to="/kagent"
+            to="/agents"
             className="mx-auto flex w-fit items-center gap-1 text-xs text-accent hover:text-accent-strong"
           >
             <ArrowLeft aria-hidden className="h-3.5 w-3.5" />
-            返回 Kagent 关联
+            返回 Agents
           </Link>
         </div>
       </PageScroll>
@@ -172,11 +172,11 @@ export default function AgentDetailPage() {
   return (
     <PageScroll>
       <Link
-        to="/kagent"
+        to="/agents"
         className="mb-3 inline-flex items-center gap-1 text-xs text-muted hover:text-ink"
       >
         <ArrowLeft aria-hidden className="h-3.5 w-3.5" />
-        返回 Kagent 关联
+        返回 Agents
       </Link>
 
       <div className="flex flex-wrap items-start justify-between gap-3">

@@ -14,6 +14,7 @@ import NotFoundPage from './pages/NotFoundPage'
 // Route-level code splitting keeps the login shell light; the chat page pulls
 // in the markdown renderer only when it is actually visited.
 const ChatPage = lazy(() => import('./pages/ChatPage'))
+const AgentsPage = lazy(() => import('./pages/AgentsPage'))
 const AgentDetailPage = lazy(() => import('./pages/AgentDetailPage'))
 const KagentPage = lazy(() => import('./pages/KagentPage'))
 const LarkAppsPage = lazy(() => import('./pages/LarkAppsPage'))
@@ -89,6 +90,7 @@ export default function App() {
               <Route path="/login" element={<LoginPage />} />
               <Route element={<ProtectedLayout />}>
                 <Route index element={<ChatPage />} />
+                <Route path="agents" element={<AgentsPage />} />
                 <Route path="agents/:agentId" element={<AgentDetailPage />} />
                 <Route path="kagent" element={<KagentPage />} />
                 <Route path="lark" element={<LarkAppsPage />} />

@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { KeyRound, Plus, RotateCcw, ShieldCheck, Trash2 } from 'lucide-react'
 import { apiRequest, describeApiError, toApiError } from '../lib/api'
@@ -139,7 +140,7 @@ export default function CredentialsPage() {
               <li>当前共 {activeCount} 个未撤销令牌。令牌丢失后无法找回，请撤销后重建。</li>
             </ul>
             <p className="mt-2 text-xs text-subtle">
-              更多 Agent 配置请联系管理员。
+              更多 Agent 配置见 <Link to="/agents" className="text-accent hover:text-accent-strong">Agents</Link>。
             </p>
           </div>
         </div>
