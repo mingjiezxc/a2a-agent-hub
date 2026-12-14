@@ -43,7 +43,10 @@ App ID used in this deployment: `cli_a8d2473d27b0d00c`.
      `application:app_slash_command:write` for the native `/` command panel
      (optional but recommended; `im:chat:read` is also useful).
 4. **Events** — 事件与回调 → subscription mode **长连接**; subscribe to
-   `im.message.receive_v1`. For webhook mode instead set the request URL to
+   `im.message.receive_v1` **and** the card callback
+   `card.action.trigger`（卡片回传交互）. Without the callback subscription
+   `/agents` buttons render but clicking them does nothing. For webhook mode
+   instead set the request URL to
    `https://a2a.majorc.eu.org/api/lark/events/cli_a8d2473d27b0d00c` and configure
    Verification Token / Encrypt Key in the hub UI.
 5. **Publish** — create a version and have an admin approve it.
@@ -86,8 +89,11 @@ as a normal message — the bot parses text commands.
 - The collapsed panel header carries the counts (`思考 N 字 · 进度 M 条 ·
   工具 K 次`). Expanding it shows the reasoning summaries, progress notes and
   tool calls (name, status, duration).
-- Command replies (`/help`, `/agents`, ...) are static Markdown cards, so bold,
-  inline code and lists render instead of literal `**`.
+- Command replies (`/help`, `/agent`, ...) are static Markdown cards, so bold,
+  inline code and lists render instead of literal `**`. `/agents` is the
+  exception: it renders one callback button per available agent (the current
+  agent is highlighted); clicking a button switches the chat binding and updates
+  the card in place.
 - Agents that mark reasoning with `kagent.dev/a2a/thought` and tool data parts
   with `kagent.dev/a2a/part-type` get the clean split; unmarked intermediate
   narration still streams as part of the answer.
@@ -107,12 +113,16 @@ as a normal message — the bot parses text commands.
 - Card replies (including `/help`) arrive as plain text: grant
   `cardkit:card:write`, publish a new app version, and use the admin
   **发送测试消息** button to confirm the card path.
+- `/agents` buttons do nothing / clicking shows an interaction error: subscribe
+  `card.action.trigger`（卡片回传交互）in 事件与回调, publish the app version,
+  and make sure the long connection is active.
 
 ## Notes
 
 - Do not run the `lark-cli` event daemon against the same app while the hub's
   long connection is active; Feishu delivers each event to one consumer.
-- Card buttons / `card.action.trigger` callbacks are not part of v0.1. Cancel a
-  running turn with `/cancel` in chat.
+- `/agents` uses the new `card.action.trigger` callback (3-second response
+  budget); the card is updated in place after a switch. Cancel a running turn
+  with `/cancel` in chat.
 - The bot needs `cardkit:card:write`; without it the hub falls back to plain-text
   replies.

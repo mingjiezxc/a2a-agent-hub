@@ -881,8 +881,24 @@ manifests now carry that tag; `90-verify-a2a-hub.sh` expects it too).
 | 生产 RBAC | `31-rbac.yaml`（SA/Role/RoleBinding）+ `70-kagent-controller-access.yaml`（additive NetPol 放行 hub → controller 8083） |
 | 生产来源 | `KAGENT_SOURCE_*` 启动引导；`agent_sources=1`，首次同步 `scanned=11 created=1 adopted=10` |
 | Agent 状态 | 11 个 Agent 全部 `auth_type=none`、URL 指向 `kagent-controller...:8083`、`source_id` 已关联；新 `sre-dev-agent` 默认 `restricted` |
-| 飞书 | 10 个历史 Agent 仍绑定，默认 `sre-investigator`；seed Job 标记为历史引导，不再重跑 |
+| 飞书 | 11 个 Agent 已绑定（含 `sre-dev-agent`），默认 `sre-investigator`；seed Job 标记为历史引导，不再重跑 |
 | 真机对话 | 临时 member+PAT 调 `send_message` → `sre-signoz` 完成，`usage reported 20902/109/21011`；临时用户/令牌/会话/用量已清理 |
 | 登录 | v2 token 端点切换后，真实管理员 OAuth 登录成功（`users` 行创建于 06:56 UTC） |
 | 验收 | `90-verify-a2a-hub.sh` **PASS=28 FAIL=0**（含 source/直连/绑定/密钥检查） |
 | 回滚 | 镜像回 `1cd4f02`；gateway 模式需恢复 agent URL/Bearer 并重跑 seed（当前 seed 已标注不要重跑） |
+
+## Lark `/agents` 按钮卡片 (2026-12-14)
+
+`/agents` 不再只回文本列表，而是渲染一张 Card 2.0 选择卡：每个可用 Agent 一个
+`behaviors: [{type: callback}]` 按钮，当前 Agent 高亮（`✓ 名称`，primary）。点击
+按钮触发 `card.action.trigger`，manager 交给可选的 `CardActionHandler`：
+`HandleCardAction` 校验用户/ACL、写入该聊天的 Agent 绑定、返回 toast 和更新后的
+卡片（`card.type=raw`），卡片原地刷新。卡片创建失败仍回退到原文本列表。
+
+| check | evidence |
+|---|---|
+| 单元 | `TestBuildAgentPicker`、`TestHandleCardActionSwitchesAgent`、`TestHandleCardActionRejectsUnavailableAgent`、`TestHandleCardActionRejectsUnknownAction`、`TestAgentsCommandFallsBackToText`、`TestManagerDispatchesCardAction`、app mismatch 测试 |
+| 回归 | 既有 `/agents` 列表/ACL/绑定顺序测试已改为断言按钮；`go test -race ./...` 全包通过，`make lint` 干净 |
+| 发布 | 镜像 `b9c7e23`；生产 `/api/auth/config` 返回 `b9c7e23`，`90-verify` **PASS=28 FAIL=0** |
+| 前置 | 飞书开发者后台「事件与回调」必须订阅 `card.action.trigger`（卡片回传交互）；否则按钮可点但不回调 |
+| 手工验收 | DM 机器人 `/agents` → 点击任一 Agent → toast「已切换到 Agent」，卡片高亮更新；下一条消息走新 Agent |

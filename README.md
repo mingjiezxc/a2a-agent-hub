@@ -52,9 +52,10 @@ MCP clients ──┘        │                  └─ upstream MCP tools
   admin/member roles, and an append-only auth/management audit trail.
 - **Lark bots** — register an app bot, bind it to one or more agents, receive
   events over long connection (or webhook), and stream the answer into a
-  CardKit card with a typewriter effect. `/agents` lists only the app's bound
-  agents and `/agent` switches within that set, so one app can serve several
-  agents. Bot users are keyed by the tenant-wide `union_id` (not the per-app
+  CardKit card with a typewriter effect. `/agents` renders the app's bound
+  agents as buttons (current one highlighted) and a click switches the chat;
+  `/agent` is the text fallback, so one app can serve several agents. Bot users
+  are keyed by the tenant-wide `union_id` (not the per-app
   `open_id`) and the display name is resolved on first contact, so `/whoami`,
   the user picker and observability show a real name. Agent reasoning and tool
   calls fold into a collapsed
