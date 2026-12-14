@@ -851,3 +851,19 @@ manifests now carry that tag; `90-verify-a2a-hub.sh` expects it too).
 | Live chat | production has 0 users/turns yet; the first Feishu OAuth login creates the admin, then a kagent turn reports usage |
 | Backup | `.data/pg-backups/a2a_hub-prod-pre-usage-20261213-235736.dump` |
 | Rollback | previous image `b6aa48e` is still in the registry; schema additions are additive (0003–0005 only add tables/columns/indexes) |
+
+### 生产飞书登录超时修复 (2026-12-14)
+
+`http://10.82.57.49:30094` 的飞书登录报 `token_exchange_failed`，审计详情是
+`Post "https://accounts.feishu.cn/oauth/v3/token": context deadline exceeded
+(Client.Timeout exceeded while awaiting headers)`。实测该端点对真实应用
+`cli_aa2d23cf78f81bc6` 的响应约 **10.2s**（HTTP/2，400 invalid_grant），而
+`internal/auth` 的客户端超时正好是 10s。修复：`larkHTTPTimeout` 提到 30s
+（commit `965b145`），重新构建/推送/滚动生产。
+
+| check | evidence |
+|---|---|
+| 发布 | `10.82.64.172:5000/ops/a2a-agent-hub:965b145`；`/api/auth/config` 返回 `965b145` |
+| 验收 | `90-verify-a2a-hub.sh` **PASS=26 FAIL=0**；pod ready、0 重启 |
+| 复现证据 | 真实 app_id/secret + 一次性 code 的探针请求 ~10.18s 返回；10s 客户端超时刚好截断 |
+| 复测 | 需用新的一次性 code 重新点飞书登录（旧回调的 state/code 已失效） |
