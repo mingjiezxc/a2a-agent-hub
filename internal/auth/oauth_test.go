@@ -114,7 +114,7 @@ func (f *fakeLark) capturedUserAuthHeader() string {
 
 func (f *fakeLark) handle(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
-	case "/oauth/v3/token":
+	case "/open-apis/authen/v2/oauth/token":
 		if err := r.ParseForm(); err != nil {
 			writeLarkJSON(w, http.StatusBadRequest, map[string]any{"error": "bad_form"})
 			return

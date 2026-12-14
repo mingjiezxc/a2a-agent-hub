@@ -172,7 +172,10 @@ func (c *Config) LarkAuthorizeURL() string {
 }
 
 func (c *Config) LarkTokenURL() string {
-	return c.LarkAccountsBaseURL + "/oauth/v3/token"
+	// The v3 accounts endpoint was measured timing out from the production
+	// cluster even at 25s, while the v2 endpoint on open.feishu.cn answered the
+	// same request in ~0.2s. Use the current v2 OAuth token endpoint.
+	return c.LarkOpenBaseURL + "/open-apis/authen/v2/oauth/token"
 }
 
 func (c *Config) LarkUserInfoURL() string {
