@@ -902,3 +902,20 @@ manifests now carry that tag; `90-verify-a2a-hub.sh` expects it too).
 | 发布 | 镜像 `b9c7e23`；生产 `/api/auth/config` 返回 `b9c7e23`，`90-verify` **PASS=28 FAIL=0** |
 | 前置 | 飞书开发者后台「事件与回调」必须订阅 `card.action.trigger`（卡片回传交互）；否则按钮可点但不回调 |
 | 手工验收 | DM 机器人 `/agents` → 点击任一 Agent → toast「已切换到 Agent」，卡片高亮更新；下一条消息走新 Agent |
+
+## Lark `/agents` 卡片布局美化 (2026-12-14)
+
+`/agents` 的每个 Agent 渲染为独立带边框交互卡片（左列名称/描述、右列切换按钮），
+当前 Agent 蓝色边框 + `当前` 标签 + primary 按钮；列表与底部提示/刷新按钮行用分割线分隔。
+整张卡片可点击；超过 20 个或超过卡片字节上限时按预算截断并提示用 `/agent <名称或ID>` 切换，
+始终保留当前 Agent。Agent 名称/描述折叠换行并转义 HTML/Markdown 控制字符；切换先构建新卡片
+再写绑定，点击当前 Agent 不写库但刷新卡片。
+
+| check | evidence |
+|---|---|
+| 单元 | `TestBuildAgentPicker`（容器/分栏/按钮/回调/当前高亮）、`TestBuildAgentPickerCapsLargeAgentSets`、`TestBuildAgentPickerFitsSizeLimitForMaxAgents`（50 个 Agent 不超 28KB/200 元素）、`TestBuildAgentPickerEscapesAgentMarkdown` |
+| 动作 | `TestHandleCardActionSwitchesAgent`、`TestHandleCardActionCurrentAgentIsNoop`、`TestHandleCardActionRefreshesAgents`、`TestHandleCardActionRejectsUnavailableAgent`、`TestHandleCardActionRejectsUnknownAction` |
+| Go gates | `go test -race -count=1 ./...` 全包通过；`make lint` 干净 |
+| OCR | `/usr/local/bin/ocr review` session `db0bf28c-ad11-42bf-b2e9-c24debdf2d4f`：0 findings，exit 0 |
+| 发布 | 镜像 `70a67cf`（含 `4efb27d` 卡片回调修复）；生产 `/api/auth/config` 返回 `70a67cf`；`90-verify-a2a-hub.sh` **PASS=28 FAIL=0**；pod `1/1`、0 重启 |
+| 回滚 | 镜像回 `4efb27d`（registry 保留） |
