@@ -8,7 +8,10 @@ import (
 )
 
 // CardActionSwitchAgent is the callback value used by the /agents picker.
-const CardActionSwitchAgent = "switch_agent"
+const (
+	CardActionSwitchAgent   = "switch_agent"
+	CardActionRefreshAgents = "refresh_agents"
+)
 
 // AgentPickerSpec renders the interactive agent switcher.
 type AgentPickerSpec struct {
@@ -74,6 +77,15 @@ func BuildAgentPicker(spec AgentPickerSpec) (string, error) {
 			}},
 		})
 	}
+	elements = append(elements, cardButton{
+		Tag:  "button",
+		Text: cardText{Tag: "plain_text", Content: "刷新列表"},
+		Type: "default",
+		Behaviors: []cardBehavior{{
+			Type:  "callback",
+			Value: map[string]any{"action": CardActionRefreshAgents},
+		}},
+	})
 	elements = append(elements, cardMarkdown{
 		Tag:      "markdown",
 		Content:  "也可以发送 `/agent <名称或ID>` 切换。",

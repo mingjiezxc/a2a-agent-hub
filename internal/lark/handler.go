@@ -330,13 +330,14 @@ func (h *Handler) HandleCardAction(ctx context.Context, rt *AppRuntime, action C
 	if rt == nil {
 		return nil, fmt.Errorf("lark: nil app runtime")
 	}
-	if strings.TrimSpace(action.Action) != CardActionSwitchAgent {
+	actionKind := strings.TrimSpace(action.Action)
+	if actionKind != CardActionSwitchAgent && actionKind != CardActionRefreshAgents {
 		return nil, fmt.Errorf("lark: unsupported card action %q", action.Action)
 	}
-	if strings.TrimSpace(action.ChatID) == "" {
+	if actionKind == CardActionSwitchAgent && strings.TrimSpace(action.ChatID) == "" {
 		return &CardActionResponse{ToastType: "error", Toast: "无法识别当前会话"}, nil
 	}
-	if strings.TrimSpace(action.AgentID) == "" {
+	if actionKind == CardActionSwitchAgent && strings.TrimSpace(action.AgentID) == "" {
 		return &CardActionResponse{ToastType: "error", Toast: "缺少 Agent 信息"}, nil
 	}
 	user, err := h.opts.Users.UpsertBotUser(ctx, action.OpenID, "", action.UserID, "")
@@ -346,6 +347,14 @@ func (h *Handler) HandleCardAction(ctx context.Context, rt *AppRuntime, action C
 	agents, err := h.availableAgents(ctx, rt.App, user)
 	if err != nil {
 		return &CardActionResponse{ToastType: "error", Toast: agentUnavailableText(err)}, nil
+	}
+	if actionKind == CardActionRefreshAgents {
+		current := h.currentAgentID(ctx, rt.App, action.ChatID, agents)
+		cardJSON, err := BuildAgentPicker(AgentPickerSpec{Agents: agents, CurrentID: current})
+		if err != nil {
+			return nil, fmt.Errorf("lark: rebuild agent picker: %w", err)
+		}
+		return &CardActionResponse{ToastType: "success", Toast: "已刷新 Agent 列表", CardJSON: cardJSON}, nil
 	}
 	agent, ok := findAvailableAgent(agents, action.AgentID)
 	if !ok {

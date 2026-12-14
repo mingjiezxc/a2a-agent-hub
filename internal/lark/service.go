@@ -177,6 +177,19 @@ func (s *Service) HandleMessage(ctx context.Context, rt *AppRuntime, msg Inbound
 	return s.handler.HandleMessage(ctx, rt, msg)
 }
 
+// HandleCardAction implements CardActionHandler by delegating to the configured
+// message handler. The manager keeps a MessageHandler, so without this
+// delegation the card callback handler assertion in the manager fails and
+// Feishu answers the click with a non-200 error (200671).
+func (s *Service) HandleCardAction(ctx context.Context, rt *AppRuntime, action CardAction) (*CardActionResponse, error) {
+	if s.handler == nil {
+		return nil, fmt.Errorf("%w: card action handler", ErrNotConfigured)
+	}
+	return s.handler.HandleCardAction(ctx, rt, action)
+}
+
+var _ CardActionHandler = (*Service)(nil)
+
 // LoginCredentials returns the app marked use_for_login with its decrypted
 // secret for the OAuth flow. Callers must never serialize the secret.
 func (s *Service) LoginCredentials(ctx context.Context) (LoginApp, error) {

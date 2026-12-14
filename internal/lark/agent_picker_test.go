@@ -45,7 +45,7 @@ func TestBuildAgentPicker(t *testing.T) {
 			buttons = append(buttons, element)
 		}
 	}
-	if len(buttons) != 2 {
+	if len(buttons) != 3 {
 		t.Fatalf("button count = %d; card=%s", len(buttons), raw)
 	}
 	first := buttons[0]
@@ -70,6 +70,17 @@ func TestBuildAgentPicker(t *testing.T) {
 	}
 	if buttons[1]["type"] != "default" {
 		t.Errorf("other button type = %v", buttons[1]["type"])
+	}
+	refresh := buttons[2]
+	refreshText, _ := refresh["text"].(map[string]any)
+	if refreshText["content"] != "刷新列表" {
+		t.Errorf("refresh button text = %v", refreshText["content"])
+	}
+	refreshBehaviors, _ := refresh["behaviors"].([]any)
+	refreshBehavior, _ := refreshBehaviors[0].(map[string]any)
+	refreshValue, _ := refreshBehavior["value"].(map[string]any)
+	if refreshValue["action"] != CardActionRefreshAgents {
+		t.Errorf("refresh callback value = %+v", refreshValue)
 	}
 	if !strings.Contains(raw, "第一个 Agent") || !strings.Contains(raw, "第二个 Agent") {
 		t.Errorf("agent descriptions missing from card: %s", raw)
@@ -117,6 +128,32 @@ func TestHandleCardActionRejectsUnavailableAgent(t *testing.T) {
 	}
 	if _, err := f.convs.GetBinding(ctx, "la_1", "oc_p2p_1"); err == nil {
 		t.Fatal("binding must not be written for an unavailable agent")
+	}
+}
+
+func TestHandleCardActionRefreshesAgents(t *testing.T) {
+	ctx := context.Background()
+	f := newHandlerFixture(t, nil)
+	if err := f.convs.SetBindingAgent(ctx, "la_1", "oc_p2p_1", "u_ou_user_1", "ag_2"); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := f.h.HandleCardAction(ctx, f.rt, CardAction{
+		OpenID: "ou_user_1",
+		ChatID: "oc_p2p_1",
+		Action: CardActionRefreshAgents,
+	})
+	if err != nil {
+		t.Fatalf("HandleCardAction: %v", err)
+	}
+	if resp == nil || resp.ToastType != "success" || !strings.Contains(resp.Toast, "已刷新") {
+		t.Fatalf("response = %+v", resp)
+	}
+	if !strings.Contains(resp.CardJSON, "✓ Writer Bot") {
+		t.Fatalf("refreshed card lost the current binding: %s", resp.CardJSON)
+	}
+	binding, err := f.convs.GetBinding(ctx, "la_1", "oc_p2p_1")
+	if err != nil || binding.AgentID != "ag_2" {
+		t.Fatalf("refresh must not change the binding: %+v err=%v", binding, err)
 	}
 }
 
