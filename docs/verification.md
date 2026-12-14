@@ -852,18 +852,19 @@ manifests now carry that tag; `90-verify-a2a-hub.sh` expects it too).
 | Backup | `.data/pg-backups/a2a_hub-prod-pre-usage-20261213-235736.dump` |
 | Rollback | previous image `b6aa48e` is still in the registry; schema additions are additive (0003–0005 only add tables/columns/indexes) |
 
-### 生产飞书登录超时修复 (2026-12-14)
+### 生产飞书登录 `token_exchange_failed` 修复 (2026-12-14)
 
-`http://10.82.57.49:30094` 的飞书登录报 `token_exchange_failed`，审计详情是
-`Post "https://accounts.feishu.cn/oauth/v3/token": context deadline exceeded
-(Client.Timeout exceeded while awaiting headers)`。实测该端点对真实应用
-`cli_aa2d23cf78f81bc6` 的响应约 **10.2s**（HTTP/2，400 invalid_grant），而
-`internal/auth` 的客户端超时正好是 10s。修复：`larkHTTPTimeout` 提到 30s
-（commit `965b145`），重新构建/推送/滚动生产。
+`http://10.82.57.49:30094` 的飞书登录报 `token_exchange_failed`。第一次把
+`internal/auth` 客户端的 10s 超时提到 30s（`965b145`），但复测仍在 30s
+超时。用真实应用凭据探针确认：`accounts.feishu.cn/oauth/v3/token` 对真实
+应用连续 >25s 无响应，而同样表单发到
+`open.feishu.cn/open-apis/authen/v2/oauth/token` 约 **0.1–0.2s** 就返回
+`invalid_grant`。因此把 `LarkTokenURL` 切到 v2 端点（`1cd4f02`），保留原有
+表单请求和响应解析。
 
 | check | evidence |
 |---|---|
-| 发布 | `10.82.64.172:5000/ops/a2a-agent-hub:965b145`；`/api/auth/config` 返回 `965b145` |
+| 发布 | `10.82.64.172:5000/ops/a2a-agent-hub:1cd4f02`；`/api/auth/config` 返回 `1cd4f02` |
 | 验收 | `90-verify-a2a-hub.sh` **PASS=26 FAIL=0**；pod ready、0 重启 |
-| 复现证据 | 真实 app_id/secret + 一次性 code 的探针请求 ~10.18s 返回；10s 客户端超时刚好截断 |
+| 端点对比 | v3 `accounts.feishu.cn` >25s 超时；v2 `open.feishu.cn/open-apis/authen/v2/oauth/token` ~0.2s |
 | 复测 | 需用新的一次性 code 重新点飞书登录（旧回调的 state/code 已失效） |
