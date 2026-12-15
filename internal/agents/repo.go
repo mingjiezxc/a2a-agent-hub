@@ -21,7 +21,7 @@ var ErrNotFound = apperr.NotFound("Agent 不存在")
 var ErrSourceConflict = errors.New("agent is already owned by another source")
 
 const agentColumns = `a.id, a.name, a.description, a.url, a.card_url, a.card_json, a.protocol_version,
-	a.transport, a.status, a.status_detail, a.access_mode, a.auth_type, a.auth_header_name, a.auth_secret_enc,
+	a.transport, a.status, a.status_detail, a.access_mode, a.a2a_cli_enabled, a.auth_type, a.auth_header_name, a.auth_secret_enc,
 	a.source_id, a.source_ref, a.source_state, a.source_meta,
 	COALESCE(s.name, ''), COALESCE(s.kind, ''), COALESCE(s.cluster_id, ''),
 	a.created_by, a.created_at, a.updated_at, a.last_checked_at`
@@ -154,6 +154,20 @@ func (r *repo) update(ctx context.Context, a domain.Agent) error {
 	return nil
 }
 
+// setA2ACLIEnabled toggles the inbound a2a CLI switch without touching the
+// card/auth metadata. The admin endpoint owns the audit entry.
+func (r *repo) setA2ACLIEnabled(ctx context.Context, id string, enabled bool, now time.Time) error {
+	res, err := r.db.ExecContext(ctx, `UPDATE agents SET a2a_cli_enabled = ?, updated_at = ? WHERE id = ?`,
+		enabled, domain.MS(now), id)
+	if err != nil {
+		return fmt.Errorf("update agent a2a cli flag: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // updateSourceLink writes the discovery link of an agent. It is the only
 // writer of source_* columns; update() intentionally leaves them untouched so
 // a manual PATCH cannot clobber the kagent association.
@@ -247,7 +261,8 @@ func scanAgent(row scanner) (domain.Agent, error) {
 	)
 	err := row.Scan(
 		&a.ID, &a.Name, &a.Description, &a.URL, &a.CardURL, &a.CardJSON, &a.ProtocolVersion,
-		&a.Transport, &a.Status, &a.StatusDetail, &a.AccessMode, &a.AuthType, &a.AuthHeaderName, &a.AuthSecretEnc,
+		&a.Transport, &a.Status, &a.StatusDetail, &a.AccessMode, &a.A2ACLIEnabled,
+		&a.AuthType, &a.AuthHeaderName, &a.AuthSecretEnc,
 		&sourceID, &a.SourceRef, &a.SourceState, &a.SourceMeta, &a.SourceName, &a.SourceKind, &a.SourceClusterID,
 		&createdBy, &createdAt, &updatedAt, &lastCheckedAt,
 	)

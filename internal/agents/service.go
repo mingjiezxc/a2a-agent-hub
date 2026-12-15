@@ -106,6 +106,64 @@ type UpdateInput struct {
 	Auth        *AuthInput `json:"auth"`
 }
 
+// A2ACLIInput is the PUT /api/agents/{id}/a2a-cli payload.
+type A2ACLIInput struct {
+	Enabled *bool `json:"enabled"`
+}
+
+// A2ACLIConfig is the admin view of an agent's inbound a2a CLI endpoint.
+type A2ACLIConfig struct {
+	Enabled        bool     `json:"enabled"`
+	CardURL        string   `json:"card_url"`
+	RPCURL         string   `json:"rpc_url"`
+	RequiredScopes []string `json:"required_scopes"`
+}
+
+// a2aCLIRequiredScopes are the existing PAT scopes needed by a2a CLI calls.
+var a2aCLIRequiredScopes = []string{
+	domain.ScopeAgentsRead,
+	domain.ScopeChatWrite,
+	domain.ScopeTasksRead,
+}
+
+// A2ACLIConfig returns the endpoint URLs and current switch for one agent.
+func (s *Service) A2ACLIConfig(ctx context.Context, id string) (A2ACLIConfig, error) {
+	agent, err := s.Get(ctx, id)
+	if err != nil {
+		return A2ACLIConfig{}, err
+	}
+	base := ""
+	if s.config != nil {
+		base = strings.TrimRight(s.config.PublicBaseURL, "/")
+	}
+	escaped := url.PathEscape(agent.ID)
+	return A2ACLIConfig{
+		Enabled:        agent.A2ACLIEnabled,
+		CardURL:        base + "/a2a/agents/" + escaped + "/.well-known/agent-card.json",
+		RPCURL:         base + "/a2a/agents/" + escaped + "/rpc",
+		RequiredScopes: append([]string(nil), a2aCLIRequiredScopes...),
+	}, nil
+}
+
+// SetA2ACLIEnabled toggles the inbound endpoint without re-resolving the card.
+func (s *Service) SetA2ACLIEnabled(ctx context.Context, actor Actor, id string, enabled bool) (*domain.Agent, error) {
+	agent, err := s.repo.get(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	now := s.nowFunc()
+	if err := s.repo.setA2ACLIEnabled(ctx, agent.ID, enabled, now); err != nil {
+		return nil, err
+	}
+	agent.A2ACLIEnabled = enabled
+	agent.UpdatedAt = now
+	s.record(ctx, actor, audit.ActionAgentA2ACLIUpdate, agent.ID, domain.AuditOutcomeSuccess, "", map[string]any{
+		"enabled": enabled,
+	})
+	s.invalidate(agent.ID)
+	return agent, nil
+}
+
 // List returns every registered agent, newest first.
 func (s *Service) List(ctx context.Context) ([]domain.Agent, error) {
 	return s.repo.list(ctx)

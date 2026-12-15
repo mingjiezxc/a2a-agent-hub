@@ -13,6 +13,7 @@ const (
 	SourceWeb  Source = "web"
 	SourceLark Source = "lark"
 	SourceMCP  Source = "mcp"
+	SourceA2A  Source = "a2a"
 )
 
 type State string
@@ -38,6 +39,10 @@ type Input struct {
 	ContextID string
 	// TaskID continues an interrupted/input-required A2A task.
 	TaskID string
+	// ForceNewTask suppresses the automatic continuation of an input-required
+	// conversation turn. Inbound A2A tasks use it so a new A2A task in the
+	// same context cannot accidentally resume the previous task.
+	ForceNewTask bool
 
 	// Lark metadata is set for bot-initiated turns.
 	LarkAppID     string
@@ -98,6 +103,28 @@ type ThoughtSink interface {
 // the wrapper chain.
 type SinkUnwrapper interface {
 	Unwrap() Sink
+}
+
+// TurnStartSink is an optional Sink extension notified with the Hub turn ID
+// once a turn has been registered. It lets transports keep a cancellation
+// handle for a turn that is still executing.
+type TurnStartSink interface {
+	TurnStarted(turnID, conversationID string)
+}
+
+// ResolveTurnStartSink walks SinkUnwrapper chains to find TurnStartSink.
+func ResolveTurnStartSink(s Sink) (TurnStartSink, bool) {
+	for depth := 0; s != nil && depth < 16; depth++ {
+		if started, ok := s.(TurnStartSink); ok {
+			return started, true
+		}
+		unwrapper, ok := s.(SinkUnwrapper)
+		if !ok {
+			return nil, false
+		}
+		s = unwrapper.Unwrap()
+	}
+	return nil, false
 }
 
 // ResolveThoughtSink walks SinkUnwrapper chains and returns the first sink that

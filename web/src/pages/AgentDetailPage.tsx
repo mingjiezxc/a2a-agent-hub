@@ -22,6 +22,7 @@ import { agentSourceBadge, agentStatus, authTypeLabel, toolSource } from '../lib
 import { kubeAssociationPath } from '../lib/kube'
 import { useCurrentUser } from '../hooks/use-me'
 import { AgentAccessPanel } from '../components/agents/AgentAccessPanel'
+import { A2ACLIPanel } from '../components/agents/A2ACLIPanel'
 import { AgentDialog } from '../components/agents/AgentDialog'
 import { McpServersPanel } from '../components/agents/McpServersPanel'
 import { KagentPanel } from '../components/kagent/KagentPanel'
@@ -263,6 +264,7 @@ export default function AgentDetailPage() {
           ) : null}
           {isAdmin && agent.source ? <TabsTrigger value="kagent">Kagent</TabsTrigger> : null}
           {isAdmin ? <TabsTrigger value="access">访问控制</TabsTrigger> : null}
+          {isAdmin ? <TabsTrigger value="a2a-cli">A2A CLI</TabsTrigger> : null}
         </TabsList>
 
         <TabsContent value="overview" className="mt-4">
@@ -474,6 +476,12 @@ export default function AgentDetailPage() {
         {isAdmin ? (
           <TabsContent value="access" className="mt-4">
             <AgentAccessPanel agentId={agentId} />
+          </TabsContent>
+        ) : null}
+
+        {isAdmin ? (
+          <TabsContent value="a2a-cli" className="mt-4">
+            <A2ACLIPanel key={agentId} agentId={agentId} agentStatus={agent.status} />
           </TabsContent>
         ) : null}
       </Tabs>

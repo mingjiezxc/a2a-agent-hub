@@ -16,6 +16,7 @@ const (
 	ActionAgentDelete           = "agent.delete"
 	ActionAgentRefresh          = "agent.refresh"
 	ActionAgentAccessUpdate     = "agent.access.update"
+	ActionAgentA2ACLIUpdate     = "agent.a2a_cli.update"
 	ActionAgentSourceCreate     = "agent_source.create"
 	ActionAgentSourceUpdate     = "agent_source.update"
 	ActionAgentSourceDelete     = "agent_source.delete"

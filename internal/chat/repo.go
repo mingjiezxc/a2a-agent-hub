@@ -150,6 +150,20 @@ func (r *repo) updateConversation(ctx context.Context, c domain.Conversation) er
 	return nil
 }
 
+// clearConversationTask clears the resumable task binding only when it still
+// matches the caller's expected task. A concurrent turn that rebound the
+// conversation is never overwritten.
+func (r *repo) clearConversationTask(ctx context.Context, userID, agentID, conversationID, taskID string, now time.Time) (bool, error) {
+	res, err := r.db.ExecContext(ctx, `UPDATE conversations SET task_id = '', updated_at = ?
+		WHERE id = ? AND user_id = ? AND agent_id = ? AND task_id = ?`,
+		domain.MS(now), conversationID, userID, agentID, taskID)
+	if err != nil {
+		return false, fmt.Errorf("clear conversation task binding: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
 func (r *repo) deleteConversation(ctx context.Context, id string) error {
 	res, err := r.db.ExecContext(ctx, `DELETE FROM conversations WHERE id = ?`, id)
 	if err != nil {

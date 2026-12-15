@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/mingjiezxc/a2a-agent-hub/internal/a2a"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/a2ainbound"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/agents"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/apperr"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/audit"
@@ -140,6 +141,10 @@ func run() error {
 	})
 	credSvc := credentials.New(sqlDB, authSvc, auditSvc)
 	agentCatalog := wiring.AgentCatalog{Agents: agentSvc}
+	a2aInbound := a2ainbound.New(a2ainbound.Deps{
+		DB: sqlDB, Agents: agentSvc, Chat: chatSvc, Credentials: credSvc,
+		PublicBaseURL: cfg.PublicBaseURL, Logger: log,
+	})
 
 	upstreamSvc := mcp.NewUpstreamService(mcp.UpstreamOptions{
 		DB: sqlDB, Box: box, Cfg: cfg, Agents: agentSvc, Logger: log, Version: version,
@@ -205,6 +210,7 @@ func run() error {
 	usageSvc.Register(mux)
 	mcpGateway.Register(mux)
 	mux.Handle("/mcp", mcpGateway.Handler())
+	a2aInbound.Register(mux)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, apperr.NotFound("接口不存在"))
 	})
@@ -223,6 +229,8 @@ func run() error {
 		httpx.RateRule{Method: http.MethodGet, Prefix: "/api/auth/lark/start", PerMinute: 20, Burst: 10},
 		httpx.RateRule{Method: http.MethodGet, Prefix: "/api/auth/lark/callback", PerMinute: 30, Burst: 10},
 		httpx.RateRule{Method: http.MethodPost, Prefix: "/mcp", PerMinute: 120, Burst: 30},
+		httpx.RateRule{Method: http.MethodPost, Prefix: "/a2a/", PerMinute: 120, Burst: 30},
+		httpx.RateRule{Method: http.MethodGet, Prefix: "/a2a/", PerMinute: 120, Burst: 30},
 	)
 
 	handler := httpx.Chain(mux,
@@ -271,7 +279,13 @@ func run() error {
 	if err := chatSvc.Shutdown(cancelCtx); err != nil {
 		log.Warn("cancel running turns during shutdown failed", "err", err)
 	}
-	return <-shutdownDone
+	srvErr := <-shutdownDone
+	a2aShutdownCtx, a2aShutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer a2aShutdownCancel()
+	if err := a2aInbound.Shutdown(a2aShutdownCtx); err != nil {
+		log.Warn("drain inbound a2a executions during shutdown failed", "err", err)
+	}
+	return srvErr
 }
 
 // runMaintenance prunes expired OAuth state and revoked/expired sessions once

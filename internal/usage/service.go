@@ -79,7 +79,7 @@ func (s *Service) RecordTool(ctx context.Context, t domain.ToolCall) error {
 
 func normalizeSource(src string) string {
 	switch src {
-	case domain.SourceWeb, domain.SourceLark, domain.SourceMCP:
+	case domain.SourceWeb, domain.SourceLark, domain.SourceMCP, domain.SourceA2A:
 		return src
 	default:
 		return domain.SourceWeb

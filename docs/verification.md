@@ -1032,3 +1032,24 @@ Kagent UI 的 Schedules 页面完成。
 | 验收失败说明 | 唯一 FAIL 为 Lark 应用绑定 Agent 数期望 7 实际 4；审计日志显示 `lark_app.update` 由用户在 2026-12-15 16:34:08 完成，早于本次 17:10 发布，非本次发布引入；未修改生产绑定数据 |
 | 回滚 | 上一镜像 `ff41913` 仍在 ops registry；清单备份 `40-workloads.yaml.bak-20261215-170949`、`50-seed-job.yaml.bak-20261215-170949`、`90-verify-a2a-hub.sh.bak-20261215-170949`；回滚改 tag + `kubectl apply`，无数据库迁移 |
 | 未重跑 | 浏览器 E2E 未重跑；生产静态页面与 401 路由已实测 |
+
+## 入站 A2A CLI 接入（2026-12-15）
+
+结论：Hub 新增按 Agent 开关的入站 A2A v1.0 JSON-RPC 入口（`/a2a/agents/{id}/...`），
+`a2a` CLI 使用 PAT 可完成 Card、发送/流式/异步、任务查询/取消/订阅与
+`INPUT_REQUIRED` 续聊；发送仍走 `chat.Service`，会话来源为 `a2a`，任务持久化在
+`a2a_tasks` 并按用户与 Agent 隔离。管理端在 Agent 详情「A2A CLI」标签页配置，
+设置页展示统一接入说明。
+
+| check | evidence |
+|---|---|
+| 数据与迁移 | `0009_a2a_cli.sql` 增加 `agents.a2a_cli_enabled`、`a2a_tasks`（含上游 task/context 列与级联外键），并把会话/用量的 `source` 约束扩展到 `a2a`；`go test ./...` 中 PostgreSQL 迁移与全量业务测试通过 |
+| 协议与权限 | `internal/a2ainbound` 覆盖 Card 内容、HTTP 401/403/404 矩阵、scope 校验、令牌 Agent 范围、Agent ACL、任务跨用户/跨 Agent 隔离（含 `GetTask`/`ListTasks`/`SubscribeToTask`）、删除会话级联、分页过滤 |
+| 任务生命周期 | 覆盖同步发送、流式、异步返回、取消、`INPUT_REQUIRED` 续聊、上游 task/context 精确恢复、重启后任务查询、重启后陈旧 `WORKING` 续聊明确失败、关闭流程取消并等待异步执行收尾、4 MiB JSON-RPC 请求体上限 |
+| 真实链路 | `TestInboundThroughRealChatService` 使用真实 `agents.Service` + `chat.Service` + 上游 A2A fixture：发送/续聊/取消输入等待任务后清除会话绑定并新开任务；`TestOfficialA2ACLI` 用本机 `a2a 0.5.0` 实测 card、send（含默认文本与流式输出）、task list/get 和 `--task-id` 续聊 |
+| Go | `go test ./...` 全包通过；`go test -race ./internal/a2ainbound ./internal/chat ./internal/agents` 通过；`go vet ./...` 干净；`go build ./...` 通过 |
+| 前端 | `cd web && pnpm test` **26 files / 118 tests passed**；`pnpm typecheck`、`pnpm lint`、`pnpm build` 通过；新增 `A2ACLIPanel.test.tsx` 与设置页说明断言 |
+| 独立评审 | 后端+协议子代理只读评审发现 7 项（高：`SubscribeToTask` 跨用户实时订阅泄漏；中：`INPUT_REQUIRED` 取消未清上游/绑定、重启后非 `input_required` 误续、异步任务关闭竞态、RPC 无体积/并发/速率限制；低：scope 失败 HTTP 语义文档不一致、续聊上游 context 未持久化），均已修复并补测试；仅保留发送幂等、单实例内存映射与任务全量历史 payload 等记录在案的非阻塞风险 |
+| OCR | 两轮 `/usr/local/bin/ocr review` 均以 `effort=low` 运行：首轮 session `479e56b0-7565-457e-a312-219a2ce94a79` 20 files / 11 findings（`SubscribeToTask` 跨租户、取消绑定竞态、store 更新未按用户/Agent 限定、SQL 分页与迁移锁、登记重复、scope 文档等）；修复后复核 session `50870a69-3c1b-4a23-975c-b3124e15fa20` 21 files / 5 findings（shutdown 与 register 竞态、取消旧任务时绑定已变仍须取消上游、3 项 low UI）。两轮 findings 均已修复；关键路径补了测试（shutdown、binding-moved 取消、跨用户订阅/取消、body 上限、UI 提示等），未再整轮重跑。OCR 的 review 结果完整输出，但 session 落盘因 `/root/workspace/.ocr-home` 只读报 `finalize session: ... read-only file system`（环境/工具层），非代码 finding；同一路径的 `peak.log` 只读告警同样为环境问题 |
+| 文档 | `README.md`、`docs/api-contract.md`、`docs/page-audit.md` 与新增 `docs/a2a-cli.md` 已更新 |
+| 未部署 | 未构建/发布新镜像，未改生产/测试环境部署；浏览器 E2E 未重跑（新增 UI 由 Vitest 与构建覆盖） |

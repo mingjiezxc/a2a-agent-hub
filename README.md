@@ -21,6 +21,12 @@ MCP clients ──┘        │                  └─ upstream MCP tools
   Path-based endpoints (for example kagent `/agents/<ns>/<name>`) are
   auto-completed with `/.well-known/agent-card.json`; supply the agent's
   Bearer key when the gateway requires one.
+- **Inbound A2A CLI** — admins can opt individual agents into an A2A v1.0
+  JSON-RPC endpoint from **Agents → A2A CLI** and use the official `a2a` CLI
+  with a personal token. Sends run through the Hub chat pipeline (history,
+  source `a2a`, usage, observability, cancellation); tasks are persisted and
+  scoped per user/agent. See [docs/a2a-cli.md](docs/a2a-cli.md) for commands,
+  required scopes and limits.
 - **Kube Admin multi-cluster** — admins manage the built-in in-cluster connection
   plus external clusters added on the `/kube/clusters` page (config.yaml /
   kubeconfig or API Server + Token; credentials encrypted at rest and

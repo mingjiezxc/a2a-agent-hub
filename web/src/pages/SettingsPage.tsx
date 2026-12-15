@@ -13,6 +13,7 @@ import {
   Settings as SettingsIcon,
   ShieldCheck,
   Sun,
+  Terminal,
 } from 'lucide-react'
 import { apiRequest, describeApiError, toApiError } from '../lib/api'
 import { absoluteURL, defaultGrafanaBaseURL, normalizeBaseURL, setGrafanaBaseURL } from '../lib/local-config'
@@ -125,6 +126,7 @@ export default function SettingsPage() {
 
   const user = me?.user
   const mcpEndpoint = absoluteURL('/mcp')
+  const a2aCardTemplate = `${absoluteURL('/a2a/agents')}/<agent-id>/.well-known/agent-card.json`
   const envGrafana = defaultGrafanaBaseURL()
   const healthDetail = healthQuery.isError ? toApiError(healthQuery.error).message : healthQuery.data?.status === 'ok' ? 'GET /healthz · 正常' : 'GET /healthz'
   const readyDetail = readyQuery.isError ? toApiError(readyQuery.error).message : readyQuery.data?.status === 'ok' ? 'GET /readyz · 数据库可用' : 'GET /readyz'
@@ -150,7 +152,7 @@ export default function SettingsPage() {
     <PageScroll>
       <PageHeader
         title="设置"
-        description="账号信息、运行状态、MCP 接入与本地可观测性偏好。"
+        description="账号信息、运行状态、MCP 与 A2A CLI 接入，以及本地可观测性偏好。"
         actions={
           <Button
             variant="secondary"
@@ -264,6 +266,47 @@ export default function SettingsPage() {
               在「访问令牌」中创建带 <code className="font-mono">mcp:tools</code> 权限的令牌。核心工具包括
               list_agents、get_agent_card、send_message、get_task 与 cancel_task。
             </p>
+          </div>
+        </Card>
+
+        <Card className="p-4">
+          <SectionHeader
+            title="A2A CLI 接入"
+            description="把已开放的 Agent 作为 A2A 服务端接入官方 a2a CLI。"
+            icon={Terminal}
+          />
+          <div className="mt-3 space-y-3">
+            <div>
+              <p className="text-xs text-subtle">Agent Card URL 模板（按当前控制台地址）</p>
+              <div className="mt-1">
+                <CopyableValue
+                  value={a2aCardTemplate}
+                  label="复制 Agent Card URL 模板"
+                  size="md"
+                />
+              </div>
+            </div>
+            <div>
+              <p className="text-xs text-subtle">认证 Header</p>
+              <pre className="token-value mt-1 overflow-x-auto px-3 py-2 text-xs">
+{`Authorization: Bearer ahub_<prefix>_<secret>`}
+              </pre>
+            </div>
+            <p className="text-xs leading-5 text-muted">
+              在「Agents → 详情 → A2A CLI」为需要开放的 Agent 打开开关。令牌需包含{' '}
+              <code className="font-mono">agents:read</code>、<code className="font-mono">chat:write</code>、
+              <code className="font-mono">tasks:read</code>，并继续受 Agent ACL 与令牌的 Agent 范围限制。
+            </p>
+            <p className="text-xs leading-5 text-subtle">
+              实际地址由服务端 <code className="font-mono">PUBLIC_BASE_URL</code> 生成；请以 Agent 的 A2A CLI
+              标签页显示的 Card URL 为准。
+            </p>
+            <Link
+              to="/agents"
+              className="inline-flex items-center gap-1 text-xs text-accent hover:text-accent-strong"
+            >
+              选择要开放的 Agent
+            </Link>
           </div>
         </Card>
 

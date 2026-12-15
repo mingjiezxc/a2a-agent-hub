@@ -74,6 +74,10 @@ describe('SettingsPage identity fields', () => {
     expect(screen.getByText('ou_lark_user_1')).toBeInTheDocument()
     expect(screen.queryByText('飞书 Open ID')).not.toBeInTheDocument()
     expect(screen.queryByText('ou_should_not_render')).not.toBeInTheDocument()
+    expect(screen.getByText('A2A CLI 接入')).toBeInTheDocument()
+    expect(
+      screen.getByText(/\/a2a\/agents\/<agent-id>\/\.well-known\/agent-card\.json$/),
+    ).toBeInTheDocument()
   })
 
   it('falls back to an em dash when the identity fields are absent', async () => {

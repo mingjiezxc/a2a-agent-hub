@@ -1,13 +1,13 @@
 # 控制台页面核验矩阵
 
 > 范围：`web/` 控制台全部路由与主要交互。本文件记录**当前已实现能力、后端 API、权限、自动化覆盖**以及已知 P2 缺口。
-> 状态：T18（2026-12-10）基线，叠加 2026-12-15 的 Kube Admin 多集群更新（`0008_kube_clusters`、cluster-scoped API、`/kube/clusters` 与 cluster 选择器）。T18 时的完整 `E2E_UI=1 pnpm test` 为 **37 passed (35.4s)**（hub API 14 例、console 11 例），多集群更新后尚未重跑 E2E；Web 单测当前为 **25 文件 / 115 用例通过**（2026-12-15，含 kagent 定时任务只读视图）。
+> 状态：T18（2026-12-10）基线，叠加 2026-12-15 的 Kube Admin 多集群更新与入站 A2A CLI 接入（`0009_a2a_cli`、`/a2a/*`、`/api/agents/{id}/a2a-cli`）。T18 时的完整 `E2E_UI=1 pnpm test` 为 **37 passed (35.4s)**（hub API 14 例、console 11 例），多集群与 A2A CLI 更新后尚未重跑 E2E；Web 单测当前为 **26 文件 / 118 用例通过**（2026-12-15，含 A2A CLI 面板与设置页说明卡）。
 
 ## 1. 环境与命令
 
 | 项 | 命令 | 状态 |
 |---|---|---|
-| 组件/单元测试 | `cd web && pnpm test` | ✅ 25 文件 / 115 用例通过（2026-12-15） |
+| 组件/单元测试 | `cd web && pnpm test` | ✅ 26 文件 / 118 用例通过（2026-12-15） |
 | 类型检查 | `cd web && pnpm typecheck` | ✅ `tsc -b` 无错误 |
 | 代码规范 | `cd web && pnpm lint` | ✅ ESLint 0 error / 0 warning |
 | 页面 e2e（需浏览器 + 后端） | `make web` + `cd e2e && E2E_UI=1 pnpm test` | T18 基线 37 passed（35.4s）；2026-12-15 多集群更新新增 `/kube/clusters` 路由用例后尚未重跑 |
@@ -21,7 +21,7 @@
 | `/login` | 飞书 OAuth 启动、开发登录、错误/过期提示 | `GET /api/auth/config`、`POST /api/auth/dev-login`、`GET /api/auth/lark/start` | 公开 | `App.test`（未登录跳转/登录页）、`console.spec`（未登录守卫 + 无 console 错误） | — |
 | `/` 对话 | Agent 选择、发送/流式回复、停止/取消、会话新建/**重命名**/删除、撤销访问提示、空态文案 | `GET /api/agents`；`GET/POST /api/conversations`；`GET/PATCH/DELETE /api/conversations/{id}`；`POST /api/conversations/{id}/turns`；`POST /api/turns/{id}/cancel` | 成员（管理员额外看到受限 Agent） | `App.test`；`ConversationPanel.test`（重命名 5 例）；`AgentAccessPanel.test`（撤销提示/空态/无可用 Agent）；`console.spec`（发送/重命名/删除） | 重命名仅行内键盘（Enter 保存 / Esc 取消）；P2：双击标题、右键菜单、移动端长按。成员被撤销时的 banner/禁发是成员视角（管理员 ACL 放行），浏览器 e2e 不造 member 会话，由 `AgentAccessPanel.test` + Go chat 403 测试覆盖 |
 | `/agents` | 列表、搜索、状态筛选、新增、编辑、刷新卡片、删除、**受限徽标** | `GET/POST /api/agents`；`PATCH/DELETE /api/agents/{id}`；`POST /api/agents/{id}/refresh` | 读取：成员；增删改：管理员 | `console.spec`（Agents 增删改 + 受限徽标）；受限徽标另有 `AgentAccessPanel.test` 覆盖 | — |
-| `/agents/:id` | 概览/技能/接口/原始 Card/能力；MCP Servers 增删改、刷新缓存；**访问控制 tab（管理员）** | `GET /api/agents/{id}`；`GET/POST /api/agents/{id}/mcp-servers`；`PATCH/DELETE /api/mcp-servers/{id}`；`POST /api/mcp-servers/{id}/refresh`；`GET/PUT /api/agents/{id}/access` | 详情读取：成员；MCP/访问控制：管理员 | `McpServersPanel.test`（编辑 2 例）；`AgentAccessPanel.test`（面板 7 例，含组白/黑名单、组在名单间移动、组目录无匹配提示）；`console.spec` 访问控制 tab（切 restricted → 加白名单 → `PUT …/access` 200 + toast → Agents 列表「受限」徽标） | MCP Headers 只能覆盖、不能显式清空（P2：新增“清除 Headers”动作） |
+| `/agents/:id` | 概览/技能/接口/原始 Card/能力；MCP Servers 增删改、刷新缓存；**访问控制 tab**；**A2A CLI tab（管理员）：按 Agent 开关、Card/RPC URL、所需 scope 与命令示例** | `GET /api/agents/{id}`；`GET/POST /api/agents/{id}/mcp-servers`；`PATCH/DELETE /api/mcp-servers/{id}`；`POST /api/mcp-servers/{id}/refresh`；`GET/PUT /api/agents/{id}/access`；`GET/PUT /api/agents/{id}/a2a-cli` | 详情读取：成员；MCP/访问控制/A2A CLI：管理员 | `McpServersPanel.test`；`AgentAccessPanel.test`；`A2ACLIPanel.test`（开关请求、URL/命令展示、令牌占位、异常卡片提示）；`console.spec` 访问控制 tab | 入站 A2A 仅文本输入、仅 JSON-RPC；不提供 push/extended card（见 `docs/a2a-cli.md`） |
 | `/kube/clusters` | 集群连接管理（管理员）：内置集群 + 外部集群列表；添加 config.yaml（解析 context、多选、可改名称、共用命名空间）或 API + Token（候选测试）；编辑名称/发现与写入命名空间、轮换凭据（必须先测试新凭据）；测试连接；内置或有关联的集群禁删；凭据只写不回显 | `GET/POST /api/kube/clusters`；`POST /api/kube/clusters/test`；`POST /api/kube/kubeconfig/preview`；`POST /api/kube/clusters/import-kubeconfig`；`GET/PATCH/DELETE /api/kube/clusters/{clusterId}`；`POST /api/kube/clusters/{clusterId}/test` | 管理员（AdminGate） | `KubeClustersPage.test`（列表/命名空间语义、Token 添加与候选测试、config.yaml 多 context 导入、Token/kubeconfig 轮换测试、删除保护）；`internal/kubecluster` 测试（加密、轮换、原子导入、删除） | kubeconfig 仅支持静态 Token/客户端证书子集；连接测试只验证可达性与凭据，不验证 CRD/命名空间 RBAC |
 | `/kube` | Kube Admin 总览与关联（管理员）：集群选择器（`?cluster=`，单集群自动选中、多集群必须选择、过期 id 提示）、自动发现 kagent/agentgateway 候选、一键/确认关联、关联列表、同步/解除、不可用/只读提示；外部集群 Kagent Controller URL 需填写/确认 | `GET /api/kube/clusters/{clusterId}/overview`；`GET /api/kube/clusters/{clusterId}/discovery`；`GET/POST /api/kube/clusters/{clusterId}/associations`；`GET/PATCH/DELETE /api/kube/clusters/{clusterId}/associations/{kind}/{id}`；`POST /api/kube/clusters/{clusterId}/associations/{kind}/{id}/sync` | 管理员（AdminGate）；写操作另受该集群写入 allowlist + 目标集群 RBAC | `KubeAdminPage.test`（选择/切换重置/无集群/过期选择/不可用提示）；`KubeOverviewPage.test`（cluster 作用域关联、外部集群 Controller URL 确认）；`internal/kubeadmin` 测试 | 发现依赖目标集群凭据 RBAC；关联创建不探测 controller 网络可达性；旧无作用域 `/api/kube/*` 工作区仅兼容内置集群 |
 | `/kube/associations/:kind/:id` | Kagent/Agentgateway 工作区：集群上下文、UI 只读信息、Agents、Models/Tools/Egress 或 Models/Routers/Rules/vMCP 资源编辑（spec JSON + dry-run 预览 + 接管/所有权）、kagent 定时任务（只读）、设置（外部集群可编辑 Hub 可达 Controller URL） | `/api/kube/clusters/{clusterId}/associations/*`；`/api/kube/clusters/{clusterId}/associations/{kind}/{id}/scheduled-runs`（仅 kagent，GET 只读）；`/api/kube/clusters/{clusterId}/catalog/{type}`；`/api/kube/clusters/{clusterId}/resources/{type}/*` | 管理员；写操作另受当前集群写入 allowlist + 目标集群 RBAC；定时任务读取仅受 controller gRPC/创建者权限约束 | `KubeAssociationPage.test`（集群上下文、外部 Controller URL 保存、只读提示、定时任务只读列表/错误提示）；`internal/kubeadmin` 测试（发现、关联、所有权、router parentRefs、跨集群隔离、定时任务只读与集群隔离）；`internal/kagent/scheduled` 测试（gRPC 分页/字段映射/错误分类） | 复杂 CR spec 使用受控字段的 JSON 输入，非表单化嵌套编辑器；跨集群关联 id 返回 404；kagent 定时任务只展示，配置在 Kagent UI |
@@ -33,12 +33,12 @@
 | `/users` | 用户列表（角色/状态/最近登录）、升/降角色、禁用/启用、本人保护、最后管理员保护 | `GET /api/users`；`PATCH /api/users/{id}` | 管理员（`AdminGate`） | `UsersPage.test`（5 例：渲染与本人保护、升角色、禁用确认、启用、最后管理员 400）；`hub.spec` 用户管理 API 用例 | 列表上限 500、无分页；不提供删除用户 |
 | `/audit` | 动作/结果/操作者/日期筛选、分页、详情展开、CSV 导出 | `GET /api/audit`；`GET /api/audit/export.csv` | 管理员（`AdminGate`） | `AuditFilterBar.test`（2 例）；`console.spec`（筛选 + CSV href 携带筛选） | 筛选/分页未写入 URL 深链接（P2） |
 | `/observability` | 时间范围预设、Agent/用户筛选、KPI、按 Agent/工具/用户聚合、事件表 | `GET /api/usage/summary`；`GET /api/usage/events` | 成员（服务端按权限过滤） | `console.spec`（预设切换 + 聚合区渲染） | 事件游标未写入 URL（P2） |
-| `/settings` | 账号信息、版本与健康（`/healthz`、`/readyz`）、MCP 接入片段、Grafana 地址（本地配置）、主题切换、快捷入口 | `GET /api/me`、`GET /healthz`、`GET /readyz` | 成员 | `console.spec`（主题切换 + 健康区） | Grafana 基础地址仅存浏览器本地，缺服务端下发（P2） |
+| `/settings` | 账号信息、版本与健康（`/healthz`、`/readyz`）、MCP 接入片段、**A2A CLI 接入说明（Card URL 模板/认证/scope）**、Grafana 地址（本地配置）、主题切换、快捷入口 | `GET /api/me`、`GET /healthz`、`GET /readyz` | 成员 | `SettingsPage.test`（身份字段）；`console.spec`（主题切换 + 健康区） | Grafana 基础地址仅存浏览器本地，缺服务端下发（P2） |
 | `/404`（未匹配路由） | 未匹配地址回退页、返回对话 | — | 公开 | `console.spec` 路由矩阵 | — |
 
 ## 3. 审计动作标签覆盖
 
-后端契约 `internal/audit/contract.go` 共 53 个 action；前端 `web/src/lib/labels.ts` 的 `AUDIT_ACTION_OPTIONS` 已全部覆盖，审计页筛选下拉与列表标签复用同一份映射。
+后端契约 `internal/audit/contract.go` 共 54 个 action；前端 `web/src/lib/labels.ts` 的 `AUDIT_ACTION_OPTIONS` 已全部覆盖，审计页筛选下拉与列表标签复用同一份映射。
 
 | Action | 前端标签 | 触发入口 |
 |---|---|---|
@@ -57,6 +57,7 @@
 | `kube.secret.create` / `update` / `delete` | 新建/更新/删除 Secret | `/kube/config` |
 | `kube.mcp.deploy` / `update` / `delete` | 部署/更新/删除 MCP 服务 | `/kube/mcp` |
 | `agent.access.update` | 更新 Agent 访问控制 | `/agents/:id` → 访问控制 tab |
+| `agent.a2a_cli.update` | 更新 A2A CLI 接入 | `/agents/:id` → A2A CLI tab |
 | `group.create` / `update` / `delete` | 新建/更新/删除用户组 | `/groups` |
 | `user.role.update` / `user.status.update` | 修改用户角色 / 启用或禁用用户 | `/users` |
 | `lark_app.create` / `update` / `delete` | 新建/更新/删除飞书应用 | `/lark` |

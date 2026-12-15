@@ -248,6 +248,73 @@ func (s *Service) EnsureConversation(ctx context.Context, p ConversationParams) 
 	return conv, nil
 }
 
+// ResolveA2AContext binds an inbound A2A context to a Hub conversation. An
+// empty context opens a fresh a2a conversation and returns its ID; an existing
+// context must belong to the same user and agent.
+func (s *Service) ResolveA2AContext(ctx context.Context, userID, agentID, contextID string) (string, error) {
+	userID = strings.TrimSpace(userID)
+	agentID = strings.TrimSpace(agentID)
+	if userID == "" {
+		return "", apperr.Unauthorized("请先登录")
+	}
+	if agentID == "" {
+		return "", apperr.Invalid("必须指定 Agent")
+	}
+	contextID = strings.TrimSpace(contextID)
+	if contextID == "" {
+		conv, err := s.EnsureConversation(ctx, ConversationParams{
+			UserID: userID, AgentID: agentID, Source: turn.SourceA2A,
+		})
+		if err != nil {
+			return "", err
+		}
+		return conv.ID, nil
+	}
+	row, err := s.repo.getConversation(ctx, contextID)
+	if err != nil {
+		return "", err
+	}
+	if row.UserID != userID || row.AgentID != agentID {
+		return "", ErrNotFound
+	}
+	return row.ID, nil
+}
+
+// CancelA2APendingTask cancels the specific upstream task parked by an
+// input-required A2A task and clears the conversation's resumable binding only
+// when it still points at taskID. A newer task in the same conversation is
+// never canceled, while an older task remains cancelable after a newer one
+// has replaced the binding.
+func (s *Service) CancelA2APendingTask(ctx context.Context, userID, agentID, conversationID, taskID string) error {
+	userID = strings.TrimSpace(userID)
+	agentID = strings.TrimSpace(agentID)
+	conversationID = strings.TrimSpace(conversationID)
+	taskID = strings.TrimSpace(taskID)
+	if userID == "" || agentID == "" || conversationID == "" || taskID == "" {
+		return apperr.Invalid("用户、Agent、会话和任务不能为空")
+	}
+	row, err := s.repo.getConversation(ctx, conversationID)
+	if err != nil {
+		return err
+	}
+	if row.UserID != userID || row.AgentID != agentID {
+		return ErrNotFound
+	}
+	// Always cancel the specific upstream task: a newer task may have replaced
+	// the conversation's resumable binding while this older input-required
+	// task was still parked upstream. clearConversationTask only clears the
+	// binding when it still points at this task.
+	cancelCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	if _, err := s.CancelAgentTask(cancelCtx, agentID, taskID); err != nil {
+		return err
+	}
+	if _, err := s.repo.clearConversationTask(cancelCtx, userID, agentID, conversationID, taskID, s.now()); err != nil {
+		return apperr.Internal(err)
+	}
+	return nil
+}
+
 // ensureAgentAccess rejects a user without ACL access to the agent. A nil
 // Access dependency keeps the historical behavior.
 func (s *Service) ensureAgentAccess(ctx context.Context, userID, agentID string) error {
@@ -303,7 +370,7 @@ func (s *Service) begin(ctx context.Context, in turn.Input) (*turnState, error) 
 	if in.Source == "" {
 		in.Source = turn.SourceWeb
 	}
-	if in.Source != turn.SourceWeb && in.Source != turn.SourceLark && in.Source != turn.SourceMCP {
+	if in.Source != turn.SourceWeb && in.Source != turn.SourceLark && in.Source != turn.SourceMCP && in.Source != turn.SourceA2A {
 		return nil, apperr.Invalid("不支持的会话来源：" + string(in.Source))
 	}
 	s.mu.Lock()
@@ -524,7 +591,7 @@ func (s *Service) continuation(ctx context.Context, in turn.Input) (taskID, cont
 	if contextID == "" {
 		contextID = row.ContextID
 	}
-	if taskID == "" && row.TaskID != "" {
+	if taskID == "" && row.TaskID != "" && !in.ForceNewTask {
 		// Only resume a task that is waiting for input; completed tasks must
 		// start a new one.
 		if latest, err := s.latestTurn(ctx, in.ConversationID); err == nil && latest != nil &&
@@ -558,6 +625,9 @@ func (s *Service) Run(ctx context.Context, in turn.Input, sink turn.Sink) (turn.
 	st, err := s.begin(ctx, in)
 	if err != nil {
 		return turn.Result{}, err
+	}
+	if started, ok := turn.ResolveTurnStartSink(sink); ok {
+		started.TurnStarted(st.turnID, st.conversation.ID)
 	}
 	return s.execute(st, sink)
 }

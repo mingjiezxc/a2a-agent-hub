@@ -204,6 +204,15 @@ export const agentDetailSchema = agentSchema.extend({
 
 export type AgentDetail = z.infer<typeof agentDetailSchema>
 
+export const a2aCliConfigSchema = z.object({
+  enabled: boolField,
+  card_url: z.string().default(''),
+  rpc_url: z.string().default(''),
+  required_scopes: z.array(z.string()).default([]),
+})
+
+export type A2ACLIConfig = z.infer<typeof a2aCliConfigSchema>
+
 export const userSummarySchema = z.object({
   id: z.string(),
   // open_id remains for API compatibility but is no longer an identity in the UI.

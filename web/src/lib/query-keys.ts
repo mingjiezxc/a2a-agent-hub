@@ -31,6 +31,7 @@ export const queryKeys = {
   kubeMcp: (clusterId: string, namespace: string, name: string) =>
     ['kube', clusterId, 'mcp-services', namespace, name] as const,
   agentAccess: (agentId: string) => ['agents', agentId, 'access'] as const,
+  a2aCli: (agentId: string) => ['agents', agentId, 'a2a-cli'] as const,
   groups: ['groups'] as const,
   group: (id: string) => ['groups', id] as const,
   mcpServers: (agentId: string) => ['agents', agentId, 'mcp-servers'] as const,

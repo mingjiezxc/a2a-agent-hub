@@ -164,6 +164,8 @@ export function sourceLabel(source: string): string {
       return '飞书'
     case 'mcp':
       return 'MCP'
+    case 'a2a':
+      return 'A2A CLI'
     case 'dev':
       return '开发'
     default:
@@ -191,6 +193,7 @@ export const AUDIT_ACTION_OPTIONS = [
   { value: 'agent.delete', label: '删除 Agent' },
   { value: 'agent.refresh', label: '刷新 Agent 卡片' },
   { value: 'agent.access.update', label: '更新 Agent 访问控制' },
+  { value: 'agent.a2a_cli.update', label: '更新 A2A CLI 接入' },
   { value: 'agent_source.create', label: '新建 Kagent 关联' },
   { value: 'agent_source.update', label: '更新 Kagent 关联' },
   { value: 'agent_source.delete', label: '删除 Kagent 关联' },

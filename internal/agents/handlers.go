@@ -19,6 +19,8 @@ func (s *Service) Register(mux *http.ServeMux) {
 	mux.Handle("POST /api/agents/{id}/refresh", auth.RequireAdmin(http.HandlerFunc(s.handleRefresh)))
 	mux.Handle("GET /api/agents/{id}/access", auth.RequireAdmin(http.HandlerFunc(s.handleAccessGet)))
 	mux.Handle("PUT /api/agents/{id}/access", auth.RequireAdmin(http.HandlerFunc(s.handleAccessPut)))
+	mux.Handle("GET /api/agents/{id}/a2a-cli", auth.RequireAdmin(http.HandlerFunc(s.handleA2ACLIGet)))
+	mux.Handle("PUT /api/agents/{id}/a2a-cli", auth.RequireAdmin(http.HandlerFunc(s.handleA2ACLIPut)))
 }
 
 func (s *Service) actor(r *http.Request) (Actor, error) {
@@ -87,6 +89,42 @@ func (s *Service) handleGet(w http.ResponseWriter, r *http.Request) {
 		dto.Kagent = nil
 	}
 	httpx.WriteJSON(w, http.StatusOK, dto, "ok", httpx.TraceID(ctx))
+}
+
+func (s *Service) handleA2ACLIGet(w http.ResponseWriter, r *http.Request) {
+	cfg, err := s.A2ACLIConfig(r.Context(), r.PathValue("id"))
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, cfg, "ok", httpx.TraceID(r.Context()))
+}
+
+func (s *Service) handleA2ACLIPut(w http.ResponseWriter, r *http.Request) {
+	actor, err := s.actor(r)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	var in A2ACLIInput
+	if err := httpx.DecodeJSON(w, r, &in, 1<<20); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	if in.Enabled == nil {
+		httpx.WriteError(w, r, apperr.Invalid("enabled 不能为空"))
+		return
+	}
+	if _, err := s.SetA2ACLIEnabled(r.Context(), actor, r.PathValue("id"), *in.Enabled); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	cfg, err := s.A2ACLIConfig(r.Context(), r.PathValue("id"))
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, cfg, "ok", httpx.TraceID(r.Context()))
 }
 
 func (s *Service) handleAccessGet(w http.ResponseWriter, r *http.Request) {

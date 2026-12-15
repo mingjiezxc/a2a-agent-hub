@@ -657,6 +657,47 @@ passed through unchanged.
 Errors use MCP `isError: true` plus text; auth failures return HTTP 401/403
 with no JSON-RPC result.
 
+## Inbound A2A CLI endpoint
+
+Each opted-in agent exposes:
+
+- `GET /a2a/agents/{id}/.well-known/agent-card.json` — authenticated Agent Card
+  (A2A v1.0, JSON-RPC interface only, `streaming=true`, no push notifications
+  or extended card).
+- `POST /a2a/agents/{id}/rpc` — A2A JSON-RPC methods `SendMessage`,
+  `SendStreamingMessage`, `GetTask`, `ListTasks`, `CancelTask`,
+  `SubscribeToTask`. Push-config and extended-card methods are unsupported.
+
+Both endpoints require `Authorization: Bearer <PAT>` (browser cookies are not
+accepted). The token's agent range, the user's Agent ACL and the per-agent
+switch must all pass. Scope mapping: card → `agents:read`; send/stream/cancel →
+`chat:write`; get/list/subscribe → `tasks:read`. Missing/invalid tokens return
+401; token-range/ACL failures 403; a missing or disabled agent 404. A card
+request missing `agents:read` returns HTTP 403. JSON-RPC methods missing a
+required scope return a JSON-RPC `UNAUTHORIZED` error (HTTP 200) whose message
+names the missing scope.
+
+Admin endpoints:
+
+| Method | Path | Body / response |
+|---|---|---|
+| GET | `/api/agents/{id}/a2a-cli` | `{ "enabled", "card_url", "rpc_url", "required_scopes" }` |
+| PUT | `/api/agents/{id}/a2a-cli` | `{ "enabled": true\|false }`; same response; writes `agent.a2a_cli.update` audit |
+
+Switching an agent on/off is admin-only and independent of Agent PATCH (it does
+not re-resolve the card). Default is off. Protocol calls create normal Hub
+conversations with `source=a2a`, and A2A tasks are stored in `a2a_tasks` scoped
+to the calling user and agent. A2A `contextId` is the Hub conversation id.
+The upstream A2A task id and context id are kept in task metadata under
+`a2a_agent_hub` and associated DB columns so `INPUT_REQUIRED` continuation
+resumes the exact upstream task and context. Only `INPUT_REQUIRED` tasks with a
+saved upstream task id are resumable; other non-terminal tasks fail explicitly
+after a restart. Canceling an `INPUT_REQUIRED` task also cancels the upstream
+task and clears the conversation's resume binding. Task reads, lists, cancels
+and subscriptions are ownership-checked. Inbound parts must be text; file/data
+parts return invalid-params.
+See [docs/a2a-cli.md](a2a-cli.md) for the CLI workflow and limitations.
+
 ## A2A metadata convention (outbound)
 
 ```json
