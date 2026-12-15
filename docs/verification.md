@@ -989,7 +989,8 @@ ConfigMap 与 key-only Secret 管理、按 allowlist 命名空间部署 MCP Depl
 | 发布前基线 | 镜像 `10.82.64.172/ops/a2a-agent-hub:25d24f0`；`schema_migrations` 1–6；`users=1`、`agents=7`、`agent_sources=1`、`conversations=1`、`messages=4`；无 `agentgateway_sources`/`kube_clusters` 表 |
 | 发布 | 新 Pod `a2a-agent-hub-6d94d4ccd4-s5hr9` `1/1 Running`，`restarts=0`；Deployment `Recreate`，rollout 成功；镜像 `10.82.64.172/ops/a2a-agent-hub:ff41913` |
 | 迁移 | `schema_migrations` 1–6 → 1–8（`0007_kube_admin.sql`、`0008_kube_clusters.sql`）；`kube_clusters` 生成 `incluster/当前集群/in_cluster/namespaces_initialized=1`；旧 `agent_sources=1` 回填 `incluster`，`agentgateway_sources=0` 行；`users=1`、`agents=7`、`conversations=1`、`messages=4` 保持 |
-| 验收脚本 | `90-verify-a2a-hub.sh` **PASS=37 FAIL=0**（工作负载、七 Agent online/直连/来源关联、飞书绑定、长连接、NetworkPolicy/RBAC、Secret、镜像 tag、未登录 API 拒绝） |
+| 验收脚本 | `90-verify-a2a-hub.sh` **PASS=41 FAIL=0**（工作负载、七 Agent online/直连/来源关联、飞书绑定、长连接、NetworkPolicy/RBAC、Secret、镜像 tag、未登录 API 拒绝、Kube reader ClusterRole 与 ClusterRoleBinding） |
+| Kube Admin RBAC 修复 | 发布后页面报 `services is forbidden` 与无法列出 GatewayClass：生产 Hub SA 此前只有 `kagent` 命名空间 Role，没有内置集群发现所需的集群只读权限。新增并 apply `agent-deploy/a2a-agent-hub/32-kube-reader-rbac.yaml`（ClusterRole/ClusterRoleBinding `a2a-agent-hub-kube-reader`：services/deployments/ingress/gateway/kagent/agentgateway CR `get/list`，不含 Secret/Pod），并补入验收脚本；`kubectl auth can-i` 及 `--as=system:serviceaccount:a2a-agent-hub:a2a-agent-hub` 实测 `list services -A`、`gateways`、`gatewayclasses`、`agents.api.kagent.dev -A` 均成功。权限即时生效，无需重启 Hub |
 | 公网/内网入口 | `http://10.82.57.49:30094/api/auth/config` → `ff41913`；`/healthz`、`/readyz` 200；`/kube/clusters` 200 且前端含“集群连接/添加集群/API + Token”；`/api/kube/overview`、`/api/kube/clusters` 未登录 401 |
 | 页面化命名空间 | 生产 ConfigMap 未设置 `KUBE_*` 变量；内置集群命名空间为空（默认只读），发现/写入范围在 `/kube/clusters` 页面配置后即时生效 |
 | 回滚 | 上一镜像 `25d24f0` 仍在 ops registry；迁移 0007/0008 为新增表/列/索引变更，回滚镜像前按备份评估（0008 会改变旧关联唯一索引） |
