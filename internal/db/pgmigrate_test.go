@@ -43,6 +43,15 @@ func TestMigrateSQLite(t *testing.T) {
 	if groupsApplied != 1 {
 		t.Fatalf("sqlite migration 4 recorded %d times, want 1", groupsApplied)
 	}
+	var errorColumn int
+	if err := sqlDB.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM pragma_table_info('messages') WHERE name = 'error_message'`).
+		Scan(&errorColumn); err != nil {
+		t.Fatalf("check sqlite messages.error_message: %v", err)
+	}
+	if errorColumn != 1 {
+		t.Fatalf("sqlite messages.error_message columns = %d, want 1", errorColumn)
+	}
 	// A second run is a no-op.
 	if err := db.Migrate(ctx, sqlDB); err != nil {
 		t.Fatalf("second sqlite migrate: %v", err)
@@ -75,6 +84,18 @@ func TestMigratePostgres(t *testing.T) {
 	}
 	if groupsApplied != 1 {
 		t.Fatalf("pg migration 2 recorded %d times, want 1", groupsApplied)
+	}
+	var errorColumn bool
+	if err := sqlDB.QueryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM information_schema.columns
+			WHERE table_schema = current_schema() AND table_name = 'messages'
+			  AND column_name = 'error_message'
+		)`).Scan(&errorColumn); err != nil {
+		t.Fatalf("check pg messages.error_message: %v", err)
+	}
+	if !errorColumn {
+		t.Fatalf("pg messages.error_message column missing")
 	}
 
 	// Core tables live in the private search_path schema.

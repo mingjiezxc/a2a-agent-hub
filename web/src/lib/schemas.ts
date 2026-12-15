@@ -306,6 +306,8 @@ export const messageSchema = z.object({
   usage: usageField,
   tools: toolsField,
   trace_id: z.string().nullish().transform((value) => value ?? ''),
+  error_code: z.string().nullish().transform((value) => value ?? ''),
+  error_message: z.string().nullish().transform((value) => value ?? ''),
   created_at: timestamp,
 })
 

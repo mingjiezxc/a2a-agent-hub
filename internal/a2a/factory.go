@@ -19,8 +19,6 @@ type Config struct {
 	AllowPrivate bool
 	// CardTimeout bounds card resolution (A2A_CARD_TIMEOUT, default 15s).
 	CardTimeout time.Duration
-	// TurnTimeout bounds a whole chat turn (A2A_TURN_TIMEOUT).
-	TurnTimeout time.Duration
 	// CacheTTL keeps constructed clients warm. Zero disables caching.
 	CacheTTL time.Duration
 }
@@ -59,9 +57,6 @@ type cachedCaller struct {
 func NewFactory(cfg Config) *Factory {
 	if cfg.CardTimeout <= 0 {
 		cfg.CardTimeout = 15 * time.Second
-	}
-	if cfg.TurnTimeout <= 0 {
-		cfg.TurnTimeout = 3 * time.Minute
 	}
 	guard := NewGuard(cfg.AllowPrivate)
 	return &Factory{
@@ -174,7 +169,10 @@ func (f *Factory) build(ctx context.Context, tgt Target) (*Caller, error) {
 	}
 	protocol, transport, legacy := describeCard(card)
 
-	httpClient := f.guard.HTTPClient(f.cfg.TurnTimeout)
+	// The streaming turn lifetime is owned by the upstream agent. Callers pass
+	// their own context (user cancel, shutdown) for cancellation; no whole
+	// request timeout is installed on the A2A client.
+	httpClient := f.guard.HTTPClient(0)
 	options := []a2aclient.FactoryOption{
 		a2aclient.WithDefaultsDisabled(),
 		a2aclient.WithJSONRPCTransport(httpClient),

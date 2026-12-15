@@ -496,6 +496,11 @@ export default function ChatPage() {
               title={phase === 'disconnected' ? '连接已中断' : 'Agent 执行失败'}
               className="mt-2"
             >
+              {stream.state.error && stream.state.error.code > 0 ? (
+                <p>
+                  错误码：<code className="font-mono">{stream.state.error.code}</code>
+                </p>
+              ) : null}
               <p>{stream.state.error?.message || '回复失败，请稍后重试。'}</p>
               {stream.state.error?.traceId ? (
                 <p className="mt-1 flex items-center gap-1">

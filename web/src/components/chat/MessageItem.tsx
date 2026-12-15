@@ -4,6 +4,7 @@ import { formatDateTime } from '../../lib/format'
 import { cn } from '../../lib/utils'
 import { ChatMarkdown } from './Markdown'
 import { MessageMeta, ToolTimeline } from './MessageParts'
+import { InlineAlert } from '../ui/Feedback'
 
 export function MessageItem({
   message,
@@ -38,6 +39,9 @@ export function MessageItem({
     )
   }
 
+  const hasFailure = Boolean(message.error_code || message.error_message)
+  const showEmptyReply = !message.content && !hasFailure
+
   return (
     <div className="flex gap-3">
       <span
@@ -57,9 +61,20 @@ export function MessageItem({
         </div>
         {message.content ? (
           <ChatMarkdown content={message.content} />
-        ) : (
+        ) : null}
+        {showEmptyReply ? (
           <p className={cn('text-sm text-subtle')}>（空回复）</p>
-        )}
+        ) : null}
+        {hasFailure ? (
+          <InlineAlert tone="danger" title="本轮回复失败" className="mt-2">
+            {message.error_code ? (
+              <p>
+                错误码：<code className="font-mono">{message.error_code}</code>
+              </p>
+            ) : null}
+            <p>原因：{message.error_message || '未记录失败原因'}</p>
+          </InlineAlert>
+        ) : null}
         <ToolTimeline tools={message.tools} />
         <MessageMeta usage={message.usage} traceId={message.trace_id} />
       </div>

@@ -52,7 +52,7 @@ func newTestEnv(t *testing.T) *testEnv {
 	svc := NewService(Deps{
 		DB:     sqlDB,
 		Box:    box,
-		A2A:    a2a.NewFactory(a2a.Config{AllowPrivate: true, CardTimeout: 5 * time.Second, TurnTimeout: 10 * time.Second}),
+		A2A:    a2a.NewFactory(a2a.Config{AllowPrivate: true, CardTimeout: 5 * time.Second}),
 		Audit:  recorder,
 		Config: cfg,
 	})

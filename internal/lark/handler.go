@@ -17,9 +17,6 @@ import (
 	"github.com/mingjiezxc/a2a-agent-hub/internal/turn"
 )
 
-// DefaultTurnTimeout bounds one bot turn (the A2A turn budget plus slack).
-const DefaultTurnTimeout = 10 * time.Minute
-
 // finalizeTimeout bounds card finalization after a canceled or timed-out turn.
 const finalizeTimeout = 20 * time.Second
 
@@ -46,8 +43,6 @@ type HandlerOptions struct {
 	Logger *slog.Logger
 	// BaseURL is the web console root used in "在网页中查看" links.
 	BaseURL string
-	// TurnTimeout bounds one turn (default: DefaultTurnTimeout).
-	TurnTimeout time.Duration
 	// EventTTL bounds de-duplication keys (default: db.DefaultLarkEventTTL).
 	EventTTL time.Duration
 	// Throttle builds the per-reply card throttle (default: 300ms, 10 QPS).
@@ -93,9 +88,6 @@ func NewHandler(opts HandlerOptions) (*Handler, error) {
 	}
 	if opts.Audit == nil {
 		opts.Audit = audit.Noop{}
-	}
-	if opts.TurnTimeout <= 0 {
-		opts.TurnTimeout = DefaultTurnTimeout
 	}
 	if opts.EventTTL <= 0 {
 		opts.EventTTL = db.DefaultLarkEventTTL
@@ -573,7 +565,7 @@ func (h *Handler) runTurn(ctx context.Context, rt *AppRuntime, msg InboundMessag
 		},
 	})
 
-	runCtx, cancel := context.WithTimeout(ctx, h.opts.TurnTimeout)
+	runCtx, cancel := context.WithCancel(ctx)
 	key := rt.App.ID + ":" + msg.ChatID
 	token := h.register(key, cancel)
 	defer func() {

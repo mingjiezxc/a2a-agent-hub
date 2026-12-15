@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -222,6 +223,35 @@ func TestRunFailureMarksTurnFailed(t *testing.T) {
 	if len(messages) != 2 || messages[1].ErrorCode == "" {
 		t.Fatalf("assistant message should carry an error code: %+v", messages)
 	}
+	if messages[1].ErrorCode != "1006" {
+		t.Fatalf("assistant error_code = %q, want 1006", messages[1].ErrorCode)
+	}
+	if !strings.Contains(messages[1].ErrorMessage, "boom") {
+		t.Fatalf("assistant error_message = %q, want the upstream detail", messages[1].ErrorMessage)
+	}
+}
+
+func TestRunWaitsForUpstreamCompletion(t *testing.T) {
+	agentSrv := newFakeAgentServer(t, true)
+	env := newTestEnv(t, agentSrv.url)
+	conv := env.createConversation()
+
+	result, err := env.svc.Run(context.Background(), turn.Input{
+		UserID:         env.user.ID,
+		AgentID:        env.agentID,
+		ConversationID: conv.ID,
+		Text:           "delayed",
+		Source:         turn.SourceWeb,
+	}, &collectSink{})
+	if err != nil {
+		t.Fatalf("run should wait for the upstream agent: %v", err)
+	}
+	if result.State != turn.StateCompleted {
+		t.Fatalf("state = %q", result.State)
+	}
+	if !strings.Contains(result.Text, "delayed answer") {
+		t.Fatalf("text = %q", result.Text)
+	}
 }
 
 func TestRunCancelViaRegistry(t *testing.T) {
@@ -291,6 +321,127 @@ func TestRunCancelViaRegistry(t *testing.T) {
 	}
 	if len(messages) != 2 || !strings.Contains(messages[1].Content, "partial") {
 		t.Fatalf("partial assistant message missing: %+v", messages)
+	}
+	if !agentSrv.hasMethod("CancelTask") {
+		t.Fatal("CancelTurn did not cancel the upstream task")
+	}
+}
+
+type deadlineContext struct {
+	context.Context
+	done chan struct{}
+	once sync.Once
+}
+
+func newDeadlineContext() *deadlineContext {
+	return &deadlineContext{Context: context.Background(), done: make(chan struct{})}
+}
+
+func (c *deadlineContext) Deadline() (time.Time, bool) { return time.Time{}, false }
+func (c *deadlineContext) Done() <-chan struct{}       { return c.done }
+func (c *deadlineContext) Err() error {
+	select {
+	case <-c.done:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+func (c *deadlineContext) expire() {
+	c.once.Do(func() { close(c.done) })
+}
+
+func TestRunDeadlineCancelsUpstreamTask(t *testing.T) {
+	agentSrv := newFakeAgentServer(t, true)
+	env := newTestEnv(t, agentSrv.url)
+	conv := env.createConversation()
+
+	ctx := newDeadlineContext()
+	sink := &collectSink{}
+	done := make(chan error, 1)
+	go func() {
+		_, err := env.svc.Run(ctx, turn.Input{
+			UserID:         env.user.ID,
+			AgentID:        env.agentID,
+			ConversationID: conv.ID,
+			Text:           "slow",
+			Source:         turn.SourceWeb,
+		}, sink)
+		done <- err
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) && !sink.has("delta") {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !sink.has("delta") {
+		t.Fatal("slow turn never streamed a chunk")
+	}
+	ctx.expire()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("expected a deadline error")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("turn did not finish after the deadline")
+	}
+	if !agentSrv.hasMethod("CancelTask") {
+		t.Fatal("hub did not cancel the upstream task after a local deadline")
+	}
+}
+
+func TestShutdownCancelsActiveTurnsAndRejectsNew(t *testing.T) {
+	agentSrv := newFakeAgentServer(t, true)
+	env := newTestEnv(t, agentSrv.url)
+	conv := env.createConversation()
+
+	sink := &collectSink{}
+	done := make(chan turn.Result, 1)
+	go func() {
+		res, _ := env.svc.Run(context.Background(), turn.Input{
+			UserID:         env.user.ID,
+			AgentID:        env.agentID,
+			ConversationID: conv.ID,
+			Text:           "slow",
+			Source:         turn.SourceWeb,
+		}, sink)
+		done <- res
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if sink.has("delta") && len(env.svc.RunningTurns()) > 0 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if len(env.svc.RunningTurns()) == 0 {
+		t.Fatal("turn never registered as running")
+	}
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := env.svc.Shutdown(shutdownCtx); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+	select {
+	case res := <-done:
+		if res.State != turn.StateCanceled {
+			t.Fatalf("state = %q", res.State)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("turn did not stop after Shutdown")
+	}
+	if !agentSrv.hasMethod("CancelTask") {
+		t.Fatal("Shutdown did not cancel the upstream task")
+	}
+	if _, err := env.svc.Run(context.Background(), turn.Input{
+		UserID:         env.user.ID,
+		AgentID:        env.agentID,
+		ConversationID: conv.ID,
+		Text:           "after shutdown",
+		Source:         turn.SourceWeb,
+	}, &collectSink{}); err == nil {
+		t.Fatal("Shutdown must reject new turns")
 	}
 }
 
@@ -703,10 +854,10 @@ func TestAccessNilKeepsOldBehavior(t *testing.T) {
 	env := newTestEnv(t, agentSrv.url)
 	restrictFixtureAgent(t, env, nil, nil)
 
-	factory := a2a.NewFactory(a2a.Config{AllowPrivate: true, CardTimeout: 5 * time.Second, TurnTimeout: 10 * time.Second})
+	factory := a2a.NewFactory(a2a.Config{AllowPrivate: true, CardTimeout: 5 * time.Second})
 	legacy := chat.NewService(chat.Deps{
 		DB: env.db, Agents: env.agents, A2A: factory,
-		Usage: &recordingUsage{}, Config: testutil.NewConfig(t), TurnTimeout: 10 * time.Second,
+		Usage: &recordingUsage{},
 	})
 	conv, err := legacy.CreateConversation(context.Background(), env.user.ID, chat.CreateConversationInput{AgentID: env.agentID})
 	if err != nil {

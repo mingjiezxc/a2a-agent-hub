@@ -43,6 +43,9 @@ type TableCount struct {
 type tableSpec struct {
 	name    string
 	columns []string
+	// optionalColumns may be absent from older snapshots; they are selected
+	// as an empty string so the target's full column set still receives rows.
+	optionalColumns []string
 	// usersDedupe enables the 0003 union_id cleanup while copying users.
 	usersDedupe bool
 }
@@ -99,8 +102,10 @@ var tables = []tableSpec{
 		name: "messages",
 		columns: []string{
 			"id", "conversation_id", "role", "content", "parts_json", "a2a_task_id",
-			"trace_id", "usage_json", "tools_json", "error_code", "created_at",
+			"trace_id", "usage_json", "tools_json", "error_code", "error_message",
+			"created_at",
 		},
+		optionalColumns: []string{"error_message"},
 	},
 	{
 		name: "turns",
@@ -334,8 +339,12 @@ func copyTable(ctx context.Context, source, target *sql.DB, spec tableSpec, opts
 		return copyUsers(ctx, source, target, spec, opts, expected)
 	}
 
+	selectExprs, err := selectExpressions(ctx, source, spec)
+	if err != nil {
+		return 0, fmt.Errorf("read source columns: %w", err)
+	}
 	rows, err := source.QueryContext(ctx,
-		"SELECT "+strings.Join(spec.columns, ", ")+" FROM "+spec.name)
+		"SELECT "+strings.Join(selectExprs, ", ")+" FROM "+spec.name)
 	if err != nil {
 		return 0, fmt.Errorf("read source rows: %w", err)
 	}
@@ -385,6 +394,39 @@ func copyTable(ctx context.Context, source, target *sql.DB, spec tableSpec, opts
 		return 0, fmt.Errorf("inserted %d rows, source has %d", inserted, expected)
 	}
 	return verifyCount(ctx, target, spec.name, expected)
+}
+
+// selectExpressions lists the columns to read from the source table. Optional
+// columns missing from an older snapshot are replaced by an empty string so
+// the target insert still sees the full schema.
+func selectExpressions(ctx context.Context, source *sql.DB, spec tableSpec) ([]string, error) {
+	exprs := append([]string(nil), spec.columns...)
+	if len(spec.optionalColumns) == 0 {
+		return exprs, nil
+	}
+	rows, err := source.QueryContext(ctx, "SELECT * FROM "+spec.name+" LIMIT 0")
+	if err != nil {
+		return nil, err
+	}
+	columns, err := rows.Columns()
+	_ = rows.Close()
+	if err != nil {
+		return nil, err
+	}
+	present := make(map[string]bool, len(columns))
+	for _, column := range columns {
+		present[column] = true
+	}
+	optional := make(map[string]bool, len(spec.optionalColumns))
+	for _, column := range spec.optionalColumns {
+		optional[column] = true
+	}
+	for i, column := range spec.columns {
+		if optional[column] && !present[column] {
+			exprs[i] = "'' AS " + column
+		}
+	}
+	return exprs, nil
 }
 
 // copyUsers loads all users, applies the 0003 union_id rules and inserts them.

@@ -248,8 +248,9 @@ kubectl apply -f agent-deploy/a2a-agent-hub/50-seed-job.yaml
 
 Operational notes:
 
-- `A2A_TURN_TIMEOUT` is raised to `300s` in the ConfigMap: the kagent SRE chain
-  (investigator → domain experts → notify) regularly exceeds the 180s default.
+- Chat turns have no hub-side whole-turn timeout: a turn follows the upstream
+  A2A agent until it completes, fails, or the user cancels. Size the upstream
+  agent's own timeout (for example a kagent SRE chain) accordingly.
 - The bot uses one long connection per app; do not run `lark-cli`'s event
   daemon against the same app.
 - `TRUST_PROXY=false` (nothing terminates TLS in front of the hub); audit rows

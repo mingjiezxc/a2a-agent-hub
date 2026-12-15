@@ -43,6 +43,7 @@ type MessageDTO struct {
 	TaskID         string          `json:"task_id,omitempty"`
 	TraceID        string          `json:"trace_id"`
 	ErrorCode      string          `json:"error_code,omitempty"`
+	ErrorMessage   string          `json:"error_message,omitempty"`
 	CreatedAt      time.Time       `json:"created_at"`
 }
 
@@ -85,6 +86,7 @@ func MessageOf(m domain.Message) MessageDTO {
 		TaskID:         m.A2ATaskID,
 		TraceID:        m.TraceID,
 		ErrorCode:      m.ErrorCode,
+		ErrorMessage:   m.ErrorMessage,
 		CreatedAt:      m.CreatedAt,
 	}
 	if strings.TrimSpace(m.PartsJSON) != "" {

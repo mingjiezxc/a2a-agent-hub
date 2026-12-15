@@ -43,7 +43,6 @@ type Config struct {
 
 	A2AAllowPrivate bool
 	A2ACardTimeout  time.Duration
-	A2ATurnTimeout  time.Duration
 
 	MCPAllowPrivate bool
 	MCPToolTimeout  time.Duration
@@ -98,7 +97,6 @@ func Load() (*Config, error) {
 
 		A2AAllowPrivate: getBool("A2A_ALLOW_PRIVATE_HOSTS", true),
 		A2ACardTimeout:  getDuration("A2A_CARD_TIMEOUT", 15*time.Second),
-		A2ATurnTimeout:  getDuration("A2A_TURN_TIMEOUT", 3*time.Minute),
 
 		MCPAllowPrivate: getBool("MCP_ALLOW_PRIVATE_HOSTS", true),
 		MCPToolTimeout:  getDuration("MCP_TOOL_TIMEOUT", 60*time.Second),

@@ -247,10 +247,10 @@ func (s *Service) handleCreateTurn(w http.ResponseWriter, r *http.Request) {
 		// execute cancels the turn context on return; the terminal event must
 		// still be queued.
 		if runErr != nil {
-			ae := apperr.From(runErr)
+			code, message := failureDetails(runErr, res.State)
 			queue(events, sseEvent{name: "error", data: map[string]any{
-				"code":     int(ae.Code),
-				"message":  ae.Message,
+				"code":     code,
+				"message":  message,
 				"trace_id": traceID,
 			}})
 			return

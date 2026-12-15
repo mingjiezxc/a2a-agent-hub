@@ -331,8 +331,14 @@ Message:
 { "id": "msg_...", "conversation_id": "cv_...", "role": "user|assistant",
   "content": "markdown", "parts": [], "usage": { "input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "source": "unknown" },
   "tools": [{ "name": "web_search", "status": "ok", "source": "agent", "duration_ms": 120 }],
-  "trace_id": "...", "created_at": "..." }
+  "trace_id": "...", "error_code": "1006", "error_message": "上游服务调用失败：...",
+  "created_at": "..." }
 ```
+
+`error_code` and `error_message` are present on assistant messages for a failed
+turn. `error_code` follows the error-code table above; `error_message` is the
+human-readable reason (bounded and persisted for reloads). Both are omitted for
+successful messages.
 
 | Method | Path | Body | Notes |
 |---|---|---|---|
@@ -346,7 +352,8 @@ Message:
 
 SSE events use `event:` names and one JSON object per `data:`. See plan §5.3.
 The stream always ends with `done` or `error`; heartbeat comments `: ping`
-every 15s.
+every 15s. The `error` event carries `{ "code", "message", "trace_id" }`, where
+`code` is an API error code and `message` is the readable failure reason.
 A turn for an agent the caller may not use is rejected with 403 and persists
 nothing (see [Agent access control](#agent-access-control)).
 

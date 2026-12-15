@@ -309,6 +309,7 @@ type Message struct {
 	UsageJSON      string    `json:"usage,omitempty"`
 	ToolsJSON      string    `json:"tools,omitempty"`
 	ErrorCode      string    `json:"error_code,omitempty"`
+	ErrorMessage   string    `json:"error_message,omitempty"`
 	CreatedAt      time.Time `json:"created_at"`
 }
 

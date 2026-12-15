@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
-	"time"
 
 	larkevent "github.com/larksuite/oapi-sdk-go/v3/event"
 
@@ -60,8 +59,6 @@ type ServiceOptions struct {
 	ClientFactory ClientFactory
 	// Handler overrides the default message handler.
 	Handler *Handler
-	// TurnTimeout bounds one bot turn.
-	TurnTimeout time.Duration
 }
 
 // Service owns Lark app CRUD, the bot manager lifecycle and the webhook route.
@@ -119,7 +116,6 @@ func NewService(o ServiceOptions) (*Service, error) {
 			Audit:         o.Audit,
 			Logger:        o.Logger,
 			BaseURL:       o.Config.PublicBaseURL,
-			TurnTimeout:   o.TurnTimeout,
 			OnCardError: func(app domain.LarkApp, op string, err error) {
 				o.Logger.Warn("lark card rendering degraded", "app_id", app.AppID, "op", op, "err", err)
 			},

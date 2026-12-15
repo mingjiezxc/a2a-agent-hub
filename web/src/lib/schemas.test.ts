@@ -6,6 +6,7 @@ import {
   groupListSchema,
   groupSchema,
   kagentSourceResponseSchema,
+  messageSchema,
 } from './schemas'
 
 const GROUP = {
@@ -106,5 +107,25 @@ describe('kagent schemas', () => {
     })
     expect(parsed.sync?.created).toBe(1)
     expect(parsed.sync?.errors).toEqual(['one'])
+  })
+})
+
+describe('message failure fields', () => {
+  it('parses error_code and error_message from a failed reply', () => {
+    const parsed = messageSchema.parse({
+      id: 'msg_1',
+      role: 'assistant',
+      content: '',
+      error_code: '1006',
+      error_message: '上游服务调用失败：Agent 任务执行失败: boom',
+    })
+    expect(parsed.error_code).toBe('1006')
+    expect(parsed.error_message).toBe('上游服务调用失败：Agent 任务执行失败: boom')
+  })
+
+  it('defaults missing failure fields to empty strings', () => {
+    const parsed = messageSchema.parse({ id: 'msg_2', role: 'assistant', content: 'ok' })
+    expect(parsed.error_code).toBe('')
+    expect(parsed.error_message).toBe('')
   })
 })

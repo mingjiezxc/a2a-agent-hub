@@ -21,9 +21,8 @@ spec:
     spec:
       serviceAccountName: a2a-agent-hub
       automountServiceAccountToken: true
-      # A2A_TURN_TIMEOUT is 300s; the default 30s grace would truncate an
-      # in-flight turn on every rollout.
-      terminationGracePeriodSeconds: 330
+      # Shutdown cancels running turns and drains HTTP for up to 15s.
+      terminationGracePeriodSeconds: 60
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001

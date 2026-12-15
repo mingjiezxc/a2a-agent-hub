@@ -48,7 +48,6 @@ func NewConfig(t *testing.T) *config.Config {
 		LarkOAuthScopes:      []string{"contact:user.base:readonly"},
 		A2AAllowPrivate:      true,
 		A2ACardTimeout:       5 * time.Second,
-		A2ATurnTimeout:       30 * time.Second,
 		MCPAllowPrivate:      true,
 		MCPToolTimeout:       10 * time.Second,
 		MCPPublicURL:         "http://127.0.0.1:8788/mcp",

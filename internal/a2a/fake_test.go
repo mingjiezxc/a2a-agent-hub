@@ -294,7 +294,7 @@ func (e *cancelableExec) Cancel(ctx context.Context, ec *a2asrv.ExecutorContext)
 
 func newFactory(t *testing.T, allowPrivate bool) *Factory {
 	t.Helper()
-	return NewFactory(Config{AllowPrivate: allowPrivate, CardTimeout: 5 * time.Second, TurnTimeout: 20 * time.Second})
+	return NewFactory(Config{AllowPrivate: allowPrivate, CardTimeout: 5 * time.Second})
 }
 
 func targetFor(f *fakeAgent, auth Auth) Target {

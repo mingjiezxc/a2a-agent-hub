@@ -24,7 +24,6 @@ data:
   BOOTSTRAP_LARK_USE_FOR_LOGIN: "true"
   A2A_ALLOW_PRIVATE_HOSTS: "true"
   A2A_CARD_TIMEOUT: "15s"
-  A2A_TURN_TIMEOUT: "300s"
   MCP_ALLOW_PRIVATE_HOSTS: "true"
   MCP_TOOL_TIMEOUT: "60s"
   # Keep the existing observability pipeline (.103).

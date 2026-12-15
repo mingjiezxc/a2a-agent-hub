@@ -34,7 +34,6 @@ func TestRunAgainstPostgres(t *testing.T) {
 	factory := a2a.NewFactory(a2a.Config{
 		AllowPrivate: true,
 		CardTimeout:  cfg.A2ACardTimeout,
-		TurnTimeout:  cfg.A2ATurnTimeout,
 	})
 	svc := agents.NewService(agents.Deps{
 		DB: sqlDB, Box: box, A2A: factory, Audit: audit.Noop{}, Config: cfg,

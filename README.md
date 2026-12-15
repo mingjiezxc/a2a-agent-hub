@@ -180,7 +180,7 @@ hub's MCP gateway. See [docs/otlp-conventions.md](docs/otlp-conventions.md).
 | `BOOTSTRAP_LARK_APP_ID/SECRET` | empty | optional first-run app seeding |
 | `LARK_BOT_ENABLED` | `true` | `false` keeps OAuth login but opens no bot long connection (staged cutovers) |
 | `A2A_ALLOW_PRIVATE_HOSTS` | `true` | allow LAN A2A URLs |
-| `A2A_CARD_TIMEOUT` / `A2A_TURN_TIMEOUT` | `15s` / `180s` | |
+| `A2A_CARD_TIMEOUT` | `15s` | Agent Card resolution timeout; chat turns have no hub-side timeout and finish with the upstream agent or an explicit cancel |
 | `MCP_ALLOW_PRIVATE_HOSTS` | `true` | allow LAN upstream MCP URLs |
 | `MCP_TOOL_TIMEOUT` | `60s` | |
 | `KAGENT_SYNC_ENABLED` | `true` | background discovery loop; manual sync still works when off |

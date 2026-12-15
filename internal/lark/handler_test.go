@@ -76,7 +76,6 @@ func newHandlerFixture(t *testing.T, tweak func(*HandlerOptions)) *handlerFixtur
 		Audit:         f.audit,
 		Logger:        testLogger(),
 		BaseURL:       "https://hub.example.com",
-		TurnTimeout:   2 * time.Second,
 		Throttle:      NoopThrottle,
 	}
 	if tweak != nil {

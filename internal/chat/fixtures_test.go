@@ -1,10 +1,12 @@
 package chat_test
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"io"
 	"iter"
 	"net"
 	"net/http"
@@ -46,6 +48,7 @@ type fakeAgentServer struct {
 	mu       sync.Mutex
 	messages []sdka2a.Message
 	headers  []http.Header
+	methods  []string
 }
 
 func newFakeAgentServer(t *testing.T, streaming bool) *fakeAgentServer {
@@ -100,6 +103,22 @@ func newFakeAgentServer(t *testing.T, streaming bool) *fakeAgentServer {
 					return
 				}
 				<-ctx.Done()
+				return
+			case strings.Contains(text, "delayed"):
+				if !yield(sdka2a.NewSubmittedTask(ec, ec.Message), nil) {
+					return
+				}
+				if !yield(sdka2a.NewStatusUpdateEvent(ec, sdka2a.TaskStateWorking, nil), nil) {
+					return
+				}
+				select {
+				case <-time.After(250 * time.Millisecond):
+				case <-ctx.Done():
+					return
+				}
+				final := sdka2a.NewStatusUpdateEvent(ec, sdka2a.TaskStateCompleted,
+					sdka2a.NewMessageForTask(sdka2a.MessageRoleAgent, ec, sdka2a.NewTextPart("delayed answer")))
+				yield(final, nil)
 				return
 			case strings.Contains(text, "thought"):
 				if !yield(sdka2a.NewSubmittedTask(ec, ec.Message), nil) {
@@ -158,6 +177,17 @@ func newFakeAgentServer(t *testing.T, streaming bool) *fakeAgentServer {
 		fa.mu.Lock()
 		fa.headers = append(fa.headers, r.Header.Clone())
 		fa.mu.Unlock()
+		body, _ := io.ReadAll(r.Body)
+		var rpc struct {
+			Method string `json:"method"`
+		}
+		_ = json.Unmarshal(body, &rpc)
+		if rpc.Method != "" {
+			fa.mu.Lock()
+			fa.methods = append(fa.methods, rpc.Method)
+			fa.mu.Unlock()
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
 		a2asrv.NewJSONRPCHandler(handler).ServeHTTP(w, r)
 	}))
 	mux.Handle(a2asrv.WellKnownAgentCardPath, a2asrv.NewStaticAgentCardHandler(card))
@@ -191,6 +221,17 @@ func (f *fakeAgentServer) lastMessage() (sdka2a.Message, bool) {
 		return sdka2a.Message{}, false
 	}
 	return f.messages[len(f.messages)-1], true
+}
+
+func (f *fakeAgentServer) hasMethod(method string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, m := range f.methods {
+		if m == method {
+			return true
+		}
+	}
+	return false
 }
 
 func textOf(msg *sdka2a.Message) string {
@@ -267,7 +308,6 @@ func newTestEnvWithOptions(t *testing.T, agentURL string, opts envOptions) *test
 	factory := a2a.NewFactory(a2a.Config{
 		AllowPrivate: true,
 		CardTimeout:  5 * time.Second,
-		TurnTimeout:  10 * time.Second,
 	})
 
 	user := testutil.SeedUser(t, sqlDB, domain.RoleMember)
@@ -287,10 +327,8 @@ func newTestEnvWithOptions(t *testing.T, agentURL string, opts envOptions) *test
 		Access:         agentsSvc,
 		A2A:            factory,
 		Usage:          recorder,
-		Config:         cfg,
 		TracerProvider: opts.tracerProvider,
 		Metrics:        opts.metrics,
-		TurnTimeout:    10 * time.Second,
 	})
 	mux := http.NewServeMux()
 	chatSvc.Register(mux)

@@ -270,6 +270,40 @@ func TestMigrationToolCopiesGroupTables(t *testing.T) {
 	}
 }
 
+func TestMigrationToolCopiesMessageErrorMessage(t *testing.T) {
+	target := requireTestPostgres(t)
+	source := newSQLiteSource(t)
+	ctx := context.Background()
+
+	const now = int64(1765238400000)
+	seed := func(query string, args ...any) {
+		t.Helper()
+		if _, err := source.ExecContext(ctx, query, args...); err != nil {
+			t.Fatalf("seed source: %v", err)
+		}
+	}
+	seed(`INSERT INTO users (id, lark_open_id, name, created_at) VALUES (?,?,?,?)`,
+		"u_err", "ou_err", "Error User", now)
+	seed(`INSERT INTO agents (id, name, url, created_at, updated_at) VALUES (?,?,?,?,?)`,
+		"ag_err", "Error Agent", "https://error-agent.test", now, now)
+	seed(`INSERT INTO conversations (id, user_id, agent_id, title, created_at, updated_at) VALUES (?,?,?,?,?,?)`,
+		"cv_err", "u_err", "ag_err", "Error Conversation", now, now)
+	seed(`INSERT INTO messages (id, conversation_id, role, content, error_code, error_message, created_at)
+		VALUES (?,?,?,?,?,?,?)`,
+		"msg_err", "cv_err", "assistant", "", "1006", "上游服务调用失败：Agent 任务执行失败: boom", now)
+
+	copySnapshot(t, target, source, migrate_tool.Options{BatchSize: 1})
+
+	var got string
+	if err := target.QueryRowContext(ctx,
+		`SELECT error_message FROM messages WHERE id = ?`, "msg_err").Scan(&got); err != nil {
+		t.Fatalf("read copied error_message: %v", err)
+	}
+	if got != "上游服务调用失败：Agent 任务执行失败: boom" {
+		t.Fatalf("copied error_message = %q", got)
+	}
+}
+
 func TestMigrationToolRefusesNonEmptyTargetAndTruncates(t *testing.T) {
 	target := requireTestPostgres(t)
 	source := openSnapshot(t, legacySnapshot(t))

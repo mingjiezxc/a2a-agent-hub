@@ -77,7 +77,6 @@ func newServiceFixture(t *testing.T) *serviceFixture {
 		Config: cfg, Store: store, Events: events, Box: box, Logger: testLogger(),
 		ClientFactory: SDKClientFactory{OpenBaseURL: server.URL},
 		WSFactory:     wsFactory,
-		TurnTimeout:   5 * time.Second,
 	})
 	if err != nil {
 		t.Fatalf("NewManager: %v", err)
@@ -85,7 +84,7 @@ func newServiceFixture(t *testing.T) *serviceFixture {
 	svc, err := NewService(ServiceOptions{
 		Config: cfg, Store: store, Conversations: convs, Events: events, Box: box,
 		Audit: auditRec, Users: users, Agents: agents, Runner: runner, Manager: mgr,
-		Logger: testLogger(), TurnTimeout: 5 * time.Second,
+		Logger: testLogger(),
 	})
 	if err != nil {
 		t.Fatalf("NewService: %v", err)

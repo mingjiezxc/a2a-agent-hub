@@ -37,7 +37,6 @@ const hubEnv: Record<string, string> = {
     process.env.APP_ENCRYPTION_KEY ?? randomBytes(32).toString('base64'),
   A2A_ALLOW_PRIVATE_HOSTS: 'true',
   A2A_CARD_TIMEOUT: '15s',
-  A2A_TURN_TIMEOUT: '60s',
   MCP_ALLOW_PRIVATE_HOSTS: 'true',
   MCP_TOOL_TIMEOUT: '30s',
   MCP_PUBLIC_URL: `${hubURL}/mcp`,

@@ -112,7 +112,6 @@ func run() error {
 	a2aFactory := a2a.NewFactory(a2a.Config{
 		AllowPrivate: cfg.A2AAllowPrivate,
 		CardTimeout:  cfg.A2ACardTimeout,
-		TurnTimeout:  cfg.A2ATurnTimeout,
 		CacheTTL:     5 * time.Minute,
 	})
 
@@ -125,7 +124,7 @@ func run() error {
 		DB: sqlDB, Agents: agentSvc, Audit: auditSvc, Config: cfg, Logger: log,
 	})
 	chatSvc := chat.NewService(chat.Deps{
-		DB: sqlDB, Agents: agentSvc, Access: agentSvc, A2A: a2aFactory, Usage: usageSvc, Audit: auditSvc, Config: cfg,
+		DB: sqlDB, Agents: agentSvc, Access: agentSvc, A2A: a2aFactory, Usage: usageSvc, Audit: auditSvc,
 		TracerProvider: tel.TracerProvider(), Metrics: tel.Metrics(),
 	})
 	credSvc := credentials.New(sqlDB, authSvc, auditSvc)
@@ -146,7 +145,7 @@ func run() error {
 	larkConvs := db.NewLarkBindingRepo(sqlDB)
 	larkManager, err := lark.NewManager(lark.ManagerOptions{
 		Config: cfg, DB: sqlDB, Store: larkRepo, Events: larkEvents,
-		Box: box, Logger: log, TurnTimeout: cfg.A2ATurnTimeout,
+		Box: box, Logger: log,
 		DisableBot: !cfg.LarkBotEnabled,
 	})
 	if err != nil {
@@ -155,7 +154,7 @@ func run() error {
 	larkSvc, err := lark.NewService(lark.ServiceOptions{
 		Config: cfg, DB: sqlDB, Store: larkRepo, Conversations: larkConvs, Events: larkEvents,
 		Box: box, Audit: auditSvc, Users: authSvc, Agents: agentCatalog, Access: agentSvc,
-		Runner: chatSvc, Manager: larkManager, Logger: log, TurnTimeout: cfg.A2ATurnTimeout,
+		Runner: chatSvc, Manager: larkManager, Logger: log,
 	})
 	if err != nil {
 		return fmt.Errorf("lark service: %w", err)
@@ -251,7 +250,16 @@ func run() error {
 	rootCancel()
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer shutdownCancel()
-	return srv.Shutdown(shutdownCtx)
+	shutdownDone := make(chan error, 1)
+	go func() {
+		shutdownDone <- srv.Shutdown(shutdownCtx)
+	}()
+	cancelCtx, cancelCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancelCancel()
+	if err := chatSvc.Shutdown(cancelCtx); err != nil {
+		log.Warn("cancel running turns during shutdown failed", "err", err)
+	}
+	return <-shutdownDone
 }
 
 // runMaintenance prunes expired OAuth state and revoked/expired sessions once

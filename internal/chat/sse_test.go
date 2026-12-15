@@ -157,8 +157,8 @@ func TestSSEErrorEvent(t *testing.T) {
 	if last.Data["code"] != float64(1006) {
 		t.Fatalf("error code = %v", last.Data["code"])
 	}
-	if msg, _ := last.Data["message"].(string); msg == "" {
-		t.Fatalf("error message empty: %+v", last.Data)
+	if msg, _ := last.Data["message"].(string); !strings.Contains(msg, "boom") {
+		t.Fatalf("error message = %q, want the upstream detail: %+v", msg, last.Data)
 	}
 }
 

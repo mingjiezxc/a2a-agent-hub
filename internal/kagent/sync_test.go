@@ -129,7 +129,7 @@ func newSyncEnv(t *testing.T) *syncEnv {
 	}
 	agentSvc := agents.NewService(agents.Deps{
 		DB: sqlDB, Box: box, Config: cfg, Audit: audit.Noop{},
-		A2A: a2a.NewFactory(a2a.Config{AllowPrivate: true, CardTimeout: 3 * time.Second, TurnTimeout: 10 * time.Second}),
+		A2A: a2a.NewFactory(a2a.Config{AllowPrivate: true, CardTimeout: 3 * time.Second}),
 	})
 	svc := NewService(Deps{DB: sqlDB, Agents: agentSvc, Audit: audit.Noop{}, Config: cfg, Logger: testutil.NewLogger()})
 	svc.inCluster = true

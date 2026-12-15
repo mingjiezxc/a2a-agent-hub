@@ -84,8 +84,6 @@ type ManagerOptions struct {
 	// unaffected; a staged cutover uses it to keep two instances off the same
 	// Lark app while the old one is still running.
 	DisableBot bool
-	// TurnTimeout bounds one bot turn (default: DefaultTurnTimeout).
-	TurnTimeout time.Duration
 	// PruneInterval is the de-duplication cleanup period (default: 1h).
 	PruneInterval time.Duration
 }
@@ -103,23 +101,31 @@ type bot struct {
 	stopping bool
 }
 
+// appTurnContext owns the context of one app's in-flight turns. It survives
+// connection restarts (metadata updates) and is canceled only when the app is
+// disabled/deleted or the manager closes.
+type appTurnContext struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+}
+
 // Manager owns one long-connection (or webhook dispatcher) per enabled app and
 // tracks per-app status.
 type Manager struct {
-	log         *slog.Logger
-	store       AppStore
-	events      EventStore
-	box         *secrets.Box
-	factory     ClientFactory
-	ws          WSFactory
-	baseURL     string
-	turnTimeout time.Duration
-	pruneEvery  time.Duration
-	disableBot  bool
+	log        *slog.Logger
+	store      AppStore
+	events     EventStore
+	box        *secrets.Box
+	factory    ClientFactory
+	ws         WSFactory
+	baseURL    string
+	pruneEvery time.Duration
+	disableBot bool
 
 	mu       sync.Mutex
 	handler  MessageHandler
 	bots     map[string]*bot
+	turns    map[string]*appTurnContext
 	started  bool
 	closed   bool
 	baseCtx  context.Context
@@ -155,25 +161,22 @@ func NewManager(o ManagerOptions) (*Manager, error) {
 	if o.WSFactory == nil {
 		o.WSFactory = SDKWSFactory{Domain: baseURL}
 	}
-	if o.TurnTimeout <= 0 {
-		o.TurnTimeout = DefaultTurnTimeout
-	}
 	if o.PruneInterval <= 0 {
 		o.PruneInterval = defaultPruneInterval
 	}
 	return &Manager{
-		log:         o.Logger,
-		store:       o.Store,
-		events:      o.Events,
-		box:         o.Box,
-		factory:     o.ClientFactory,
-		ws:          o.WSFactory,
-		baseURL:     baseURL,
-		turnTimeout: o.TurnTimeout,
-		pruneEvery:  o.PruneInterval,
-		handler:     o.Handler,
-		disableBot:  o.DisableBot,
-		bots:        make(map[string]*bot),
+		log:        o.Logger,
+		store:      o.Store,
+		events:     o.Events,
+		box:        o.Box,
+		factory:    o.ClientFactory,
+		ws:         o.WSFactory,
+		baseURL:    baseURL,
+		pruneEvery: o.PruneInterval,
+		handler:    o.Handler,
+		disableBot: o.DisableBot,
+		bots:       make(map[string]*bot),
+		turns:      make(map[string]*appTurnContext),
 	}, nil
 }
 
@@ -302,8 +305,20 @@ func (m *Manager) startApp(ctx context.Context, app domain.LarkApp) error {
 		return m.dispatchCardAction(c, recordID, ev)
 	})
 
-	b := &bot{app: app, secret: secret, client: client, disp: disp, status: domain.LarkAppStatusConnecting}
+	baseCtx := m.baseCtx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	connCtx, connCancel := context.WithCancel(baseCtx)
+	b := &bot{
+		app: app, secret: secret, client: client, disp: disp,
+		cancel: connCancel, status: domain.LarkAppStatusConnecting,
+	}
 	m.mu.Lock()
+	if m.turns[app.ID] == nil {
+		turnCtx, turnCancel := context.WithCancel(baseCtx)
+		m.turns[app.ID] = &appTurnContext{ctx: turnCtx, cancel: turnCancel}
+	}
 	m.bots[app.ID] = b
 	m.mu.Unlock()
 
@@ -338,28 +353,17 @@ func (m *Manager) startApp(ctx context.Context, app domain.LarkApp) error {
 		}
 	})
 
-	baseCtx := m.baseCtx
-	if baseCtx == nil {
-		baseCtx = context.Background()
-	}
-	botCtx, cancel := context.WithCancel(baseCtx)
-	transferred := false
-	defer func() {
-		if !transferred {
-			cancel()
-		}
-	}()
-
 	m.mu.Lock()
 	cur, ok := m.bots[app.ID]
-	if ok {
+	if ok && cur == b {
 		cur.conn = conn
-		cur.cancel = cancel
-		transferred = true
+	} else {
+		ok = false
 	}
 	m.mu.Unlock()
 	if !ok {
 		// The app was stopped while the client was being built.
+		connCancel()
 		return ErrAppDisabled
 	}
 
@@ -367,8 +371,8 @@ func (m *Manager) startApp(ctx context.Context, app domain.LarkApp) error {
 	m.wg.Add(1)
 	go func() {
 		defer m.wg.Done()
-		err := conn.Start(botCtx)
-		if err != nil && botCtx.Err() == nil {
+		err := conn.Start(connCtx)
+		if err != nil && connCtx.Err() == nil {
 			m.setStatus(app.ID, domain.LarkAppStatusError, errText(err))
 			m.log.Warn("lark long connection stopped", "app_id", app.AppID, "err", err)
 		}
@@ -376,15 +380,27 @@ func (m *Manager) startApp(ctx context.Context, app domain.LarkApp) error {
 	return nil
 }
 
-// stopApp cancels and closes one bot, optionally persisting inactive status.
-func (m *Manager) stopApp(appRecordID string, persistInactive bool) {
+// stopApp closes one bot's connection. When cancelTurns is set it also cancels
+// the app's in-flight turns (disable/delete/shutdown), whereas a connection
+// restart keeps running turns alive.
+func (m *Manager) stopApp(appRecordID string, persistInactive, cancelTurns bool) {
 	m.mu.Lock()
 	b, ok := m.bots[appRecordID]
 	if ok {
 		b.stopping = true
 		delete(m.bots, appRecordID)
 	}
+	var turnCancel context.CancelFunc
+	if cancelTurns {
+		if turns := m.turns[appRecordID]; turns != nil {
+			turnCancel = turns.cancel
+			delete(m.turns, appRecordID)
+		}
+	}
 	m.mu.Unlock()
+	if turnCancel != nil {
+		turnCancel()
+	}
 	if !ok {
 		return
 	}
@@ -427,7 +443,7 @@ func (m *Manager) Enable(ctx context.Context, appRecordID string) error {
 
 // Disable stops an app's bot and marks it disabled.
 func (m *Manager) Disable(ctx context.Context, appRecordID string) error {
-	m.stopApp(appRecordID, false)
+	m.stopApp(appRecordID, false, true)
 	if err := m.store.SetEnabled(ctx, appRecordID, false); err != nil {
 		return err
 	}
@@ -444,7 +460,7 @@ func (m *Manager) Restart(ctx context.Context, appRecordID string) error {
 	if err != nil {
 		return err
 	}
-	m.stopApp(appRecordID, false)
+	m.stopApp(appRecordID, false, !app.Enabled)
 	if !app.Enabled {
 		m.persistStatus(appRecordID, domain.LarkAppStatusInactive, "")
 		return nil
@@ -527,7 +543,16 @@ func (m *Manager) Close(ctx context.Context) error {
 	m.mu.Unlock()
 
 	for _, id := range ids {
-		m.stopApp(id, true)
+		m.stopApp(id, true, true)
+	}
+	m.mu.Lock()
+	leftoverTurns := m.turns
+	m.turns = make(map[string]*appTurnContext)
+	m.mu.Unlock()
+	for _, turns := range leftoverTurns {
+		if turns != nil && turns.cancel != nil {
+			turns.cancel()
+		}
 	}
 	if pruneCancel != nil {
 		pruneCancel()
@@ -555,9 +580,13 @@ func (m *Manager) dispatchEvent(appRecordID string, ev *larkim.P2MessageReceiveV
 	h := m.handler
 	var app domain.LarkApp
 	var client *sdkClient
+	var turnCtx context.Context
 	if b != nil {
 		app = b.app
 		client = b.client
+	}
+	if turns := m.turns[appRecordID]; turns != nil {
+		turnCtx = turns.ctx
 	}
 	m.mu.Unlock()
 	if b == nil || h == nil {
@@ -569,7 +598,10 @@ func (m *Manager) dispatchEvent(appRecordID string, ev *larkim.P2MessageReceiveV
 		return
 	}
 	rt := &AppRuntime{App: app, Cards: NewOpenAPI(client), Client: client}
-	ctx, cancel := context.WithTimeout(context.Background(), m.turnTimeout)
+	if turnCtx == nil {
+		turnCtx = context.Background()
+	}
+	ctx, cancel := context.WithCancel(turnCtx)
 	defer cancel()
 	if err := h.HandleMessage(ctx, rt, msg); err != nil {
 		m.log.Warn("lark message handling failed",

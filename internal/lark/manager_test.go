@@ -25,6 +25,18 @@ type recordingHandler struct {
 	err  error
 }
 
+type blockingHandler struct {
+	started  chan struct{}
+	canceled chan struct{}
+}
+
+func (h *blockingHandler) HandleMessage(ctx context.Context, _ *AppRuntime, _ InboundMessage) error {
+	close(h.started)
+	<-ctx.Done()
+	close(h.canceled)
+	return ctx.Err()
+}
+
 func (h *recordingHandler) HandleMessage(_ context.Context, rt *AppRuntime, msg InboundMessage) error {
 	h.mu.Lock()
 	h.msgs = append(h.msgs, msg)
@@ -82,7 +94,6 @@ func newManagerFixture(t *testing.T) *managerFixture {
 		ClientFactory: SDKClientFactory{OpenBaseURL: server.URL},
 		WSFactory:     wsFactory,
 		Handler:       handler,
-		TurnTimeout:   2 * time.Second,
 		PruneInterval: time.Hour,
 	})
 	if err != nil {
@@ -361,6 +372,57 @@ func TestManagerDispatchesMessageEvent(t *testing.T) {
 	}
 	if msgs[0].MessageID != "om_ws_1" || msgs[0].Text != "你好" || msgs[0].SenderOpenID != "ou_user_1" {
 		t.Errorf("message = %+v", msgs[0])
+	}
+}
+
+func TestManagerStopCancelsInFlightTurn(t *testing.T) {
+	f := newManagerFixture(t)
+	handler := &blockingHandler{
+		started:  make(chan struct{}),
+		canceled: make(chan struct{}),
+	}
+	f.mgr.SetHandler(handler)
+	app := f.createApp(t, domain.LarkApp{Name: "app", Enabled: true})
+	if err := f.mgr.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = f.mgr.Close(context.Background()) })
+
+	conn := f.ws.last()
+	payload := []byte(`{
+	  "schema": "2.0",
+	  "header": {"event_id": "ev_block_1", "event_type": "im.message.receive_v1", "app_id": "` + app.AppID + `"},
+	  "event": {
+	    "sender": {"sender_id": {"open_id": "ou_user_1"}, "sender_type": "user"},
+	    "message": {"message_id": "om_block_1", "chat_id": "oc_block_1", "chat_type": "p2p",
+	                "message_type": "text", "content": "{\"text\":\"你好\"}"}
+	  }
+	}`)
+	go func() {
+		_, _ = conn.disp.Do(context.Background(), payload)
+	}()
+	select {
+	case <-handler.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("handler never started")
+	}
+
+	if err := f.mgr.Restart(context.Background(), app.ID); err != nil {
+		t.Fatalf("Restart: %v", err)
+	}
+	select {
+	case <-handler.canceled:
+		t.Fatal("restarting the connection must not cancel an in-flight turn")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	if err := f.mgr.Disable(context.Background(), app.ID); err != nil {
+		t.Fatalf("Disable: %v", err)
+	}
+	select {
+	case <-handler.canceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("disabling the app did not cancel the in-flight turn")
 	}
 }
 

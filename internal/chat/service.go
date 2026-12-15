@@ -19,7 +19,6 @@ import (
 	"github.com/mingjiezxc/a2a-agent-hub/internal/a2a"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/apperr"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/audit"
-	"github.com/mingjiezxc/a2a-agent-hub/internal/config"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/db"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/domain"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/httpx"
@@ -57,33 +56,30 @@ type Deps struct {
 	A2A    *a2a.Factory
 	Usage  usage.Recorder
 	Audit  audit.Recorder
-	Config *config.Config
 	// TracerProvider receives the chat.turn spans. Defaults to the global
 	// provider, which is a no-op when OTLP is disabled.
 	TracerProvider trace.TracerProvider
 	// Metrics records chat/token counters. May be nil.
 	Metrics *telemetry.Metrics
-	// TurnTimeout overrides cfg.A2ATurnTimeout.
-	TurnTimeout time.Duration
 }
 
 // Service runs chat turns and manages conversations for every entry point.
 type Service struct {
-	db          *sql.DB
-	repo        repo
-	agents      AgentProvider
-	access      AgentAccess
-	a2a         *a2a.Factory
-	usage       usage.Recorder
-	audit       audit.Recorder
-	config      *config.Config
-	turnTimeout time.Duration
-	now         func() time.Time
-	tracer      trace.Tracer
-	metrics     *telemetry.Metrics
+	db      *sql.DB
+	repo    repo
+	agents  AgentProvider
+	access  AgentAccess
+	a2a     *a2a.Factory
+	usage   usage.Recorder
+	audit   audit.Recorder
+	now     func() time.Time
+	tracer  trace.Tracer
+	metrics *telemetry.Metrics
 
 	mu      sync.Mutex
 	running map[string]*runningTurn
+	// shuttingDown rejects new turns once graceful shutdown begins.
+	shuttingDown bool
 }
 
 // NewService builds the chat service.
@@ -96,31 +92,22 @@ func NewService(d Deps) *Service {
 	if recorder == nil {
 		recorder = usage.Noop{}
 	}
-	timeout := d.TurnTimeout
-	if timeout <= 0 && d.Config != nil {
-		timeout = d.Config.A2ATurnTimeout
-	}
-	if timeout <= 0 {
-		timeout = 3 * time.Minute
-	}
 	tp := d.TracerProvider
 	if tp == nil {
 		tp = otel.GetTracerProvider()
 	}
 	return &Service{
-		db:          d.DB,
-		repo:        repo{db: d.DB},
-		agents:      d.Agents,
-		access:      d.Access,
-		a2a:         d.A2A,
-		usage:       recorder,
-		audit:       log,
-		config:      d.Config,
-		turnTimeout: timeout,
-		now:         domain.Now,
-		tracer:      tp.Tracer(telemetry.InstrumentationName),
-		metrics:     d.Metrics,
-		running:     make(map[string]*runningTurn),
+		db:      d.DB,
+		repo:    repo{db: d.DB},
+		agents:  d.Agents,
+		access:  d.Access,
+		a2a:     d.A2A,
+		usage:   recorder,
+		audit:   log,
+		now:     domain.Now,
+		tracer:  tp.Tracer(telemetry.InstrumentationName),
+		metrics: d.Metrics,
+		running: make(map[string]*runningTurn),
 	}
 }
 
@@ -319,6 +306,12 @@ func (s *Service) begin(ctx context.Context, in turn.Input) (*turnState, error) 
 	if in.Source != turn.SourceWeb && in.Source != turn.SourceLark && in.Source != turn.SourceMCP {
 		return nil, apperr.Invalid("不支持的会话来源：" + string(in.Source))
 	}
+	s.mu.Lock()
+	shuttingDown := s.shuttingDown
+	s.mu.Unlock()
+	if shuttingDown {
+		return nil, apperr.Conflict("服务正在关闭，请稍后重试")
+	}
 	// Check the requested agent before resolveConversation so a denied user
 	// never gets an empty conversation row created for them.
 	if agentID := strings.TrimSpace(in.AgentID); agentID != "" {
@@ -364,6 +357,27 @@ func (s *Service) begin(ctx context.Context, in turn.Input) (*turnState, error) 
 	}
 	span.SetAttributes(attrs...)
 
+	taskID, contextID := s.continuation(ctx, in)
+	turnID := domain.NewID("tr")
+	rt := &runningTurn{
+		TurnID:         turnID,
+		UserID:         in.UserID,
+		AgentID:        agent.ID,
+		ConversationID: conversation.ID,
+		cancel:         cancel,
+		taskID:         taskID,
+		contextID:      contextID,
+	}
+	// Reserve the running slot before any writes so shutdown either rejects
+	// this turn or sees and cancels it; the persistence writes themselves use
+	// a non-cancelable context so a client disconnect cannot split the rows.
+	if !s.register(rt) {
+		abortErr := apperr.Conflict("服务正在关闭，请稍后重试")
+		s.abortBegin(cancel, span, abortErr)
+		return nil, abortErr
+	}
+	writeCtx, cancelWrites := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancelWrites()
 	userMsg := domain.Message{
 		ID:             domain.NewID("msg"),
 		ConversationID: conversation.ID,
@@ -373,22 +387,12 @@ func (s *Service) begin(ctx context.Context, in turn.Input) (*turnState, error) 
 		TraceID:        traceID,
 		CreatedAt:      now,
 	}
-	if err := s.repo.insertMessage(ctx, userMsg); err != nil {
+	if err := s.repo.insertMessage(writeCtx, userMsg); err != nil {
+		s.unregister(turnID)
 		s.abortBegin(cancel, span, err)
 		return nil, apperr.Internal(err)
 	}
 
-	taskID, contextID := s.continuation(ctx, in)
-	rt := &runningTurn{
-		UserID:         in.UserID,
-		AgentID:        agent.ID,
-		ConversationID: conversation.ID,
-		cancel:         cancel,
-		taskID:         taskID,
-		contextID:      contextID,
-	}
-	turnID := domain.NewID("tr")
-	rt.TurnID = turnID
 	record := domain.Turn{
 		ID:             turnID,
 		ConversationID: conversation.ID,
@@ -400,7 +404,8 @@ func (s *Service) begin(ctx context.Context, in turn.Input) (*turnState, error) 
 		ContextID:      contextID,
 		StartedAt:      now,
 	}
-	if err := s.repo.insertTurn(ctx, record); err != nil {
+	if err := s.repo.insertTurn(writeCtx, record); err != nil {
+		s.unregister(turnID)
 		s.abortBegin(cancel, span, err)
 		return nil, apperr.Internal(err)
 	}
@@ -420,7 +425,6 @@ func (s *Service) begin(ctx context.Context, in turn.Input) (*turnState, error) 
 		cancel:       cancel,
 		running:      rt,
 	}
-	s.register(rt)
 	return st, nil
 }
 
@@ -566,11 +570,12 @@ func (s *Service) execute(st *turnState, sink turn.Sink) (res turn.Result, err e
 	// task/context/usage attributes are attached.
 	defer func() { s.endTurnSpan(st, res, err) }()
 
-	execCtx, cancelTimeout := context.WithTimeout(st.otelCtx, s.turnTimeout)
-	defer cancelTimeout()
+	// A turn follows the upstream agent until it completes, fails, or the
+	// user/caller cancels the context. There is no hub-side turn timeout.
+	execCtx := st.otelCtx
 
 	if s.a2a == nil {
-		return s.fail(st, sink, fmt.Errorf("A2A 客户端未初始化"))
+		return s.fail(st, sink, apperr.Internal(fmt.Errorf("A2A 客户端未初始化")))
 	}
 	caller, err := s.a2a.Acquire(execCtx, a2a.Target{
 		AgentID:      st.agent.ID,
@@ -634,8 +639,11 @@ func (s *Service) execute(st *turnState, sink turn.Sink) (res turn.Result, err e
 		res.FinishedAt = s.now()
 	}
 
-	// When the user cancels a running task, tell the upstream agent too.
-	if res.State == turn.StateCanceled && res.TaskID != "" {
+	// Tell the upstream agent to cancel when this hub turn stops locally
+	// (user cancel, caller deadline, or client disconnect). Otherwise the task
+	// keeps running and occupies the A2A context for the next message.
+	if res.TaskID != "" && res.State != turn.StateCompleted &&
+		(res.State == turn.StateCanceled || st.ctx.Err() != nil) {
 		cancelCtx, cancel := context.WithTimeout(context.WithoutCancel(st.ctx), 3*time.Second)
 		_ = caller.CancelTask(cancelCtx, res.TaskID)
 		cancel()
@@ -697,13 +705,11 @@ func (s *Service) persist(st *turnState, res *turn.Result, runErr error) {
 	now := s.now()
 	s.normalizeCumulativeUsage(ctx, st, res)
 
-	errorCode := ""
+	errorCode, errorMessage := "", ""
 	if runErr != nil || res.State == turn.StateFailed {
-		if ae := apperr.From(runErr); ae != nil {
-			errorCode = fmt.Sprintf("%d", int(ae.Code))
-		} else {
-			errorCode = "1008"
-		}
+		code, message := failureDetails(runErr, res.State)
+		errorCode = fmt.Sprintf("%d", code)
+		errorMessage = message
 	}
 
 	assistant := domain.Message{
@@ -717,6 +723,7 @@ func (s *Service) persist(st *turnState, res *turn.Result, runErr error) {
 		UsageJSON:      marshalUsage(res.Usage),
 		ToolsJSON:      marshalTools(res.Tools),
 		ErrorCode:      errorCode,
+		ErrorMessage:   errorMessage,
 		CreatedAt:      now,
 	}
 	_ = s.repo.insertMessage(ctx, assistant)
@@ -842,10 +849,14 @@ func (s *Service) recordUsage(ctx context.Context, st *turnState, res turn.Resul
 	}
 }
 
-func (s *Service) register(rt *runningTurn) {
+func (s *Service) register(rt *runningTurn) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.shuttingDown {
+		return false
+	}
 	s.running[rt.TurnID] = rt
+	return true
 }
 
 func (s *Service) unregister(turnID string) {
@@ -870,6 +881,36 @@ func (s *Service) RunningTurns() []string {
 		out = append(out, id)
 	}
 	return out
+}
+
+// Shutdown rejects new turns, cancels every in-process turn, and waits until
+// they have finished persisting and canceling their upstream A2A tasks.
+// Graceful shutdown calls it so no upstream task outlives the hub process.
+func (s *Service) Shutdown(ctx context.Context) error {
+	s.mu.Lock()
+	s.shuttingDown = true
+	s.mu.Unlock()
+
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		s.mu.Lock()
+		for _, rt := range s.running {
+			if rt.cancel != nil {
+				rt.cancel()
+			}
+		}
+		remaining := len(s.running)
+		s.mu.Unlock()
+		if remaining == 0 {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
 }
 
 // CancelTurn cancels a running turn owned by userID. It is idempotent: a turn
@@ -932,8 +973,12 @@ func (s *Service) CancelAgentTaskForUser(ctx context.Context, userID, agentID, t
 	return s.CancelAgentTask(ctx, agentID, taskID)
 }
 
+const agentTaskRPCTimeout = 30 * time.Second
+
 // GetAgentTask fetches an upstream A2A task (used by the MCP gateway).
 func (s *Service) GetAgentTask(ctx context.Context, agentID, taskID string) (*sdka2a.Task, error) {
+	ctx, cancel := context.WithTimeout(ctx, agentTaskRPCTimeout)
+	defer cancel()
 	agent, auth, err := s.agentForCall(ctx, agentID)
 	if err != nil {
 		return nil, err
@@ -956,6 +1001,8 @@ func (s *Service) GetAgentTask(ctx context.Context, agentID, taskID string) (*sd
 // CancelAgentTask cancels an upstream A2A task and returns its resulting state
 // (used by the MCP gateway).
 func (s *Service) CancelAgentTask(ctx context.Context, agentID, taskID string) (*sdka2a.Task, error) {
+	ctx, cancel := context.WithTimeout(ctx, agentTaskRPCTimeout)
+	defer cancel()
 	agent, auth, err := s.agentForCall(ctx, agentID)
 	if err != nil {
 		return nil, err
@@ -1085,6 +1132,49 @@ func asUpstream(err error) error {
 		return ae
 	}
 	return apperr.Upstream(err)
+}
+
+const maxErrorMessageRunes = 600
+
+// failureDetails returns the public error code and readable reason stored on
+// a failed assistant message and sent in the SSE error frame. Upstream errors
+// keep their underlying diagnostic so a reloaded conversation can explain why
+// the turn failed.
+func failureDetails(err error, state turn.State) (int, string) {
+	if err == nil {
+		if state != turn.StateFailed {
+			return 0, ""
+		}
+		return int(apperr.CodeInternal), "Agent 执行失败"
+	}
+	public := apperr.From(asUpstream(err))
+	message := strings.TrimSpace(public.Message)
+	// Only task failures carry a user-facing detail from the agent. Transport,
+	// DNS, card and internal errors keep their generic message so hostnames,
+	// IPs and raw response bodies do not leak into chat history.
+	if public.Code == apperr.CodeUpstream && public.Err != nil && errors.Is(err, a2a.ErrTaskFailed) {
+		detail := strings.TrimSpace(public.Err.Error())
+		if detail != "" && detail != message {
+			if message != "" {
+				message += "：" + detail
+			} else {
+				message = detail
+			}
+		}
+	}
+	if message == "" {
+		message = "Agent 执行失败"
+	}
+	return int(public.Code), truncateErrorMessage(message)
+}
+
+func truncateErrorMessage(message string) string {
+	message = strings.Join(strings.Fields(message), " ")
+	runes := []rune(message)
+	if len(runes) <= maxErrorMessageRunes {
+		return message
+	}
+	return string(runes[:maxErrorMessageRunes]) + "…"
 }
 
 // abortBegin ends a turn span whose turn could not be started.
