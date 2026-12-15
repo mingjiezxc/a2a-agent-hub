@@ -961,3 +961,18 @@ ConfigMap 与 key-only Secret 管理、按 allowlist 命名空间部署 MCP Depl
 | OCR | 多轮 `ocr review`：首轮/第三轮发现的高/中/低风险问题（MCP 更新把 Service manifest 写入 Deployment、Secret 更新后读回失败丢审计、system Secret 可被接管、MCP Service 重复与引用检查、query key 缓存、前端 env 来源状态等）已全部修复并由测试覆盖；最终一轮 21 条 low/medium 也已修复（未再整轮重跑）。工具告警（`code_search` 正则被 git grep 拒绝、一次 context compaction 取消、早期 LLM 超时）为环境/工具层问题，已通过改用显式 OpenAI 协议 gateway 与手工复核闭环 |
 | 复测（部署前） | `go test -race -count=1 ./...` 全包通过；`make lint` 干净；`make web-check` 19 files / 89 tests passed；E2E `E2E_UI=1 pnpm test` **40 passed (38.8s)** |
 | 部署（.102，2026-12-15） | 前次因 `.102` LXC 停机不可达；本次恢复后完成。镜像 `a2a-agent-hub:test-20261215-0d68365`（代码 `0d68365`）导入 containerd，`kubectl set image` 发布（Deployment 既有的 `Recreate` 单副本策略，避免启动迁移并发），rollout `1/1`、0 重启；PG 备份 `/root/backup/a2a-hub-pre-kube-20261215-140443.dump`；`schema_migrations` 1–5 → 1–7（0006 `messages.error_message`、0007 `agentgateway_sources`/`console_url`）；已 apply 只读 ClusterRole/Binding `a2a-agent-hub-kube-reader`，`KUBE_DISCOVERY_NAMESPACES`/`KUBE_WRITE_NAMESPACES` 为空（默认只读）；`/api/auth/config` 返回 `test-20261215-0d68365`，公网 `/healthz` `/readyz` 200，`/api/kube/overview` 未登录 401；回滚镜像 `test-20261213-2348` 保留 |
+
+## Kube Admin 多集群连接与页面化命名空间 (2026-12-15)
+
+本次把 Kube Admin 改为页面管理的多集群控制台：新增 `/kube/clusters`、`GET/POST /api/kube/clusters` 与 cluster-scoped 工作区接口；管理员可通过 config.yaml（kubeconfig，多 context）或 API Server + Token 接入多个集群；每集群独立配置发现/写入命名空间 allowlist（写入留空即只读）；凭据加密落库、只写不读；内置 `incluster` 继续使用 ServiceAccount；`KUBE_DISCOVERY_NAMESPACES`/`KUBE_WRITE_NAMESPACES` 降级为首次启动一次性种子。新增迁移 `migrations/postgres/0008_kube_clusters.sql`，旧 kagent/agentgateway 关联回填到 `incluster`。kagent 同步改用所属集群的 kube client，外部集群 Controller URL 必须 Hub 可达；同步归属并加并发保护，避免跨集群/跨来源接管 Agent。
+
+| check | evidence |
+|---|---|
+| Go | `go test ./...` 全包通过；受影响包 `go test -race -count=1 ./internal/kubecluster ./internal/kubeadmin ./internal/kagent ./internal/agents` 通过；`go vet ./...`、`gofmt` 干净；`go build ./cmd/server` 通过 |
+| 前端 | `pnpm typecheck`、`pnpm lint` 干净；Vitest **25 files / 112 tests passed**；`pnpm build` 通过 |
+| 数据库/迁移 | `internal/db/kube_migration_test.go` 在 pre-0008 schema 上验证旧关联回填、builtin 行与按集群唯一约束；`internal/kubecluster` 验证加密、凭据轮换、原子导入/创建、缓存指纹失效、SSAR 403 与 CA 复用 |
+| 隔离与安全 | 多集群 fake API 测试覆盖同名 ConfigMap/关联隔离、页面上加/删写白名单、跨集群关联 404、删除有关联集群 409；kagent 测试覆盖外部集群不改写内置 `.svc` seed、并发归属冲突与所属集群 client；审计/日志/响应无凭据 |
+| 评审 | 独立后端/前端只读评审结论均已处理（跨集群 kagent 归属、并发同步保护、SSAR 403、非原子创建、kubeconfig context 持久化、缓存轮换、ConfigMap/MCP null 数组、弹窗关闭丢错、Sidebar 集群选择等）。OCR 审查输出的可见 findings 已修复；OCR 会话落盘受只读 `/root/workspace/.ocr-home` 限制失败（环境/工具层），非代码或测试失败 |
+| 部署前备份 | .102：`/root/backup/a2a-hub-pre-multicluster-20261215-153603/`（`pre.dump` 144K，`pg_restore --list` 可读；旧 `deployment.yaml`、`configmap.yaml`） |
+| 部署（.102，2026-12-15） | 镜像 `a2a-agent-hub:test-20261215-ff41913`（代码 `ff41913`）经 `.101` 构建，`docker save` → `k3s ctr images import` 导入 .102 containerd；`kubectl set image` 发布，Deployment `Recreate` 单副本；rollout `1/1`、Pod `restarts=0`；`schema_migrations` 1–7 → 1–8，`kube_clusters` 生成 `incluster/当前集群/in_cluster/namespaces_initialized=1`，旧 `agent_sources=1`、`agentgateway_sources=1` 均回填 `incluster`，`agents=2` 保持；`KUBE_*` 为空（内置集群默认只读）；公网 `/api/auth/config` 返回 `test-20261215-ff41913`，`/healthz` `/readyz` 200，`/api/kube/overview` `/api/kube/clusters` 未登录 401，`/kube/clusters` 200；回滚镜像 `a2a-agent-hub:test-20261215-0d68365` 保留（迁移 0008 不回退，回滚前先按备份评估） |
+| 未重跑 | 多集群更新后未重跑浏览器 E2E（仅更新 `e2e/tests/console.spec.ts` 路由矩阵）；部署后已做公网版本/健康/鉴权/静态页与数据库实测 |
