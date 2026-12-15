@@ -432,7 +432,7 @@ func TestGroupListCounts(t *testing.T) {
 	}
 }
 
-func TestGroupNameUniquenessAcrossDialects(t *testing.T) {
+func TestGroupNameUniqueness(t *testing.T) {
 	env := newTestEnv(t)
 	ctx := context.Background()
 	first, err := env.svc.Create(ctx, env.actor(env.admin), Input{Name: "Dev-Ö"})
@@ -444,7 +444,7 @@ func TestGroupNameUniquenessAcrossDialects(t *testing.T) {
 		t.Fatalf("create other group: %v", err)
 	}
 
-	// The Go-level check folds Unicode case, which SQLite's NOCASE would miss.
+	// The Go-level check folds Unicode case.
 	_, err = env.svc.Create(ctx, env.actor(env.admin), Input{Name: "dev-ö"})
 	requireConflict(t, err, "已存在同名用户组")
 

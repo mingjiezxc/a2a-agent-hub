@@ -1,0 +1,42 @@
+# Copy this file, replace REPLACE_NAMESPACE everywhere (including the
+# RoleBinding namespace), then apply it. Give the same namespace to
+# KUBE_WRITE_NAMESPACES on the hub. Never grant these permissions cluster-wide
+# and never grant Pod exec/logs or Secret watch.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: a2a-agent-hub-kube-admin
+  namespace: REPLACE_NAMESPACE
+rules:
+  - apiGroups: [""]
+    resources: ["services"]
+    verbs: ["get", "list", "create", "update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["configmaps", "secrets"]
+    verbs: ["get", "list", "create", "update", "patch", "delete"]
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "list", "create", "update", "patch", "delete"]
+  - apiGroups: ["gateway.networking.k8s.io"]
+    resources: ["httproutes"]
+    verbs: ["get", "list", "create", "update", "patch", "delete"]
+  - apiGroups: ["agentgateway.dev"]
+    resources: ["agentgatewaymodels", "agentgatewaybackends", "agentgatewaypolicies"]
+    verbs: ["get", "list", "create", "update", "patch", "delete"]
+  - apiGroups: ["api.kagent.dev"]
+    resources: ["modelconfigs", "remotemcpservers", "egresspolicies"]
+    verbs: ["get", "list", "create", "update", "patch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: a2a-agent-hub-kube-admin
+  namespace: REPLACE_NAMESPACE
+subjects:
+  - kind: ServiceAccount
+    name: a2a-agent-hub
+    namespace: a2a-agent-hub
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: a2a-agent-hub-kube-admin

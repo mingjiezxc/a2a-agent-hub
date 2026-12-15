@@ -87,7 +87,7 @@ type AgentAccess interface {
 }
 
 // ConversationStore owns Lark chat bindings and conversations. The default
-// implementation is the SQLite repository from internal/db; tests use fakes.
+// implementation is the PostgreSQL repository from internal/db; tests use fakes.
 type ConversationStore interface {
 	// ActiveConversation returns the newest active conversation for one chat
 	// and agent.

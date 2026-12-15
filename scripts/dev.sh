@@ -20,4 +20,9 @@ fi
 export AUTH_DEV_LOGIN="${AUTH_DEV_LOGIN:-1}"
 export APP_ADDR="${APP_ADDR:-:8788}"
 
+if [[ -z "${DATABASE_URL:-}" ]]; then
+  echo "DATABASE_URL is required (PostgreSQL DSN; SQLite support has been removed)" >&2
+  exit 2
+fi
+
 exec go run ./cmd/server

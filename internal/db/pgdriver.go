@@ -13,12 +13,6 @@ import (
 	pgxstdlib "github.com/jackc/pgx/v5/stdlib"
 )
 
-// SQL dialects returned by Dialect.
-const (
-	DialectSQLite   = "sqlite"
-	DialectPostgres = "postgres"
-)
-
 // pgPlaceholderDriverName is the database/sql driver name registered for the
 // placeholder-rewriting PostgreSQL driver.
 const pgPlaceholderDriverName = "pgx-placeholder"
@@ -48,16 +42,6 @@ func pgPlaceholder() (driver.Driver, error) {
 		sql.Register(pgPlaceholderDriverName, pgDriver)
 	})
 	return pgDriver, registerPGErr
-}
-
-// Dialect reports the SQL dialect behind the connection pool.
-func Dialect(sqlDB *sql.DB) string {
-	if sqlDB != nil {
-		if _, ok := sqlDB.Driver().(*placeholderDriver); ok {
-			return DialectPostgres
-		}
-	}
-	return DialectSQLite
 }
 
 // placeholderDriver wraps the pgx database/sql driver. Connections expose only

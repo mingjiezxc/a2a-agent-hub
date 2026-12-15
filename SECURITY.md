@@ -10,5 +10,5 @@ issue with secrets, tokens, or exploit details.
 - Rotate Lark app secrets and any PAT that may have leaked. PATs are shown only
   once and can be revoked from the console.
 - Put the service behind TLS; the bundled Nginx vhost terminates HTTPS.
-- Back up the SQLite volume; the encryption key is required to read encrypted
-  columns after a restore.
+- Back up PostgreSQL; the encryption key is required to read encrypted columns
+  after a restore.

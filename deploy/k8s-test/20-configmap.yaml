@@ -36,3 +36,9 @@ data:
   KAGENT_SOURCE_NAMESPACE: "kagent"
   KAGENT_SOURCE_CONTROLLER_URL: "http://kagent-controller.kagent.svc.cluster.local:8083"
   KAGENT_SOURCE_SYNC_INTERVAL: "120s"
+  # Empty discovery scans every namespace the read ClusterRole can see; set an
+  # explicit comma-separated list to scope it. Empty write allowlist is
+  # read-only. Apply the per-namespace Role from
+  # deploy/kube-admin/write-role-example.yaml before enabling writes.
+  KUBE_DISCOVERY_NAMESPACES: ""
+  KUBE_WRITE_NAMESPACES: ""

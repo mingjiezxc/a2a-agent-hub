@@ -25,8 +25,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags "-s -w -X main.version=
 
 FROM ${RUNTIME_IMAGE}
 RUN apk add --no-cache ca-certificates tzdata \
-    && adduser -D -u 10001 -h /app hub \
-    && mkdir -p /data && chown hub:hub /data
+    && adduser -D -u 10001 -h /app hub
 COPY --from=gobuild /out/a2a-agent-hub /usr/local/bin/a2a-agent-hub
 # seed-agents is the one-shot bootstrap job (cmd/seed-agents): it registers the
 # agent directory and binds the Lark bot before the server starts.
@@ -35,12 +34,9 @@ COPY --from=gobuild /out/a2a-agent-hub /usr/local/bin/a2a-agent-hub
 # the job never completes.
 COPY --from=gobuild /out/seed-agents /usr/local/bin/seed-agents
 USER 10001
-# DATABASE_URL (PostgreSQL DSN) is supplied through the env file; DB_PATH stays
-# as the SQLite path used by the migration tool and the rollback image.
-ENV APP_ADDR=:8788 \
-    DB_PATH=/data/a2a.db
+# DATABASE_URL (PostgreSQL DSN) is supplied through the env file.
+ENV APP_ADDR=:8788
 EXPOSE 8788
-VOLUME ["/data"]
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
     CMD wget -qO- http://127.0.0.1:8788/healthz >/dev/null || exit 1
 ENTRYPOINT ["/usr/local/bin/a2a-agent-hub"]

@@ -13,7 +13,7 @@ import (
 	"github.com/mingjiezxc/a2a-agent-hub/internal/testutil"
 )
 
-// tableColumn is one row of PRAGMA table_info.
+// tableColumn mirrors one PostgreSQL information_schema column row.
 type tableColumn struct {
 	Name       string
 	Type       string
@@ -22,35 +22,7 @@ type tableColumn struct {
 	PrimaryKey int
 }
 
-func tableColumns(t *testing.T, sqlDB *sql.DB, table string) map[string]tableColumn {
-	t.Helper()
-	rows, err := sqlDB.QueryContext(context.Background(), `PRAGMA table_info(`+table+`)`)
-	if err != nil {
-		t.Fatalf("table_info %s: %v", table, err)
-	}
-	defer rows.Close()
-	out := make(map[string]tableColumn)
-	for rows.Next() {
-		var (
-			cid     int
-			col     tableColumn
-			notNull int
-			pk      int
-		)
-		if err := rows.Scan(&cid, &col.Name, &col.Type, &notNull, &col.Default, &pk); err != nil {
-			t.Fatalf("scan table_info %s: %v", table, err)
-		}
-		col.NotNull = notNull != 0
-		col.PrimaryKey = pk
-		out[col.Name] = col
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("table_info %s: %v", table, err)
-	}
-	return out
-}
-
-// foreignKey is one row of PRAGMA foreign_key_list.
+// foreignKey mirrors one PostgreSQL foreign-key column row.
 type foreignKey struct {
 	Table    string
 	From     string
@@ -58,56 +30,7 @@ type foreignKey struct {
 	OnDelete string
 }
 
-func foreignKeys(t *testing.T, sqlDB *sql.DB, table string) []foreignKey {
-	t.Helper()
-	rows, err := sqlDB.QueryContext(context.Background(), `PRAGMA foreign_key_list(`+table+`)`)
-	if err != nil {
-		t.Fatalf("foreign_key_list %s: %v", table, err)
-	}
-	defer rows.Close()
-	var out []foreignKey
-	for rows.Next() {
-		var (
-			id, seq                     int
-			tableName, from, to         string
-			onUpdate, onDelete, matches string
-		)
-		if err := rows.Scan(&id, &seq, &tableName, &from, &to, &onUpdate, &onDelete, &matches); err != nil {
-			t.Fatalf("scan foreign_key_list %s: %v", table, err)
-		}
-		out = append(out, foreignKey{Table: tableName, From: from, To: to, OnDelete: onDelete})
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("foreign_key_list %s: %v", table, err)
-	}
-	return out
-}
-
-func indexColumns(t *testing.T, sqlDB *sql.DB, index string) []string {
-	t.Helper()
-	rows, err := sqlDB.QueryContext(context.Background(), `PRAGMA index_info(`+index+`)`)
-	if err != nil {
-		t.Fatalf("index_info %s: %v", index, err)
-	}
-	defer rows.Close()
-	var out []string
-	for rows.Next() {
-		var (
-			seqNo, cid int
-			name       string
-		)
-		if err := rows.Scan(&seqNo, &cid, &name); err != nil {
-			t.Fatalf("scan index_info %s: %v", index, err)
-		}
-		out = append(out, name)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("index_info %s: %v", index, err)
-	}
-	return out
-}
-
-// pgTableColumns mirrors tableColumns using the PostgreSQL catalogs. The
+// pgTableColumns reads column definitions from the PostgreSQL catalogs. The
 // default value loses PostgreSQL's ::type cast suffix (for example 'open').
 func pgTableColumns(t *testing.T, sqlDB *sql.DB, table string) map[string]tableColumn {
 	t.Helper()
@@ -231,8 +154,7 @@ func entriesByKey(entries []domain.AgentAccessEntry) map[string]domain.AgentAcce
 }
 
 func TestMigration0002Schema(t *testing.T) {
-	// Assert the PostgreSQL schema (the production target); the SQLite PRAGMA
-	// helpers below are kept for the pre-0003 upgrade simulation in users_test.go.
+	// Assert the PostgreSQL schema.
 	sqlDB := testutil.NewDB(t)
 	ctx := context.Background()
 
@@ -353,13 +275,7 @@ func TestMigrateIsIdempotentForAgentAccess(t *testing.T) {
 	if err := db.Migrate(ctx, sqlDB); err != nil {
 		t.Fatalf("third migrate: %v", err)
 	}
-	// PostgreSQL applies the merged 0001 migration; the SQLite history keeps
-	// 0002 as a separate version. (T21 rewrites the rest of this SQLite-shaped
-	// schema test for PostgreSQL.)
-	wantedVersion := 2
-	if db.Dialect(sqlDB) == db.DialectPostgres {
-		wantedVersion = 1
-	}
+	wantedVersion := 1
 	var n int
 	if err := sqlDB.QueryRowContext(ctx,
 		`SELECT COUNT(1) FROM schema_migrations WHERE version = ?`, wantedVersion).Scan(&n); err != nil {

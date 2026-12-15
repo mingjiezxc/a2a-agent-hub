@@ -66,9 +66,9 @@ type ManagerOptions struct {
 	Config *config.Config
 	// DB is used to build the default repositories when Store/Events are nil.
 	DB *sql.DB
-	// Store persists apps (default: SQLite repository).
+	// Store persists apps (default: PostgreSQL repository).
 	Store AppStore
-	// Events de-duplicates inbound events (default: SQLite repository).
+	// Events de-duplicates inbound events (default: PostgreSQL repository).
 	Events EventStore
 	// Box decrypts app secrets.
 	Box *secrets.Box

@@ -33,7 +33,7 @@ type ServiceOptions struct {
 	// DB builds the default repositories when Store/Conversations/Events are
 	// nil.
 	DB *sql.DB
-	// Store persists app records (default: SQLite repository).
+	// Store persists app records (default: PostgreSQL repository).
 	Store AppStore
 	// Conversations resolves chat bindings and conversations.
 	Conversations ConversationStore

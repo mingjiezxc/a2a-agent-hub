@@ -212,7 +212,7 @@ export function KagentPanel({ meta }: { meta: KagentMeta }) {
 
       <p className="flex items-center gap-1.5 text-xs text-subtle">
         <Boxes aria-hidden className="h-3.5 w-3.5" />
-        快照由“Kagent 关联”同步写入；systemPrompt、环境变量与 Secret 引用不会离开 kagent 集群。
+        快照由 Kube Admin 的 Kagent 关联同步写入；systemPrompt、环境变量与 Secret 引用不会离开 kagent 集群。
       </p>
     </div>
   )

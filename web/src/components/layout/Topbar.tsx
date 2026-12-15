@@ -26,6 +26,7 @@ function sectionTitle(pathname: string): string {
   if (pathname === '/') return '对话'
   if (pathname.startsWith('/agents/')) return 'Agent 详情'
   if (pathname === '/agents') return 'Agents'
+  if (pathname === '/kube' || pathname.startsWith('/kube/')) return 'Kube Admin'
   if (pathname === '/lark') return '飞书应用'
   if (pathname === '/credentials') return '访问令牌'
   if (pathname === '/groups') return '用户组'

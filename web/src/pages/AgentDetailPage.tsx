@@ -19,6 +19,7 @@ import { queryKeys } from '../lib/query-keys'
 import { agentDetailSchema, agentSchema, type AgentDetail } from '../lib/schemas'
 import { formatDateTime } from '../lib/format'
 import { agentSourceBadge, agentStatus, authTypeLabel, toolSource } from '../lib/labels'
+import { kubeAssociationPath } from '../lib/kube'
 import { useCurrentUser } from '../hooks/use-me'
 import { AgentAccessPanel } from '../components/agents/AgentAccessPanel'
 import { AgentDialog } from '../components/agents/AgentDialog'
@@ -402,7 +403,11 @@ export default function AgentDetailPage() {
                     <div className="flex flex-wrap items-center gap-1.5">
                       {isAdmin ? (
                         <Link
-                          to="/kagent"
+                          to={
+                            agent.source.id
+                              ? kubeAssociationPath(agent.source.kind || 'kagent', agent.source.id)
+                              : '/kube'
+                          }
                           className="inline-flex items-center gap-1 text-xs text-accent hover:text-accent-strong"
                         >
                           <Link2 aria-hidden className="h-3 w-3" />
@@ -455,7 +460,7 @@ export default function AgentDetailPage() {
               <div className="surface-card p-6">
                 <p className="text-sm font-medium text-ink">尚未同步到 kagent 元数据</p>
                 <p className="mt-1 text-xs leading-5 text-muted">
-                  在「Kagent 关联」页点击“同步”，或等待后台同步完成后刷新本页。
+                  在「Kube Admin」的 Kagent 关联页点击“刷新同步”，或等待后台同步完成后刷新本页。
                 </p>
               </div>
             )}

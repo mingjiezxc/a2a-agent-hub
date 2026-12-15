@@ -14,9 +14,7 @@ type Config struct {
 	Env           string
 	Addr          string
 	PublicBaseURL string
-	// DBPath is the SQLite file used when DatabaseURL is empty (legacy/rollback).
-	DBPath string
-	// DatabaseURL is a PostgreSQL DSN (postgres://...); when set it wins over DBPath.
+	// DatabaseURL is the required PostgreSQL DSN (postgres://...).
 	DatabaseURL  string
 	LogLevel     string
 	TrustProxy   bool
@@ -57,6 +55,13 @@ type Config struct {
 	KagentSourceControllerURL string
 	KagentSourceSyncInterval  time.Duration
 
+	// Kube Admin namespaces. Writes (and ConfigMap/Secret access) are limited
+	// to KubeWriteNamespaces; an empty list disables every cluster write.
+	// An empty KubeDiscoveryNamespaces scans every namespace the ServiceAccount
+	// can list (the read-only ClusterRole is the actual boundary).
+	KubeDiscoveryNamespaces []string
+	KubeWriteNamespaces     []string
+
 	OTLPEndpoint         string
 	OTELServiceName      string
 	OTELMetricUserLabels bool
@@ -65,24 +70,11 @@ type Config struct {
 	Version string
 }
 
-// DBDSN returns the connection string the server should open: DATABASE_URL
-// (PostgreSQL) takes precedence, otherwise the SQLite DB_PATH (legacy/rollback).
-func (c *Config) DBDSN() string {
-	if c == nil {
-		return ""
-	}
-	if dsn := strings.TrimSpace(c.DatabaseURL); dsn != "" {
-		return dsn
-	}
-	return c.DBPath
-}
-
 func Load() (*Config, error) {
 	c := &Config{
 		Env:           get("APP_ENV", "development"),
 		Addr:          get("APP_ADDR", ":8788"),
 		PublicBaseURL: strings.TrimRight(get("PUBLIC_BASE_URL", "http://127.0.0.1:8788"), "/"),
-		DBPath:        get("DB_PATH", "./.data/a2a.db"),
 		DatabaseURL:   get("DATABASE_URL", ""),
 		LogLevel:      get("LOG_LEVEL", "info"),
 		TrustProxy:    getBool("TRUST_PROXY", false),
@@ -107,6 +99,9 @@ func Load() (*Config, error) {
 		KagentSourceControllerURL: get("KAGENT_SOURCE_CONTROLLER_URL", "http://kagent-controller.kagent.svc.cluster.local:8083"),
 		KagentSourceSyncInterval:  getDuration("KAGENT_SOURCE_SYNC_INTERVAL", 5*time.Minute),
 
+		KubeDiscoveryNamespaces: splitList(get("KUBE_DISCOVERY_NAMESPACES", "")),
+		KubeWriteNamespaces:     splitList(get("KUBE_WRITE_NAMESPACES", "")),
+
 		OTLPEndpoint:         get("OTEL_EXPORTER_OTLP_ENDPOINT", ""),
 		OTELServiceName:      get("OTEL_SERVICE_NAME", "a2a-agent-hub"),
 		OTELMetricUserLabels: getBool("OTEL_METRIC_USER_LABELS", true),
@@ -114,6 +109,14 @@ func Load() (*Config, error) {
 	}
 	c.MCPPublicURL = get("MCP_PUBLIC_URL", c.PublicBaseURL+"/mcp")
 	c.CookieSecure = strings.HasPrefix(strings.ToLower(c.PublicBaseURL), "https://")
+	c.DatabaseURL = strings.TrimSpace(c.DatabaseURL)
+	if c.DatabaseURL == "" {
+		return nil, fmt.Errorf("DATABASE_URL is required (PostgreSQL DSN; SQLite support has been removed)")
+	}
+	lowerDSN := strings.ToLower(c.DatabaseURL)
+	if !strings.HasPrefix(lowerDSN, "postgres://") && !strings.HasPrefix(lowerDSN, "postgresql://") {
+		return nil, fmt.Errorf("DATABASE_URL must be a postgres:// or postgresql:// DSN; SQLite support has been removed")
+	}
 	c.KagentSourceNamespace = strings.TrimSpace(c.KagentSourceNamespace)
 	if c.KagentSourceNamespace == "" {
 		c.KagentSourceNamespace = "kagent"

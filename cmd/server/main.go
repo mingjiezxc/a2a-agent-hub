@@ -24,6 +24,8 @@ import (
 	"github.com/mingjiezxc/a2a-agent-hub/internal/groups"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/httpx"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/kagent"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/kube"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/kubeadmin"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/lark"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/mcp"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/secrets"
@@ -54,7 +56,7 @@ func run() error {
 	rootCtx, rootCancel := context.WithCancel(context.Background())
 	defer rootCancel()
 
-	sqlDB, err := db.Open(cfg.DBDSN())
+	sqlDB, err := db.Open(cfg.DatabaseURL)
 	if err != nil {
 		return err
 	}
@@ -123,6 +125,17 @@ func run() error {
 	kagentSvc := kagent.NewService(kagent.Deps{
 		DB: sqlDB, Agents: agentSvc, Audit: auditSvc, Config: cfg, Logger: log,
 	})
+	var kubeClient *kube.Client
+	if kube.InClusterAvailable() {
+		kubeClient, err = kube.NewInCluster(20 * time.Second)
+		if err != nil {
+			log.Warn("kube admin client disabled", "err", err)
+			kubeClient = nil
+		}
+	}
+	kubeSvc := kubeadmin.NewService(kubeadmin.Deps{
+		DB: sqlDB, Kube: kubeClient, Kagent: kagentSvc, Audit: auditSvc, Config: cfg, Logger: log,
+	})
 	chatSvc := chat.NewService(chat.Deps{
 		DB: sqlDB, Agents: agentSvc, Access: agentSvc, A2A: a2aFactory, Usage: usageSvc, Audit: auditSvc,
 		TracerProvider: tel.TracerProvider(), Metrics: tel.Metrics(),
@@ -187,6 +200,7 @@ func run() error {
 	groupsSvc.Register(mux)
 	agentSvc.Register(mux)
 	kagentSvc.Register(mux)
+	kubeSvc.Register(mux)
 	chatSvc.Register(mux)
 	larkSvc.Register(mux)
 	credSvc.Register(mux)

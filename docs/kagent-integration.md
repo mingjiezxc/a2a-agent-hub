@@ -1,9 +1,10 @@
 # Kagent 关联
 
-控制台可以把一个 **kagent 目录** 关联进来：管理员只填名称、命名空间和
-controller 地址，Hub 就会通过集群内 ServiceAccount 只读发现 `Agent` /
+> Kube Admin 将 kagent 与 agentgateway 关联、ConfigMap/Secret 和 MCP 部署统一在 `/kube`。kagent 自动发现、关联设置与资源管理见 [kube-admin.md](kube-admin.md)；旧的 `/api/kagent` 接口和 `/kagent` 路径继续兼容（页面重定向到 `/kube`）。
+
+控制台可以在 **Kube Admin** 中自动发现并关联一个 **kagent 目录**：Hub 通过集群内 ServiceAccount 只读发现 `Agent` /
 `AgentTemplate` / `ModelConfig` / `RemoteMCPServer`，自动注册或接管对应
-Agent，并把 kagent 侧信息展示在 Agent 详情页。
+Agent，并把 kagent 侧信息展示在 Agent 详情页。Kube Admin 还提供 kagent 的 UI 只读信息、console_url、Models/Tools/Egress 配置；旧的 `/api/kagent` 接口和 `/kagent` 路径继续兼容。
 
 ## 1. 为什么是“集群内直连”
 
@@ -91,7 +92,7 @@ Agent 保留自己的 ACL，重新同步不会覆盖人工策略。默认受限�
 
 ## 6. 安全边界
 
-- 发现只读；Hub 没有 kube 写权限，也不会写 kagent CR。
+- kagent 发现与 Agent 同步路径只读，不读取 Secret；Kube Admin 的资源配置和 Secret 管理使用单独的写权限与 allowlist，且不会修改 Helm 管理的 kagent UI Deployment/ConfigMap。
 - 不读任何 Secret；来源配置不包含凭据。
 - 来源 Agent 的 kube/controller 地址来自管理员配置，Hub 仍对 Agent URL 做
   SSRF 校验，卡片接口钉定后的地址也会再校验。

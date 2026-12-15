@@ -211,6 +211,7 @@ cluster (`GET /api/kagent/config` → `in_cluster`).
   "kind": "kagent",
   "namespace": "kagent",
   "controller_url": "http://kagent-controller.kagent.svc.cluster.local:8083",
+  "console_url": "",
   "sync_interval": 300,
   "default_access_mode": "restricted",
   "enabled": true,
@@ -228,7 +229,7 @@ cluster (`GET /api/kagent/config` → `in_cluster`).
 |---|---|---|---|
 | GET | `/api/kagent/config` | — | `{ in_cluster, default_namespace, default_controller_url }` |
 | GET | `/api/kagent/sources` | — | array of sources with linked/missing counts |
-| POST | `/api/kagent/sources` | `{ "name", "namespace"?, "controller_url"?, "sync_interval"?, "default_access_mode"?, "enabled"?, "sync"? }` | `sync` defaults true; `default_access_mode` defaults `restricted`; returns `{ source, sync }`; a failed first sync still creates the source with `status=error` |
+| POST | `/api/kagent/sources` | `{ "name", "namespace"?, "controller_url"?, "console_url"?, "sync_interval"?, "default_access_mode"?, "enabled"?, "sync"? }` | `sync` defaults true; `default_access_mode` defaults `restricted`; `console_url` is the optional Hub-side Kagent UI link; returns `{ source, sync }`; a failed first sync still creates the source with `status=error` |
 | GET | `/api/kagent/sources/{id}` | — | `{ source, items: [{ ref, name, template, model, ready, state, agent_id, agent_name, agent_url, agent_status }] }` |
 | PATCH | `/api/kagent/sources/{id}` | same fields, all optional; `sync` optional | partial update; returns `{ source, sync }` |
 | DELETE | `/api/kagent/sources/{id}` | — | unlinks every agent (they stay) and deletes the source; returns `{ unlinked }` |
@@ -252,6 +253,48 @@ and `status=offline`; its conversations and ACL are kept.
 applied only when the sync **creates** an agent. An existing/adopted agent keeps
 its own `access_mode` and ACL entries, so re-syncing or changing the default
 never overwrites a manual policy.
+
+## Kube Admin (admin)
+
+Kube Admin APIs are mounted under `/api/kube` and require an `admin` session.
+Discovery uses the pod ServiceAccount; writes are further restricted to
+`KUBE_WRITE_NAMESPACES` and Kubernetes RBAC. See
+[kube-admin.md](kube-admin.md) for operator setup and security boundaries.
+
+| Method | Path | Body / query | Notes |
+|---|---|---|---|
+| GET | `/api/kube/overview` | — | `{ in_cluster, can_write, write_namespaces, discovery_namespaces }` |
+| GET | `/api/kube/discovery` | — | `{ kagent: Candidate[], agentgateway: Candidate[], warnings }`; never writes |
+| GET | `/api/kube/associations` | — | unified kagent + agentgateway association list |
+| POST | `/api/kube/associations` | `{ kind, name, namespace, controller_url?, gateway_name?, sync?, ... }` | server revalidates the live controller Service / Gateway; 201 |
+| GET/PATCH/DELETE | `/api/kube/associations/{kind}/{id}` | PATCH: partial association fields | detail includes kagent items and `kagent_ui`; DELETE never deletes cluster resources |
+| POST | `/api/kube/associations/{kind}/{id}/sync` | — | refreshes kagent agents or Gateway health |
+| GET | `/api/kube/catalog/{type}` | — | concrete kind, API version, allowed/required spec keys |
+| GET | `/api/kube/resources/{type}?association=` | — | list in the association namespace; external resources included read-only |
+| GET | `/api/kube/resources/{type}/{namespace}/{name}?association=` | — | filtered spec + resourceVersion + ownership |
+| POST | `/api/kube/resources/{type}/preview?namespace=&name=` | `{ association, spec, resource_version?, adopt? }` | server-side dry-run; returns `valid`, `error`, action and spec |
+| PUT/DELETE | `/api/kube/resources/{type}/{namespace}/{name}` | PUT: `{ association, spec, resource_version?, adopt? }`; DELETE query `association=` | only Hub-created resources are deletable; external resources require explicit adopt |
+| GET | `/api/kube/configmaps?namespace=` | — | metadata-only ConfigMap list in a writable namespace |
+| GET | `/api/kube/configmaps/{namespace}/{name}` | — | data + binaryData key names + resourceVersion |
+| POST | `/api/kube/configmaps` | `{ namespace, name, data }` | create Hub-owned ConfigMap |
+| PUT/DELETE | `/api/kube/configmaps/{namespace}/{name}` | PUT: `{ data, resource_version, adopt? }` | merge-patches only changed/removed keys |
+| POST | `/api/kube/configmaps/preview` | `{ namespace, name, data }` | dry-run validation |
+| GET | `/api/kube/secrets?namespace=` | — | metadata-only Secret list; no data |
+| GET | `/api/kube/secrets/{namespace}/{name}/keys` | — | type, key names, resourceVersion; **never values** |
+| POST | `/api/kube/secrets` | `{ namespace, name, type, data: { key: value } }` | values are write-only; response has metadata + key names only |
+| PATCH/DELETE | `/api/kube/secrets/{namespace}/{name}` | PATCH: `{ set, remove, resource_version, adopt? }` | merge-patches only named keys; never reads data for the update; no-store |
+| GET | `/api/kube/mcp-templates` | — | server-owned MCP templates |
+| GET | `/api/kube/mcp-services` | — | Hub-managed MCP Deployment summaries |
+| POST | `/api/kube/mcp-services/preview` | MCP deploy input | dry-run Service + Deployment, returns manifests |
+| POST | `/api/kube/mcp-services` | `{ namespace, name, template, image, protocol?, port?, path?, replicas?, env?, file_mounts?, image_pull_secrets?, cpu_request?, cpu_limit?, memory_request?, memory_limit? }` | creates Deployment + Service; 201 |
+| GET/PUT/DELETE | `/api/kube/mcp-services/{namespace}/{name}` | PUT: same input + `resource_version` | only Hub-created bundles |
+
+Supported resource types are `kagent.models`, `kagent.tools`,
+`kagent.egress`, `gateway.models`, `gateway.routers`, `gateway.rules`, and
+`gateway.vmcps`. `gateway.models` resolves to `AgentgatewayModel` when served,
+otherwise an LLM `AgentgatewayBackend`; `gateway.routers` pins `parentRefs` to
+the associated Gateway. Request bodies reject unknown fields. Secret values
+never appear in responses, dry-run output, audit records or logs.
 
 ## Users (admin)
 
@@ -297,8 +340,8 @@ user removed from a default group is not re-added by a later login.
 
 - `name` is required, at most 64 characters; names are unique case-insensitively
   (409 `已存在同名用户组`). The comparison runs in Go (`strings.EqualFold`) on top
-  of the database index, so SQLite (ASCII-only `NOCASE`) and PostgreSQL
-  (`lower()`) reject the same names. `description` is at most 200 characters.
+  of the PostgreSQL index (`lower()`), so both paths reject the same names.
+  `description` is at most 200 characters.
 - `members` is always present in a `GroupView` — an empty array, never omitted —
   and lists only the ids/names of the group (never tenant keys or open ids).
 - `member_ids` is capped at 500, trimmed and de-duplicated; every id must exist

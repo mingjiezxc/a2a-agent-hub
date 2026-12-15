@@ -25,7 +25,9 @@ type AgentSource struct {
 	Kind          string
 	Namespace     string
 	ControllerURL string
-	SyncInterval  int
+	// ConsoleURL is an optional browser-facing Kagent UI URL set by an admin.
+	ConsoleURL   string
+	SyncInterval int
 	// DefaultAccessMode is applied to agents created by this source. An
 	// existing agent keeps its own access_mode/entries (manual ACL wins).
 	DefaultAccessMode string
@@ -38,6 +40,23 @@ type AgentSource struct {
 	UpdatedAt         time.Time
 	AgentCount        int
 	MissingCount      int
+}
+
+// AgentgatewaySource is an associated agentgateway installation, anchored to
+// one Gateway resource. No cluster credentials are stored.
+type AgentgatewaySource struct {
+	ID           string
+	Name         string
+	Namespace    string
+	GatewayName  string
+	GatewayClass string
+	Enabled      bool
+	Status       string
+	StatusDetail string
+	LastSyncedAt *time.Time
+	CreatedBy    string
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
 }
 
 // KagentMeta is the whitelisted kagent-side snapshot stored on a linked agent.

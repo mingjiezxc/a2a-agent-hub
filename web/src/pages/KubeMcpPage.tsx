@@ -1,0 +1,710 @@
+import { useState, type ReactNode } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link } from 'react-router-dom'
+import { Plus, RefreshCw, Trash2 } from 'lucide-react'
+import { apiRequest, describeApiError } from '../lib/api'
+import { queryKeys } from '../lib/query-keys'
+import {
+  kubeOverviewSchema,
+  mcpDetailSchema,
+  mcpListSchema,
+  mcpManifestListSchema,
+  mcpStatusVariant,
+  mcpTemplateListSchema,
+  type MCPDetail,
+  type MCPEnv,
+  type MCPFileMount,
+  type MCPInput,
+  type MCPSummary,
+} from '../lib/kube'
+import { Badge } from '../components/ui/Badge'
+import { Button } from '../components/ui/Button'
+import { ConfirmDialog, Modal } from '../components/ui/Dialog'
+import { Field, Input, Select } from '../components/ui/Field'
+import { EmptyState, ErrorState, InlineAlert, Skeleton } from '../components/ui/Feedback'
+import { TableWrap } from '../components/ui/Surface'
+import { useToast } from '../components/ui/Toast'
+
+export default function KubeMcpPage() {
+  const queryClient = useQueryClient()
+  const { notify } = useToast()
+  const [editor, setEditor] = useState<{ open: boolean; namespace: string; name: string }>({
+    open: false,
+    namespace: '',
+    name: '',
+  })
+  const [deleteTarget, setDeleteTarget] = useState<MCPSummary | null>(null)
+
+  const overviewQuery = useQuery({
+    queryKey: queryKeys.kubeOverview,
+    queryFn: ({ signal }) => apiRequest('/api/kube/overview', { schema: kubeOverviewSchema, signal }),
+  })
+  const listQuery = useQuery({
+    queryKey: queryKeys.kubeMcpList,
+    queryFn: ({ signal }) => apiRequest('/api/kube/mcp-services', { schema: mcpListSchema, signal }),
+    enabled: overviewQuery.data?.in_cluster === true,
+  })
+  const remove = useMutation({
+    mutationFn: (item: MCPSummary) =>
+      apiRequest<null>(`/api/kube/mcp-services/${item.namespace}/${encodeURIComponent(item.name)}`, {
+        method: 'DELETE',
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.kubeMcpList })
+      setDeleteTarget(null)
+      notify({ title: 'MCP 部署已删除', variant: 'success' })
+    },
+    onError: (error) => notify({ title: '删除失败', description: describeApiError(error), variant: 'error' }),
+  })
+
+  if (overviewQuery.isPending) return <Skeleton className="h-40 w-full" />
+  if (overviewQuery.isError) {
+    return <ErrorState title="无法加载 Kube Admin 配置" message={describeApiError(overviewQuery.error)} />
+  }
+  const overview = overviewQuery.data
+  if (!overview.in_cluster) {
+    return <InlineAlert tone="warning" title="当前实例不在 Kubernetes 集群内">无法部署 MCP 服务。</InlineAlert>
+  }
+  if (!overview.can_write || overview.write_namespaces.length === 0) {
+    return (
+      <InlineAlert tone="info" title="没有可部署的命名空间">
+        配置 KUBE_WRITE_NAMESPACES 并授予 Deployment/Service 写权限后，可在此部署 MCP 服务。
+      </InlineAlert>
+    )
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 className="text-sm font-semibold text-ink">MCP 服务部署</h2>
+          <p className="mt-1 text-xs text-muted">
+            部署 Deployment + ClusterIP Service，自动带 agentgateway MCP appProtocol；不会自动修改 Agent 或 vMCP。
+          </p>
+        </div>
+        <div className="flex gap-2">
+          <Button size="sm" variant="ghost" onClick={() => void listQuery.refetch()}>
+            <RefreshCw aria-hidden className="h-3.5 w-3.5" />
+            刷新
+          </Button>
+          <Button
+            size="sm"
+            variant="primary"
+            onClick={() => setEditor({ open: true, namespace: overview.write_namespaces[0] ?? '', name: '' })}
+          >
+            <Plus aria-hidden className="h-3.5 w-3.5" />
+            部署 MCP 服务
+          </Button>
+        </div>
+      </div>
+
+      {listQuery.isPending ? (
+        <Skeleton className="h-24 w-full" />
+      ) : listQuery.isError ? (
+        <ErrorState compact title="无法加载 MCP 部署" message={describeApiError(listQuery.error)} onRetry={() => void listQuery.refetch()} />
+      ) : (listQuery.data ?? []).length === 0 ? (
+        <div className="surface-card">
+          <EmptyState
+            title="还没有 Hub 管理的 MCP 部署"
+            description="从向导选择命名空间和镜像，先预览 Deployment/Service，再写入集群。"
+          />
+        </div>
+      ) : (
+        <TableWrap>
+          <table className="table-shell">
+            <thead>
+              <tr>
+                <th>服务</th>
+                <th>镜像</th>
+                <th>状态</th>
+                <th>入口</th>
+                <th className="text-right">操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(listQuery.data ?? []).map((item) => (
+                <tr key={`${item.namespace}/${item.name}`}>
+                  <td>
+                    <p className="font-medium text-ink">{item.name}</p>
+                    <p className="font-mono text-xs text-muted">ns/{item.namespace}</p>
+                  </td>
+                  <td>
+                    <p className="max-w-64 truncate font-mono text-xs text-muted" title={item.image}>{item.image}</p>
+                    <p className="text-xs text-subtle">{item.path || '—'}</p>
+                  </td>
+                  <td>
+                    <Badge variant={mcpStatusVariant(item.status)}>
+                      {item.status}
+                    </Badge>
+                    <p className="mt-1 text-xs text-muted">
+                      {item.ready_replicas}/{item.desired_replicas} ready
+                    </p>
+                    {item.status_detail ? <p className="mt-1 max-w-52 truncate text-xs text-muted" title={item.status_detail}>{item.status_detail}</p> : null}
+                  </td>
+                  <td>
+                    <p className="max-w-64 break-all font-mono text-[11px] text-muted">{item.service_url}</p>
+                  </td>
+                  <td>
+                    <div className="flex justify-end gap-1">
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => setEditor({ open: true, namespace: item.namespace, name: item.name })}
+                      >
+                        编辑
+                      </Button>
+                      <Button
+                        size="icon-sm"
+                        variant="ghost"
+                        aria-label="删除 MCP 部署"
+                        className="text-danger hover:bg-danger-soft hover:text-danger"
+                        onClick={() => setDeleteTarget(item)}
+                      >
+                        <Trash2 aria-hidden className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </TableWrap>
+      )}
+
+      {editor.open ? (
+        <MCPEditor
+          key={`${editor.namespace}/${editor.name || 'new'}`}
+          namespaces={overview.write_namespaces}
+          namespace={editor.namespace}
+          name={editor.name}
+          onClose={() => setEditor({ open: false, namespace: '', name: '' })}
+          onSaved={() => {
+            setEditor({ open: false, namespace: '', name: '' })
+            void queryClient.invalidateQueries({ queryKey: queryKeys.kubeMcpList })
+          }}
+        />
+      ) : null}
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        onOpenChange={(open) => {
+          if (!open) setDeleteTarget(null)
+        }}
+        title="删除 MCP 部署？"
+        description={`将删除 ${deleteTarget?.namespace ?? ''}/${deleteTarget?.name ?? ''} 的 Deployment 与 Service；不会删除其引用的 ConfigMap/Secret。`}
+        confirmLabel="删除部署"
+        destructive
+        loading={remove.isPending}
+        onConfirm={() => {
+          if (deleteTarget) remove.mutate(deleteTarget)
+        }}
+      />
+    </div>
+  )
+}
+
+function emptyInput(namespace: string): MCPInput {
+  return {
+    namespace,
+    name: '',
+    template: '',
+    image: '',
+    protocol: '',
+    port: 0,
+    path: '',
+    replicas: 1,
+    env: [],
+    file_mounts: [],
+    image_pull_secrets: [],
+    cpu_request: '',
+    cpu_limit: '',
+    memory_request: '',
+    memory_limit: '',
+    resource_version: '',
+  }
+}
+
+interface MCPEditorProps {
+  namespaces: string[]
+  namespace: string
+  name: string
+  onClose: () => void
+  onSaved: () => void
+}
+
+function MCPEditor(props: MCPEditorProps) {
+  const editing = Boolean(props.name)
+  const detailQuery = useQuery({
+    queryKey: queryKeys.kubeMcp(props.namespace, props.name),
+    queryFn: ({ signal }) =>
+      apiRequest(`/api/kube/mcp-services/${props.namespace}/${encodeURIComponent(props.name)}`, {
+        schema: mcpDetailSchema,
+        signal,
+      }),
+    enabled: editing,
+    retry: false,
+    refetchOnMount: 'always',
+  })
+  if (editing && detailQuery.isPending) {
+    return (
+      <Modal open onOpenChange={props.onClose} title="加载 MCP 部署…" size="xl">
+        <Skeleton className="h-64 w-full" />
+      </Modal>
+    )
+  }
+  if (editing && detailQuery.isError) {
+    return (
+      <Modal open onOpenChange={props.onClose} title="无法加载 MCP 部署" size="xl">
+        <ErrorState compact title="加载失败" message={describeApiError(detailQuery.error)} />
+      </Modal>
+    )
+  }
+  return (
+    <MCPEditorForm
+      key={detailQuery.data?.resource_version ?? 'new'}
+      {...props}
+      detail={detailQuery.data}
+    />
+  )
+}
+
+function MCPEditorForm({
+  namespaces,
+  namespace,
+  name,
+  onClose,
+  onSaved,
+  detail,
+}: MCPEditorProps & { detail?: MCPDetail }) {
+  const editing = Boolean(name)
+  const queryClient = useQueryClient()
+  const { notify } = useToast()
+  const [input, setInput] = useState<MCPInput>(() => detail?.spec ?? emptyInput(namespace))
+  const [pullSecretsText, setPullSecretsText] = useState(() =>
+    (detail?.spec.image_pull_secrets ?? []).join(', '),
+  )
+  const [preview, setPreview] = useState<unknown[] | null>(null)
+  const [error, setError] = useState('')
+
+  const templatesQuery = useQuery({
+    queryKey: queryKeys.kubeMcpTemplates,
+    queryFn: ({ signal }) => apiRequest('/api/kube/mcp-templates', { schema: mcpTemplateListSchema, signal }),
+  })
+  const update = (patch: Partial<MCPInput>) => {
+    setInput((current) => ({ ...current, ...patch }))
+    setPreview(null)
+    setError('')
+  }
+  const templates = templatesQuery.data ?? []
+  const selectedTemplate =
+    templates.find((item) => item.id === input.template) ?? templates[0]
+  const payload = (): MCPInput => ({
+    ...input,
+    template: input.template || selectedTemplate?.id || '',
+    protocol: input.protocol || selectedTemplate?.protocol || '',
+    port: input.port || selectedTemplate?.port || 0,
+    path: input.path || selectedTemplate?.path || '',
+  })
+
+  const previewMutation = useMutation({
+    mutationFn: () =>
+      apiRequest('/api/kube/mcp-services/preview', {
+        method: 'POST',
+        body: payload(),
+        schema: mcpManifestListSchema,
+      }),
+    onSuccess: (manifests) => {
+      setPreview(manifests)
+      setError('')
+    },
+    onError: (mutationError) => {
+      setPreview(null)
+      setError(describeApiError(mutationError))
+    },
+  })
+
+  const saveMutation = useMutation({
+    mutationFn: () => {
+      if (!editing) {
+        return apiRequest('/api/kube/mcp-services', {
+          method: 'POST',
+          body: payload(),
+          schema: mcpDetailSchema,
+        })
+      }
+      return apiRequest(`/api/kube/mcp-services/${namespace}/${encodeURIComponent(name)}`, {
+        method: 'PUT',
+        body: payload(),
+        schema: mcpDetailSchema,
+      })
+    },
+    onSuccess: (saved) => {
+      queryClient.setQueryData(queryKeys.kubeMcp(saved.namespace, saved.name), saved)
+      notify({ title: editing ? 'MCP 部署已更新' : 'MCP 部署已创建', variant: 'success' })
+      onSaved()
+    },
+    onError: (mutationError) => setError(describeApiError(mutationError)),
+  })
+
+  return (
+    <Modal
+      open
+      onOpenChange={onClose}
+      title={editing ? `编辑 MCP 部署 ${namespace}/${name}` : '部署 MCP 服务'}
+      description="所有字段在预览时先做服务端 dry-run；Secret 只通过 secretKeyRef 引用，不接受明文密钥。"
+      size="xl"
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>取消</Button>
+          <Button variant="secondary" loading={previewMutation.isPending} onClick={() => previewMutation.mutate()}>
+            预览资源
+          </Button>
+          <Button
+            variant="primary"
+            loading={saveMutation.isPending}
+            disabled={!preview}
+            onClick={() => saveMutation.mutate()}
+          >
+            {editing ? '保存部署' : '部署'}
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-5">
+        {error ? <InlineAlert tone="danger" title="操作失败">{error}</InlineAlert> : null}
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="命名空间" htmlFor="mcp-namespace" required>
+            <Select
+              id="mcp-namespace"
+              value={input.namespace}
+              disabled={editing}
+              onChange={(event) => update({ namespace: event.target.value })}
+              options={namespaces.map((ns) => ({ value: ns, label: `ns/${ns}` }))}
+            />
+          </Field>
+          <Field label="名称" htmlFor="mcp-name" required hint="Deployment 和 Service 同名，小写 DNS 标签。">
+            <Input
+              id="mcp-name"
+              value={input.name}
+              disabled={editing}
+              onChange={(event) => update({ name: event.target.value })}
+            />
+          </Field>
+          <Field label="模板" htmlFor="mcp-template" hint="模板只提供默认协议、端口和路径。">
+            <Select
+              id="mcp-template"
+              value={input.template || selectedTemplate?.id || ''}
+              onChange={(event) => {
+                const tpl = templates.find((item) => item.id === event.target.value)
+                update(tpl ? {
+                  template: tpl.id,
+                  protocol: tpl.protocol,
+                  port: tpl.port,
+                  path: tpl.path,
+                } : { template: event.target.value })
+              }}
+              options={templates.map((tpl) => ({ value: tpl.id, label: tpl.name }))}
+            />
+          </Field>
+          <Field label="镜像" htmlFor="mcp-image" required hint="建议固定 digest 或版本；不接受容器内 privileged 配置。">
+            <Input
+              id="mcp-image"
+              className="font-mono text-xs"
+              value={input.image}
+              onChange={(event) => update({ image: event.target.value })}
+              placeholder="registry.example.com/mcp-server:1.0.0"
+            />
+          </Field>
+          <Field label="协议" htmlFor="mcp-protocol">
+            <Select
+              id="mcp-protocol"
+              value={input.protocol || selectedTemplate?.protocol || ''}
+              onChange={(event) => update({ protocol: event.target.value })}
+              options={[
+                { value: 'STREAMABLE_HTTP', label: 'STREAMABLE_HTTP' },
+                { value: 'SSE', label: 'SSE' },
+              ]}
+            />
+          </Field>
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="端口" htmlFor="mcp-port">
+              <Input
+                id="mcp-port"
+                type="number"
+                value={input.port || selectedTemplate?.port || ''}
+                onChange={(event) => update({ port: Number(event.target.value) || 0 })}
+              />
+            </Field>
+            <Field label="路径" htmlFor="mcp-path">
+              <Input
+                id="mcp-path"
+                value={input.path || selectedTemplate?.path || ''}
+                onChange={(event) => update({ path: event.target.value })}
+              />
+            </Field>
+          </div>
+          <Field label="副本数" htmlFor="mcp-replicas">
+            <Input
+              id="mcp-replicas"
+              type="number"
+              min={1}
+              max={10}
+              value={input.replicas}
+              onChange={(event) => update({ replicas: Number(event.target.value) || 1 })}
+            />
+          </Field>
+          <Field label="imagePullSecrets" htmlFor="mcp-pull-secrets" hint="逗号分隔已有 Secret 名称；只引用，不读取值。">
+            <Input
+              id="mcp-pull-secrets"
+              value={pullSecretsText}
+              onChange={(event) => {
+                const nextText = event.target.value
+                setPullSecretsText(nextText)
+                update({
+                  image_pull_secrets: nextText
+                    .split(',')
+                    .map((item) => item.trim())
+                    .filter(Boolean),
+                })
+              }}
+            />
+          </Field>
+        </div>
+        <div className="grid gap-3 sm:grid-cols-4">
+          {(
+            [
+              ['cpu_request', 'CPU request'],
+              ['cpu_limit', 'CPU limit'],
+              ['memory_request', 'Memory request'],
+              ['memory_limit', 'Memory limit'],
+            ] as const
+          ).map(([key, label]) => (
+            <Field key={key} label={label} htmlFor={`mcp-${key}`}>
+              <Input
+                id={`mcp-${key}`}
+                value={input[key]}
+                placeholder="使用服务端默认值"
+                onChange={(event) => update({ [key]: event.target.value })}
+              />
+            </Field>
+          ))}
+        </div>
+
+        <p className="text-xs text-muted">
+          需要新的 ConfigMap 或 Secret？先到{' '}
+          <Link to="/kube/config" target="_blank" className="font-medium text-accent hover:text-accent-strong">
+            配置与密钥
+          </Link>{' '}
+          创建，再回来填写引用；Secret 值不会回显。
+        </p>
+
+        <ResourceList
+          title="环境变量"
+          onAdd={() =>
+            update({
+              env: [
+                ...input.env,
+                { kind: 'literal', name: '', value: '', config_map_name: '', config_map_key: '', secret_name: '', secret_key: '' },
+              ],
+            })
+          }
+        >
+          {input.env.map((entry, index) => (
+            <EnvRow
+              key={index}
+              index={index}
+              entry={entry}
+              onChange={(next) => update({ env: input.env.map((item, i) => (i === index ? next : item)) })}
+              onRemove={() => update({ env: input.env.filter((_, i) => i !== index) })}
+            />
+          ))}
+        </ResourceList>
+
+        <ResourceList
+          title="只读文件挂载"
+          onAdd={() => update({ file_mounts: [...input.file_mounts, { kind: 'configmap', name: '', key: '', mount_path: '' }] })}
+        >
+          {input.file_mounts.map((mount, index) => (
+            <MountRow
+              key={index}
+              index={index}
+              mount={mount}
+              onChange={(next) => update({ file_mounts: input.file_mounts.map((item, i) => (i === index ? next : item)) })}
+              onRemove={() => update({ file_mounts: input.file_mounts.filter((_, i) => i !== index) })}
+            />
+          ))}
+        </ResourceList>
+
+        {preview ? (
+          <details open className="rounded-lg border border-line bg-surface-muted/40 px-3 py-2">
+            <summary className="cursor-pointer text-xs font-semibold text-ink">预览资源（服务端 dry-run 通过）</summary>
+            <pre className="scroll-elegant mt-2 max-h-72 overflow-auto whitespace-pre-wrap break-all font-mono text-[11px] text-muted">
+              {JSON.stringify(preview, null, 2)}
+            </pre>
+          </details>
+        ) : null}
+      </div>
+    </Modal>
+  )
+}
+
+function ResourceList({
+  title,
+  onAdd,
+  children,
+}: {
+  title: string
+  onAdd: () => void
+  children: ReactNode
+}) {
+  return (
+    <div className="space-y-2 rounded-lg border border-line p-3">
+      <div className="flex items-center justify-between">
+        <p className="text-xs font-semibold text-ink">{title}</p>
+        <Button size="sm" variant="ghost" onClick={onAdd}>
+          <Plus aria-hidden className="h-3.5 w-3.5" />
+          添加
+        </Button>
+      </div>
+      {children}
+    </div>
+  )
+}
+
+function envKind(entry: MCPEnv): 'literal' | 'configmap' | 'secret' {
+  if (entry.secret_name || entry.secret_key) return 'secret'
+  if (entry.config_map_name || entry.config_map_key) return 'configmap'
+  return 'literal'
+}
+
+function EnvRow({
+  index,
+  entry,
+  onChange,
+  onRemove,
+}: {
+  index: number
+  entry: MCPEnv
+  onChange: (next: MCPEnv) => void
+  onRemove: () => void
+}) {
+  const kind = (entry.kind || envKind(entry)) as 'literal' | 'configmap' | 'secret'
+  return (
+    <div className="grid gap-2 rounded-lg border border-line p-2 sm:grid-cols-[minmax(0,150px)_minmax(0,130px)_minmax(0,1fr)_auto]">
+      <Input
+        aria-label={`环境变量名 ${index + 1}`}
+        placeholder="ENV_NAME"
+        value={entry.name}
+        onChange={(event) => onChange({ ...entry, name: event.target.value })}
+      />
+      <Select
+        aria-label={`环境变量来源 ${index + 1}`}
+        value={kind}
+        onChange={(event) => {
+          const nextKind = event.target.value as 'literal' | 'configmap' | 'secret'
+          onChange({
+            ...entry,
+            kind: nextKind,
+            value: '',
+            config_map_name: '',
+            config_map_key: '',
+            secret_name: '',
+            secret_key: '',
+          })
+        }}
+        options={[
+          { value: 'literal', label: '字面量' },
+          { value: 'configmap', label: 'ConfigMap key' },
+          { value: 'secret', label: 'Secret key' },
+        ]}
+      />
+      {kind === 'literal' ? (
+        <Input
+          aria-label={`环境变量值 ${index + 1}`}
+          placeholder="非敏感字面量"
+          value={entry.value}
+          onChange={(event) => onChange({ ...entry, value: event.target.value })}
+        />
+      ) : kind === 'configmap' ? (
+        <div className="grid grid-cols-2 gap-2">
+          <Input
+            aria-label={`ConfigMap 名称 ${index + 1}`}
+            placeholder="ConfigMap"
+            value={entry.config_map_name}
+            onChange={(event) => onChange({ ...entry, config_map_name: event.target.value })}
+          />
+          <Input
+            aria-label={`ConfigMap key ${index + 1}`}
+            placeholder="key"
+            value={entry.config_map_key}
+            onChange={(event) => onChange({ ...entry, config_map_key: event.target.value })}
+          />
+        </div>
+      ) : (
+        <div className="grid grid-cols-2 gap-2">
+          <Input
+            aria-label={`Secret 名称 ${index + 1}`}
+            placeholder="Secret"
+            value={entry.secret_name}
+            onChange={(event) => onChange({ ...entry, secret_name: event.target.value })}
+          />
+          <Input
+            aria-label={`Secret key ${index + 1}`}
+            placeholder="key"
+            value={entry.secret_key}
+            onChange={(event) => onChange({ ...entry, secret_key: event.target.value })}
+          />
+        </div>
+      )}
+      <Button size="icon-sm" variant="ghost" aria-label={`移除环境变量 ${index + 1}`} onClick={onRemove}>
+        <Trash2 aria-hidden className="h-3.5 w-3.5" />
+      </Button>
+    </div>
+  )
+}
+
+function MountRow({
+  index,
+  mount,
+  onChange,
+  onRemove,
+}: {
+  index: number
+  mount: MCPFileMount
+  onChange: (next: MCPFileMount) => void
+  onRemove: () => void
+}) {
+  return (
+    <div className="grid gap-2 rounded-lg border border-line p-2 sm:grid-cols-[120px_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto]">
+      <Select
+        aria-label={`挂载类型 ${index + 1}`}
+        value={mount.kind}
+        onChange={(event) => onChange({ ...mount, kind: event.target.value })}
+        options={[
+          { value: 'configmap', label: 'ConfigMap' },
+          { value: 'secret', label: 'Secret' },
+        ]}
+      />
+      <Input
+        aria-label={`挂载资源名称 ${index + 1}`}
+        placeholder="名称"
+        value={mount.name}
+        onChange={(event) => onChange({ ...mount, name: event.target.value })}
+      />
+      <Input
+        aria-label={`挂载 key ${index + 1}`}
+        placeholder="key"
+        value={mount.key}
+        onChange={(event) => onChange({ ...mount, key: event.target.value })}
+      />
+      <Input
+        aria-label={`挂载路径 ${index + 1}`}
+        placeholder="/etc/mcp/config.json"
+        value={mount.mount_path}
+        onChange={(event) => onChange({ ...mount, mount_path: event.target.value })}
+      />
+      <Button size="icon-sm" variant="ghost" aria-label={`移除挂载 ${index + 1}`} onClick={onRemove}>
+        <Trash2 aria-hidden className="h-3.5 w-3.5" />
+      </Button>
+    </div>
+  )
+}

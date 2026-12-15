@@ -9,6 +9,9 @@
 #   scripts/smoke.sh                 # full run, temp dir cleaned up
 #   SMOKE_KEEP=1 scripts/smoke.sh    # keep temp dir with logs/artifacts
 #   SMOKE_HUB_PORT=18788 SMOKE_AGENT_PORT=9999 scripts/smoke.sh
+#   SMOKE_DATABASE_URL=postgres://... scripts/smoke.sh
+#                                      # required: a disposable PostgreSQL DB
+#   SMOKE_DB_RESET=1 scripts/smoke.sh  # required: allows dropping the DB schema
 #
 # Exit codes: 0 pass, 1 failure (or API not implemented yet), 2 bad environment.
 set -euo pipefail
@@ -62,7 +65,7 @@ cleanup() {
     fi
   done
 
-  if [[ $status -ne 0 ]]; then
+  if [[ $status -ne 0 && $status -ne 2 ]]; then
     echo
     ls -l "$LOG" >&2 2>/dev/null || true
     echo "--- hub log (tail) ---" >&2
@@ -73,7 +76,7 @@ cleanup() {
     echo "  $WORK" >&2
   fi
 
-  if [[ "$KEEP" == "1" || $status -ne 0 ]]; then
+  if [[ "$KEEP" == "1" || ( $status -ne 0 && $status -ne 2 ) ]]; then
     echo "kept artifacts in $WORK" >&2
   else
     rm -rf "$WORK"
@@ -141,6 +144,14 @@ say "preflight"
 command -v curl >/dev/null || fail "curl is required"
 command -v jq >/dev/null || fail "jq is required"
 command -v openssl >/dev/null || fail "openssl is required"
+if [[ -z "${SMOKE_DATABASE_URL:-}" ]]; then
+  echo "FAIL: SMOKE_DATABASE_URL is required: use a disposable PostgreSQL/TimescaleDB database (SQLite is removed)" >&2
+  exit 2
+fi
+if [[ "${SMOKE_DB_RESET:-}" != "1" ]]; then
+  echo "FAIL: SMOKE_DB_RESET=1 is required: the smoke run drops and recreates the public schema of SMOKE_DATABASE_URL" >&2
+  exit 2
+fi
 if curl -fsS --max-time 1 "$HUB/healthz" >/dev/null 2>&1; then
   fail "$HUB is already in use (set SMOKE_HUB_PORT)"
 fi
@@ -157,8 +168,11 @@ say "build binaries"
   go build -trimpath -o "$BIN/dev-agent" ./cmd/dev-agent
   go build -trimpath -o "$BIN/dev-mcp" ./cmd/dev-mcp
   go build -trimpath -o "$BIN/mcp-smoke" ./cmd/mcp-smoke
+  go build -trimpath -o "$BIN/dbadmin" ./cmd/dbadmin
 )
-ok "server, dev-agent, dev-mcp, mcp-smoke"
+ok "server, dev-agent, dev-mcp, mcp-smoke, dbadmin"
+
+DATABASE_URL="$SMOKE_DATABASE_URL" "$BIN/dbadmin" -reset -require-timescaledb >/dev/null
 
 # ── start fixtures ───────────────────────────────────────────────────────────
 say "start dev-agent"
@@ -168,13 +182,13 @@ AGENT_PID=$!
 wait_for "dev-agent" "$AGENT/healthz"
 ok "dev-agent $AGENT"
 
-say "start hub server (temp DB, AUTH_DEV_LOGIN=1)"
+say "start hub server (disposable PostgreSQL DB, AUTH_DEV_LOGIN=1)"
 ENCRYPTION_KEY="$(openssl rand -base64 32)"
 env \
   APP_ENV=development \
   APP_ADDR="127.0.0.1:${HUB_PORT}" \
   PUBLIC_BASE_URL="$HUB" \
-  DB_PATH="$WORK/smoke.db" \
+  DATABASE_URL="$SMOKE_DATABASE_URL" \
   AUTH_DEV_LOGIN=1 \
   APP_ENCRYPTION_KEY="$ENCRYPTION_KEY" \
   A2A_ALLOW_PRIVATE_HOSTS=true \

@@ -159,54 +159,6 @@ func TestMigration0004GroupSchema(t *testing.T) {
 	})
 }
 
-// TestMigration0004GroupSchemaSQLite pins the SQLite dialect: migration 4 is
-// recorded once and the NOCASE unique index is enforced by behaviour.
-func TestMigration0004GroupSchemaSQLite(t *testing.T) {
-	sqlDB, err := db.Open(":memory:")
-	if err != nil {
-		t.Fatalf("open sqlite: %v", err)
-	}
-	t.Cleanup(func() { _ = sqlDB.Close() })
-	ctx := context.Background()
-	if err := db.Migrate(ctx, sqlDB); err != nil {
-		t.Fatalf("migrate sqlite: %v", err)
-	}
-
-	var applied int
-	if err := sqlDB.QueryRowContext(ctx,
-		`SELECT COUNT(1) FROM schema_migrations WHERE version = 4`).Scan(&applied); err != nil {
-		t.Fatalf("count sqlite migration 4: %v", err)
-	}
-	if applied != 1 {
-		t.Fatalf("sqlite migration 4 recorded %d times, want 1", applied)
-	}
-
-	now := domain.MS(domain.Now())
-	if _, err := sqlDB.ExecContext(ctx,
-		`INSERT INTO user_groups (id, name, created_at, updated_at) VALUES (?,?,?,?)`,
-		"grp_a", "Team", now, now); err != nil {
-		t.Fatalf("insert group: %v", err)
-	}
-	var isDefault int
-	if err := sqlDB.QueryRowContext(ctx,
-		`SELECT is_default FROM user_groups WHERE id = ?`, "grp_a").Scan(&isDefault); err != nil {
-		t.Fatalf("read is_default: %v", err)
-	}
-	if isDefault != 0 {
-		t.Fatalf("is_default = %d, want 0", isDefault)
-	}
-	if _, err := sqlDB.ExecContext(ctx,
-		`INSERT INTO user_groups (id, name, created_at, updated_at) VALUES (?,?,?,?)`,
-		"grp_b", "team", now, now); !db.IsUniqueViolation(err) {
-		t.Fatalf("case variant insert error = %v, want a unique violation", err)
-	}
-	if _, err := sqlDB.ExecContext(ctx,
-		`INSERT INTO user_groups (id, name, is_default, created_at, updated_at) VALUES (?,?,?,?,?)`,
-		"grp_c", "Other", 2, now, now); err == nil {
-		t.Fatal("CHECK accepted is_default = 2 on SQLite")
-	}
-}
-
 func seedGroup(t *testing.T, sqlDB *sql.DB, id, name string, isDefault bool, members ...string) domain.UserGroup {
 	t.Helper()
 	now := domain.Now()
@@ -459,51 +411,6 @@ func TestJoinDefaultGroups(t *testing.T) {
 	}
 	if again != 0 {
 		t.Fatalf("second join inserted = %d, want 0 (idempotent)", again)
-	}
-}
-
-func TestJoinDefaultGroupsSQLite(t *testing.T) {
-	sqlDB, err := db.Open(":memory:")
-	if err != nil {
-		t.Fatalf("open sqlite: %v", err)
-	}
-	t.Cleanup(func() { _ = sqlDB.Close() })
-	ctx := context.Background()
-	if err := db.Migrate(ctx, sqlDB); err != nil {
-		t.Fatalf("migrate sqlite: %v", err)
-	}
-
-	now := domain.MS(domain.Now())
-	if _, err := sqlDB.ExecContext(ctx,
-		`INSERT INTO users (id, lark_open_id, name, created_at) VALUES (?,?,?,?)`,
-		"u_sqlite", "ou_sqlite", "SQLite User", now); err != nil {
-		t.Fatalf("seed user: %v", err)
-	}
-	for _, row := range []struct {
-		id        string
-		name      string
-		isDefault int
-	}{{"grp_sql_1", "默认", 1}, {"grp_sql_2", "普通", 0}} {
-		if _, err := sqlDB.ExecContext(ctx,
-			`INSERT INTO user_groups (id, name, is_default, created_at, updated_at) VALUES (?,?,?,?,?)`,
-			row.id, row.name, row.isDefault, now, now); err != nil {
-			t.Fatalf("seed group %s: %v", row.id, err)
-		}
-	}
-
-	inserted, err := db.JoinDefaultGroups(ctx, sqlDB, "u_sqlite", domain.Now())
-	if err != nil {
-		t.Fatalf("join default groups on sqlite: %v", err)
-	}
-	if inserted != 1 {
-		t.Fatalf("sqlite inserted = %d, want 1", inserted)
-	}
-	ids, err := db.ListUserGroupIDs(ctx, sqlDB, "u_sqlite")
-	if err != nil {
-		t.Fatalf("list group ids: %v", err)
-	}
-	if len(ids) != 1 {
-		t.Fatalf("sqlite groups = %v, want only the default group", ids)
 	}
 }
 

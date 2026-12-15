@@ -45,7 +45,7 @@ Additional context: `lark.open_id`, `lark.app_id`, `lark.chat_id`,
 | `mcp.tool.call` | core or upstream MCP tool invocation |
 | `agent.tool` | a tool reported by the agent for one turn (carries user_id/agent_id/tool.*) |
 
-Lark bot handling and OAuth are audited in SQLite (`audit_logs`); dedicated
+Lark bot handling and OAuth are audited in PostgreSQL (`audit_logs`); dedicated
 Lark/auth spans are not emitted in v0.1. Lark card updates are logged, not
 exported as a metric.
 

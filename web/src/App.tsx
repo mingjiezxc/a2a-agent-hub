@@ -1,5 +1,5 @@
 import { Component, lazy, Suspense, useEffect, type ReactNode } from 'react'
-import { Route, Routes, useLocation, useNavigate } from 'react-router-dom'
+import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { RotateCcw } from 'lucide-react'
 import { UNAUTHORIZED_EVENT } from './lib/api'
 import { ThemeProvider } from './components/theme/ThemeProvider'
@@ -16,7 +16,11 @@ import NotFoundPage from './pages/NotFoundPage'
 const ChatPage = lazy(() => import('./pages/ChatPage'))
 const AgentsPage = lazy(() => import('./pages/AgentsPage'))
 const AgentDetailPage = lazy(() => import('./pages/AgentDetailPage'))
-const KagentPage = lazy(() => import('./pages/KagentPage'))
+const KubeAdminPage = lazy(() => import('./pages/KubeAdminPage'))
+const KubeOverviewPage = lazy(() => import('./pages/KubeOverviewPage'))
+const KubeAssociationPage = lazy(() => import('./pages/KubeAssociationPage'))
+const KubeConfigPage = lazy(() => import('./pages/KubeConfigPage'))
+const KubeMcpPage = lazy(() => import('./pages/KubeMcpPage'))
 const LarkAppsPage = lazy(() => import('./pages/LarkAppsPage'))
 const CredentialsPage = lazy(() => import('./pages/CredentialsPage'))
 const GroupsPage = lazy(() => import('./pages/GroupsPage'))
@@ -92,7 +96,13 @@ export default function App() {
                 <Route index element={<ChatPage />} />
                 <Route path="agents" element={<AgentsPage />} />
                 <Route path="agents/:agentId" element={<AgentDetailPage />} />
-                <Route path="kagent" element={<KagentPage />} />
+                <Route path="kube" element={<KubeAdminPage />}>
+                  <Route index element={<KubeOverviewPage />} />
+                  <Route path="config" element={<KubeConfigPage />} />
+                  <Route path="mcp" element={<KubeMcpPage />} />
+                  <Route path="associations/:kind/:id" element={<KubeAssociationPage />} />
+                </Route>
+                <Route path="kagent" element={<Navigate to="/kube" replace />} />
                 <Route path="lark" element={<LarkAppsPage />} />
                 <Route path="credentials" element={<CredentialsPage />} />
                 <Route path="groups" element={<GroupsPage />} />

@@ -247,7 +247,7 @@ func textOf(msg *sdka2a.Message) string {
 	return b.String()
 }
 
-// testEnv wires the real agents + chat services against a temp SQLite DB.
+// testEnv wires the real agents + chat services against a temp PostgreSQL schema.
 type testEnv struct {
 	t       *testing.T
 	db      *sql.DB

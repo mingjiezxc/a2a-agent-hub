@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -38,7 +37,6 @@ func NewConfig(t *testing.T) *config.Config {
 		Env:                  "test",
 		Addr:                 "127.0.0.1:0",
 		PublicBaseURL:        "http://127.0.0.1:8788",
-		DBPath:               filepath.Join(t.TempDir(), "test.db"),
 		LogLevel:             "error",
 		DevLogin:             true,
 		EncryptionKey:        key,

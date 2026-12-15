@@ -939,3 +939,24 @@ Lark 停用/删除才取消该应用在途轮次（连接重启保留在途轮�
 | 备份/回滚 | PG 备份 `/root/backup/a2a-hub-prod-pre-turn-fix-20261215-105022.dump`；上一镜像 `70a67cf` 保留；迁移仅加列 |
 | Agent 移除 | 备份 `/root/backup/kagent-memory-smoke-20261215-105023/`；删除 `HTTPRoute`/`AgentgatewayPolicy`/A2A key `ConfigMap`/`Agent`/`AgentTemplate`，移除 seed ConfigMap 条目、Hub `agents` 行及飞书绑定中的 ID；剩余 10 个 Agent 全部 online/直连/已绑定 |
 | 旧失败记录 | 会话 `cv_01a27744b086791399ef7b1d8bee0df5` 两条旧失败消息回填为 `error_code=1006` + 已知原因（超时 / 上游任务仍在运行拒绝继续） |
+
+## Kube Admin、Secret 管理与 PostgreSQL-only (2026-12-15)
+
+本次把 `/kagent` 关联页替换为 **Kube Admin**（`/kube`，`/kagent` 重定向）：自动发现
+kagent/agentgateway 并确认关联；kagent 工作区提供 UI 只读信息、`console_url`、
+Models/Tools/EgressPolicy；agentgateway 工作区提供 Models/Routers/Rules/vMCP；新增
+ConfigMap 与 key-only Secret 管理、按 allowlist 命名空间部署 MCP Deployment/Service；
+同时移除 SQLite（`DB_PATH`、根目录 migrations、`cmd/migrate-sqlite-to-pg`、
+`internal/db/migrate_tool`、`modernc.org/sqlite`），数据库只接受 `DATABASE_URL`
+的 PostgreSQL DSN。新增迁移 `migrations/postgres/0007_kube_admin.sql`。
+
+| check | evidence |
+|---|---|
+| Go | `go test -race -count=1 ./...` 全包通过；`go vet ./...` 与 `gofmt` 干净 |
+| 前端 | `pnpm typecheck`、`pnpm lint` 干净；Vitest **19 files / 89 tests passed**；`pnpm build` 通过 |
+| E2E | `cd e2e && E2E_UI=1 pnpm test`：**40 passed (42.3s)**，含 `/kube`、`/kube/config`、`/kube/mcp` 路由矩阵 |
+| Secret 边界 | `TestSecretAPIExposesOnlyKeysAndNeverValues`：列表只取 metadata、keys 端点只返回 key 名、PATCH 响应不含值、未改 key 保持原值；`TestConfigMapCRUDAdoptAndDeleteProtection`；`TestMCPPreviewAndDeployBuildRestrictedWorkload` 覆盖 preview/创建/更新/删除、安全上下文与 no-secret-value |
+| Kube API 逻辑 | `TestDiscoveryAndGatewayAssociation`、`TestRouterResourcePinsGatewayAndEnforcesOwnership`，fake Kubernetes API 模拟 discovery/list/apply/merge patch/conflict；`internal/kube` 测试覆盖 Secret key 解析 |
+| SQLite 移除 | `config.Load` 缺失或非 PG DSN 失败；`db.Open` 拒绝 SQLite 路径；源码/依赖/运行脚本/当前文档不再引用 SQLite；历史计划和旧验证记录作为历史材料保留 |
+| OCR | 多轮 `ocr review`：首轮/第三轮发现的高/中/低风险问题（MCP 更新把 Service manifest 写入 Deployment、Secret 更新后读回失败丢审计、system Secret 可被接管、MCP Service 重复与引用检查、query key 缓存、前端 env 来源状态等）已全部修复并由测试覆盖；最终一轮 21 条 low/medium 也已修复（未再整轮重跑）。工具告警（`code_search` 正则被 git grep 拒绝、一次 context compaction 取消、早期 LLM 超时）为环境/工具层问题，已通过改用显式 OpenAI 协议 gateway 与手工复核闭环 |
+| 未做 | 本机无法路由到 `.102` apiserver（`192.168.188.102:6443: no route to host`），因此未做真实集群部署/验收；当前交付不含镜像构建与生产发布 |

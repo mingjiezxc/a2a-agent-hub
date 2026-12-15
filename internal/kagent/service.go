@@ -115,6 +115,7 @@ type SourceDTO struct {
 	Kind          string `json:"kind"`
 	Namespace     string `json:"namespace"`
 	ControllerURL string `json:"controller_url"`
+	ConsoleURL    string `json:"console_url"`
 	SyncInterval  int    `json:"sync_interval"`
 	// DefaultAccessMode is applied to agents created by this source; existing
 	// agents keep their own ACL.
@@ -154,6 +155,7 @@ type CreateInput struct {
 	Name          string `json:"name"`
 	Namespace     string `json:"namespace"`
 	ControllerURL string `json:"controller_url"`
+	ConsoleURL    string `json:"console_url"`
 	SyncInterval  int    `json:"sync_interval"`
 	// DefaultAccessMode defaults to "restricted" when omitted.
 	DefaultAccessMode string `json:"default_access_mode"`
@@ -166,6 +168,7 @@ type UpdateInput struct {
 	Name              *string `json:"name"`
 	Namespace         *string `json:"namespace"`
 	ControllerURL     *string `json:"controller_url"`
+	ConsoleURL        *string `json:"console_url"`
 	SyncInterval      *int    `json:"sync_interval"`
 	DefaultAccessMode *string `json:"default_access_mode"`
 	Enabled           *bool   `json:"enabled"`
@@ -179,6 +182,7 @@ func toSourceDTO(src domain.AgentSource) SourceDTO {
 		Kind:              src.Kind,
 		Namespace:         src.Namespace,
 		ControllerURL:     src.ControllerURL,
+		ConsoleURL:        src.ConsoleURL,
 		SyncInterval:      src.SyncInterval,
 		DefaultAccessMode: src.DefaultAccessMode,
 		Enabled:           src.Enabled,
@@ -266,6 +270,7 @@ func (s *Service) Create(ctx context.Context, actor agents.Actor, in CreateInput
 		Kind:              domain.AgentSourceKindKagent,
 		Namespace:         in.Namespace,
 		ControllerURL:     in.ControllerURL,
+		ConsoleURL:        in.ConsoleURL,
 		SyncInterval:      in.SyncInterval,
 		DefaultAccessMode: in.DefaultAccessMode,
 		Enabled:           enabled,
@@ -331,6 +336,9 @@ func (s *Service) Update(ctx context.Context, actor agents.Actor, id string, in 
 	}
 	if in.ControllerURL != nil {
 		src.ControllerURL = *in.ControllerURL
+	}
+	if in.ConsoleURL != nil {
+		src.ConsoleURL = *in.ConsoleURL
 	}
 	if in.SyncInterval != nil {
 		src.SyncInterval = *in.SyncInterval
@@ -431,6 +439,7 @@ func (s *Service) normalize(src domain.AgentSource) (domain.AgentSource, error) 
 	src.Name = strings.TrimSpace(src.Name)
 	src.Namespace = strings.TrimSpace(src.Namespace)
 	src.ControllerURL = strings.TrimRight(strings.TrimSpace(src.ControllerURL), "/")
+	src.ConsoleURL = strings.TrimRight(strings.TrimSpace(src.ConsoleURL), "/")
 	src.Kind = domain.AgentSourceKindKagent
 	src.DefaultAccessMode = strings.TrimSpace(src.DefaultAccessMode)
 	if src.DefaultAccessMode == "" {
@@ -451,6 +460,12 @@ func (s *Service) normalize(src domain.AgentSource) (domain.AgentSource, error) 
 	u, err := url.Parse(src.ControllerURL)
 	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil {
 		return src, apperr.Invalid("controller 地址必须是 http(s) 绝对地址")
+	}
+	if src.ConsoleURL != "" {
+		u, err := url.Parse(src.ConsoleURL)
+		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil {
+			return src, apperr.Invalid("Kagent UI 地址必须是 http(s) 绝对地址")
+		}
 	}
 	if src.SyncInterval <= 0 {
 		src.SyncInterval = 300

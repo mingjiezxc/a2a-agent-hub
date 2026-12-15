@@ -78,8 +78,7 @@ MCP clients ──┘        │                  └─ upstream MCP tools
 cp .env.example .env
 # set APP_ENCRYPTION_KEY: openssl rand -base64 32
 # set AUTH_DEV_LOGIN=1 for a local-only dev login
-# optional: set DATABASE_URL to a PostgreSQL/TimescaleDB DSN; empty keeps the
-# local SQLite DB_PATH for a zero-dependency dev run
+# set DATABASE_URL to a PostgreSQL/TimescaleDB DSN (SQLite is no longer supported)
 
 make web       # build the React console into internal/webui/dist
 make dev       # Go server on http://127.0.0.1:8788
@@ -98,15 +97,12 @@ go run ./cmd/dev-mcp          # upstream MCP fixture on :9998
 docker build -t a2a-agent-hub:local .
 docker run --rm -p 192.168.188.101:8788:8788 \
   --env-file .deploy/env \
-  -v /root/github/.a2a-agent-hub-data:/data \
   a2a-agent-hub:local
 ```
 
-The container talks to PostgreSQL/TimescaleDB by default (`DATABASE_URL` from
-the env file); the `/data` volume keeps the SQLite file only for the migration
-tool and rollback. See [deployment](docs/deployment.md) for database
-provisioning, the SQLite→PostgreSQL migration tool, backups/rollback, the Nginx
-vhost, DNS record, and health checks.
+The container talks to PostgreSQL/TimescaleDB (`DATABASE_URL` from the env
+file). See [deployment](docs/deployment.md) for database provisioning,
+backups/rollback, the Nginx vhost, DNS record, and health checks.
 
 ## Lark setup
 
@@ -170,8 +166,7 @@ hub's MCP gateway. See [docs/otlp-conventions.md](docs/otlp-conventions.md).
 | `APP_ENV` | `development` | `production` disables dev login |
 | `APP_ADDR` | `:8788` | listen address |
 | `PUBLIC_BASE_URL` | `http://127.0.0.1:8788` | OAuth redirect + cookie security |
-| `DATABASE_URL` | empty | PostgreSQL/TimescaleDB DSN (production default); render from genc |
-| `DB_PATH` | `./.data/a2a.db` | SQLite fallback when `DATABASE_URL` is empty; used by migration/rollback |
+| `DATABASE_URL` | required | PostgreSQL/TimescaleDB DSN; render from genc |
 | `APP_ENCRYPTION_KEY` | required | 32-byte base64; encrypts app secrets and headers |
 | `AUTH_DEV_LOGIN` | `false` | local-only dev admin login |
 | `ADMIN_OPEN_IDS` / `ADMIN_EMAILS` | empty | admin allowlist; first OAuth login bootstraps admin if none |
@@ -188,6 +183,8 @@ hub's MCP gateway. See [docs/otlp-conventions.md](docs/otlp-conventions.md).
 | `KAGENT_SOURCE_NAMESPACE` | `kagent` | namespace the source discovers |
 | `KAGENT_SOURCE_CONTROLLER_URL` | `http://kagent-controller.kagent.svc.cluster.local:8083` | A2A endpoint prefix |
 | `KAGENT_SOURCE_SYNC_INTERVAL` | `5m` | minimum 60s |
+| `KUBE_DISCOVERY_NAMESPACES` | empty | Kube Admin discovery scope; empty follows ServiceAccount permissions |
+| `KUBE_WRITE_NAMESPACES` | empty | namespaces Kube Admin may write and manage ConfigMaps/Secrets in; empty keeps it read-only |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | empty | empty disables export |
 | `OTEL_METRIC_USER_LABELS` | `true` | disable for high-cardinality metrics |
 | `TRUST_PROXY` | `false` | trust `X-Forwarded-For` from Nginx |

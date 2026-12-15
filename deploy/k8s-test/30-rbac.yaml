@@ -1,4 +1,6 @@
-# The hub only lists the kagent catalog. No Secret/Pod access is granted.
+# The hub reads cluster topology for Kube Admin discovery. No Secret/Pod access
+# is granted here: ConfigMap/Secret and MCP writes live in per-namespace Roles
+# documented in docs/kube-admin.md.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -6,30 +8,38 @@ metadata:
   namespace: a2a-agent-hub
 ---
 apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
+kind: ClusterRole
 metadata:
-  name: a2a-agent-hub-kagent-reader
-  namespace: kagent
+  name: a2a-agent-hub-kube-reader
 rules:
+  - apiGroups: [""]
+    resources: ["services"]
+    verbs: ["get", "list"]
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "list"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["ingresses"]
+    verbs: ["get", "list"]
+  - apiGroups: ["gateway.networking.k8s.io"]
+    resources: ["gatewayclasses", "gateways", "httproutes"]
+    verbs: ["get", "list"]
+  - apiGroups: ["agentgateway.dev"]
+    resources: ["agentgatewaymodels", "agentgatewaybackends", "agentgatewaypolicies"]
+    verbs: ["get", "list"]
   - apiGroups: ["api.kagent.dev"]
-    resources:
-      - agents
-      - agenttemplates
-      - modelconfigs
-      - remotemcpservers
-      - harnesses
+    resources: ["agents", "agenttemplates", "modelconfigs", "remotemcpservers", "egresspolicies", "harnesses"]
     verbs: ["get", "list"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
+kind: ClusterRoleBinding
 metadata:
-  name: a2a-agent-hub-kagent-reader
-  namespace: kagent
+  name: a2a-agent-hub-kube-reader
 subjects:
   - kind: ServiceAccount
     name: a2a-agent-hub
     namespace: a2a-agent-hub
 roleRef:
   apiGroup: rbac.authorization.k8s.io
-  kind: Role
-  name: a2a-agent-hub-kagent-reader
+  kind: ClusterRole
+  name: a2a-agent-hub-kube-reader

@@ -81,7 +81,7 @@ func run() error {
 		return err
 	}
 
-	sqlDB, err := db.Open(cfg.DBDSN())
+	sqlDB, err := db.Open(cfg.DatabaseURL)
 	if err != nil {
 		return err
 	}

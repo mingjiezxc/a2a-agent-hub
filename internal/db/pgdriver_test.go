@@ -1,7 +1,6 @@
 package db
 
 import (
-	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -151,13 +150,10 @@ SELECT $body$;not a split;$body$;
 	}
 }
 
-func TestDialectSQLite(t *testing.T) {
-	sqlDB, err := Open(filepath.Join(t.TempDir(), "dialect.db"))
-	if err != nil {
-		t.Fatalf("open sqlite: %v", err)
-	}
-	t.Cleanup(func() { _ = sqlDB.Close() })
-	if got := Dialect(sqlDB); got != DialectSQLite {
-		t.Fatalf("Dialect = %q, want %q", got, DialectSQLite)
+func TestOpenRejectsNonPostgresDSN(t *testing.T) {
+	for _, dsn := range []string{"", ".data/a2a.db", ":memory:", "file:test.db"} {
+		if _, err := Open(dsn); err == nil {
+			t.Fatalf("Open(%q) succeeded; want a PostgreSQL DSN error", dsn)
+		}
 	}
 }

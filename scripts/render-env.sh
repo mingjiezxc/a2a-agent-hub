@@ -3,8 +3,7 @@
 # Never prints secret values. Output: .deploy/env (0600).
 #
 # Usage: render-env.sh [app_key.genc] [lark_secret.genc] [out] [pg_dsn.genc]
-# When the PostgreSQL DSN file exists, DATABASE_URL is written (the default
-# store); otherwise DB_PATH is kept for the SQLite rollback path.
+# DATABASE_URL is required; SQLite support has been removed.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -13,15 +12,16 @@ secret_file="${2:-.deploy/lark_app_secret.genc}"
 out="${3:-.deploy/env}"
 pg_dsn_file="${4:-.deploy/pg_dsn.genc}"
 
-db_env="DB_PATH=/data/a2a.db"
-if [[ -f "$pg_dsn_file" ]]; then
-  pg_dsn="$(genc dec < "$pg_dsn_file")"
-  if [[ -z "$pg_dsn" ]]; then
-    echo "failed to decrypt $pg_dsn_file" >&2
-    exit 1
-  fi
-  db_env="DATABASE_URL=${pg_dsn}"
+if [[ ! -f "$pg_dsn_file" ]]; then
+  echo "PostgreSQL DSN file is required: $pg_dsn_file (SQLite is no longer supported)" >&2
+  exit 1
 fi
+pg_dsn="$(genc dec < "$pg_dsn_file")"
+if [[ -z "$pg_dsn" ]]; then
+  echo "failed to decrypt $pg_dsn_file" >&2
+  exit 1
+fi
+db_env="DATABASE_URL=${pg_dsn}"
 
 app_key="$(genc dec < "$key_file")"
 lark_secret="$(genc dec < "$secret_file")"

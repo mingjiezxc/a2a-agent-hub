@@ -310,9 +310,9 @@ func (s *Service) validateMembers(ctx context.Context, memberIDs []string) ([]st
 	return ids, nil
 }
 
-// ensureNameAvailable rejects a case-insensitive duplicate name in Go so the
-// behaviour is identical on SQLite (NOCASE folds ASCII only) and PostgreSQL
-// (lower() folds Unicode). The unique index remains the concurrency guard.
+// ensureNameAvailable rejects a case-insensitive duplicate name in Go so
+// Unicode case folding is applied consistently; the PostgreSQL unique index
+// remains the concurrency guard.
 func (s *Service) ensureNameAvailable(ctx context.Context, name, excludeID string) error {
 	groups, err := db.ListUserGroups(ctx, s.db)
 	if err != nil {
