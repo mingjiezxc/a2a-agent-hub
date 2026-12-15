@@ -919,3 +919,23 @@ manifests now carry that tag; `90-verify-a2a-hub.sh` expects it too).
 | OCR | `/usr/local/bin/ocr review` session `db0bf28c-ad11-42bf-b2e9-c24debdf2d4f`：0 findings，exit 0 |
 | 发布 | 镜像 `70a67cf`（含 `4efb27d` 卡片回调修复）；生产 `/api/auth/config` 返回 `70a67cf`；`90-verify-a2a-hub.sh` **PASS=28 FAIL=0**；pod `1/1`、0 重启 |
 | 回滚 | 镜像回 `4efb27d`（registry 保留） |
+
+## 轮次生命周期、错误详情与测试 Agent 移除 (2026-12-15)
+
+提交 `25d24f0`：Hub 不再设置 `A2A_TURN_TIMEOUT`（A2A 客户端、chat、Lark 的
+Hub 侧轮次超时全部删除），轮次跟随上游 A2A Agent 直到完成/失败/取消；新增
+`messages.error_message`（SQLite 0008 / PostgreSQL 0006）并把 `error_code` +
+可读原因持久化、在会话页展示；本地取消/调用方超时时尽力 `CancelTask`，
+Lark 停用/删除才取消该应用在途轮次（连接重启保留在途轮次），进程关闭时
+拒绝新轮次并取消在途轮次后 drain。
+
+| check | evidence |
+|---|---|
+| Go | `go test -race -count=1 ./...` 全包通过（含新增上游延迟完成、错误码/原因落库、SSE 错误原因、外部 deadline / Shutdown CancelTask、Lark 重启保留/停用取消在途轮次、SQLite→PG `error_message` 迁移测试） |
+| 前端 | `make web-check`：lint/typecheck 干净；Vitest **17 files / 91 tests passed**（新增 `MessageItem` 失败态与 schema 字段测试） |
+| E2E | `cd e2e && E2E_UI=1 pnpm test`：**40 passed**（49.6s） |
+| 独立审查 | 子代理审查 + OCR 多轮：migrate_tool 丢列、shutdown/Lark 上下文竞态、错误详情脱敏等 findings 全部修复闭环；最后一轮 OCR 5 条 low/medium 已修复（未再跑全量） |
+| 发布 | 镜像 `10.82.64.172/ops/a2a-agent-hub:25d24f0`；`/api/auth/config` 返回 `25d24f0`；PG `schema_migrations` 1–6，`messages.error_message` 列存在；`90-verify-a2a-hub.sh` **PASS=28 FAIL=0** |
+| 备份/回滚 | PG 备份 `/root/backup/a2a-hub-prod-pre-turn-fix-20261215-105022.dump`；上一镜像 `70a67cf` 保留；迁移仅加列 |
+| Agent 移除 | 备份 `/root/backup/kagent-memory-smoke-20261215-105023/`；删除 `HTTPRoute`/`AgentgatewayPolicy`/A2A key `ConfigMap`/`Agent`/`AgentTemplate`，移除 seed ConfigMap 条目、Hub `agents` 行及飞书绑定中的 ID；剩余 10 个 Agent 全部 online/直连/已绑定 |
+| 旧失败记录 | 会话 `cv_01a27744b086791399ef7b1d8bee0df5` 两条旧失败消息回填为 `error_code=1006` + 已知原因（超时 / 上游任务仍在运行拒绝继续） |
