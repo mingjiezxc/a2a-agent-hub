@@ -1016,3 +1016,19 @@ Kagent UI 的 Schedules 页面完成。
 | 评审 | 独立子代理只读审查无阻塞问题；已处理 findings：响应 no-store、拒绝带路径/查询/片段的 controller_url、分页超限返回 partial+truncated、上游错误清洗截断、Prompt 可展开、补齐测试与文档；每请求短连接为有意选择（避免缓存 controller 目标/集群删除后的连接，已注释） |
 | OCR | 最终 `ocr review` session `950d6211-4387-4d06-bdd6-e3045d54cc89`：9 files reviewed，0 comments，exit 0；工具告警 `file_read failed: internal/apperr/error.go` 是 OCR 猜测的路径（实际文件为 `internal/apperr/apperr.go`），非代码 finding。前一轮 session `4de4a5c8-969e-43d9-a30a-f759f8605c44` 的 3 条 low（空 namespace 拼接、execution_timeout 合成默认值、连接复用）已修复或说明；更早的 nested ternary 与 proto 3/4 reserved 也已修复 |
 | 未部署 / 未重跑 | 本次未构建或发布镜像，未改 .102/.49 运行实例；浏览器 E2E 未重跑（新增标签页由 Vitest 与 Go 端点测试覆盖） |
+
+## 生产 .49 Kagent 定时任务只读视图发布 (2026-12-15)
+
+镜像 `10.82.64.172/ops/a2a-agent-hub:b2d4539`（代码 `b2d4539`）在 `.101` 构建并推送到 ops 镜像仓（digest `sha256:7af0e9a8f9e942413c4f45b185ef9f80c2e7a6a552bdd6107b5f69cbf3dfa068`）；经
+`agent-deploy/a2a-agent-hub/40-workloads.yaml`（引用不带 `:5000`）`kubectl diff` 确认仅镜像 tag 变化后用 `kubectl apply` 发布。`50-seed-job.yaml`、`90-verify-a2a-hub.sh` 同步更新 tag；seed Job 未重跑（历史引导）。
+
+| check | evidence |
+|---|---|
+| 备份 | `.101:/root/backup/a2a-hub-prod-pre-scheduled-runs-20261215-165755/`：`pre.dump` 128041 bytes、旧 `deployment.yaml`、旧 `configmap.yaml`；备份时 DB `users=1 agents=7 agent_sources=1 schema_migrations=8` |
+| 发布前基线 | Deployment 镜像 `10.82.64.172/ops/a2a-agent-hub:ff41913`；Pod `a2a-agent-hub-6d94d4ccd4-s5hr9` `1/1 Running`；`/api/auth/config` 返回 `ff41913` |
+| 发布 | `docker build --build-arg VERSION=b2d4539` + `docker push` 成功；`kubectl apply` 后 rollout 成功，Pod `a2a-agent-hub-7b8974bfdf-lxfjj` `1/1 Running`、restarts=0，镜像 `...:b2d4539`；`/api/auth/config` 返回 `version=b2d4539` |
+| 功能前提 | `.49` kagent controller 为 `ghcr.io/kagent-dev/kagent/controller:1.0.1`；DB 来源 `src_01a2736a69287e02b42667bb73cdacd7` 的 `controller_url=http://kagent-controller.kagent.svc.cluster.local:8083`（origin 根地址），kagent 关联模式启用；未创建或修改定时任务数据 |
+| 验收 | `/healthz`、`/readyz` 200；未登录 `GET /api/kube/clusters/incluster/associations/kagent/<id>/scheduled-runs` 返回 401；生产前端 chunk `KubeAssociationPage-D3M3JPVe.js` 含「定时任务（只读）」与 `scheduled-runs`；DB `users=1 agents=7 agent_sources=1 schema_migrations=8` 保持；`90-verify-a2a-hub.sh` **PASS=40 FAIL=1** |
+| 验收失败说明 | 唯一 FAIL 为 Lark 应用绑定 Agent 数期望 7 实际 4；审计日志显示 `lark_app.update` 由用户在 2026-12-15 16:34:08 完成，早于本次 17:10 发布，非本次发布引入；未修改生产绑定数据 |
+| 回滚 | 上一镜像 `ff41913` 仍在 ops registry；清单备份 `40-workloads.yaml.bak-20261215-170949`、`50-seed-job.yaml.bak-20261215-170949`、`90-verify-a2a-hub.sh.bak-20261215-170949`；回滚改 tag + `kubectl apply`，无数据库迁移 |
+| 未重跑 | 浏览器 E2E 未重跑；生产静态页面与 401 路由已实测 |
