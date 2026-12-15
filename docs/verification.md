@@ -1052,4 +1052,32 @@ Kagent UI 的 Schedules 页面完成。
 | 独立评审 | 后端+协议子代理只读评审发现 7 项（高：`SubscribeToTask` 跨用户实时订阅泄漏；中：`INPUT_REQUIRED` 取消未清上游/绑定、重启后非 `input_required` 误续、异步任务关闭竞态、RPC 无体积/并发/速率限制；低：scope 失败 HTTP 语义文档不一致、续聊上游 context 未持久化），均已修复并补测试；仅保留发送幂等、单实例内存映射与任务全量历史 payload 等记录在案的非阻塞风险 |
 | OCR | 两轮 `/usr/local/bin/ocr review` 均以 `effort=low` 运行：首轮 session `479e56b0-7565-457e-a312-219a2ce94a79` 20 files / 11 findings（`SubscribeToTask` 跨租户、取消绑定竞态、store 更新未按用户/Agent 限定、SQL 分页与迁移锁、登记重复、scope 文档等）；修复后复核 session `50870a69-3c1b-4a23-975c-b3124e15fa20` 21 files / 5 findings（shutdown 与 register 竞态、取消旧任务时绑定已变仍须取消上游、3 项 low UI）。两轮 findings 均已修复；关键路径补了测试（shutdown、binding-moved 取消、跨用户订阅/取消、body 上限、UI 提示等），未再整轮重跑。OCR 的 review 结果完整输出，但 session 落盘因 `/root/workspace/.ocr-home` 只读报 `finalize session: ... read-only file system`（环境/工具层），非代码 finding；同一路径的 `peak.log` 只读告警同样为环境问题 |
 | 文档 | `README.md`、`docs/api-contract.md`、`docs/page-audit.md` 与新增 `docs/a2a-cli.md` 已更新 |
-| 未部署 | 未构建/发布新镜像，未改生产/测试环境部署；浏览器 E2E 未重跑（新增 UI 由 Vitest 与构建覆盖） |
+| 部署 | 已按用户要求先发布 `.102` 测试、验证后发布 `.49` 生产；证据见下一节。浏览器 E2E 未重跑（新增 UI 由 Vitest、构建与线上静态资源检查覆盖） |
+
+## 入站 A2A CLI 接入发布（.102 测试 / .49 生产，2026-12-15）
+
+镜像 `a2a-agent-hub:test-20261215-ad1ccea`（源码提交 `ad1ccea`）在 `.101` 构建，
+同一镜像以 `10.82.64.172/ops/a2a-agent-hub:ad1ccea` 推送到生产镜像仓
+（digest `sha256:8cf26aee24f56dd4cf2546a0968ae3ff93281e95ee1155b9e89e474efe3edf86`）。
+
+### .102 测试
+
+| check | evidence |
+|---|---|
+| 备份 | `/root/backup/a2a-hub-102-pre-a2a-cli-20261215-204618/`：`pre.dump` 152549 bytes、旧 `deployment.yaml`、`configmap.yaml`；发布前 `schema_migrations=8`、`users=1`、`agents=2`、`conversations=0` |
+| 发布 | 镜像 `docker save \| ssh .102 k3s ctr images import -` 导入 containerd；`kubectl set image` 更新 Deployment（`Recreate`）；rollout `1/1`，Pod `a2a-agent-hub-5f75c5946-dnz9m` `Running`、`restarts=0`；公网 `/api/auth/config` 返回 `test-20261215-ad1ccea`，`/healthz`、`/readyz` 200 |
+| 迁移 | `schema_migrations` 8 → 9，`a2a_tasks` 已建；`agents=2` 保持、`a2a_cli_enabled=0`（默认关闭），旧数据计数保持 |
+| A2A CLI 实测 | 临时 PAT（仅测试环境）与临时 fixture Agent 指向 `.101:9999` 的 `cmd/dev-agent`：`a2a card get` 返回 Hub Card（JSONRPC 接口为同源 `/rpc`）；`a2a send` 返回 `TASK_STATE_COMPLETED` 与 artifact；`a2a task list` 可查到任务；发送 `/input_required` 后以 `--task-id` 续聊返回 `TASK_STATE_COMPLETED`；对应会话 `source=a2a`、用量 `source=a2a` 且 `total_tokens=192`（reported） |
+| 上游测试环境说明 | 直接用 `.102` kagent 的 `test-echo` / `test-echo-2` 做首轮发送时，上游返回 `input was not accepted; retry after the session becomes available`；`atelet` 日志显示 `Restore` 在 60s 内等待拉取 `ghcr.io/kagent-dev/kagent/golang-adk@sha256:d3b115…` 被 context cancel，属于测试环境 actor 镜像拉取问题，非本次 Hub 代码问题；因此改用可控 fixture 完成 Hub/A2A CLI 成功链路验证 |
+| 清理 | 临时 PAT、临时 Agent、测试会话/用量/工具调用已清理，`a2a_cli_enabled` 恢复关闭；复查 `users=1 agents=2 conversations=0 a2a_tasks=0 a2a_enabled=0 usage=15` |
+
+### .49 生产
+
+| check | evidence |
+|---|---|
+| 备份 | `/root/backup/a2a-hub-prod-pre-a2a-cli-20261215-205411/`：`pre.dump` 128430 bytes、旧 `deployment.yaml`、`configmap.yaml`、`AGENT.md`、旧 `40-workloads.yaml`、旧 `90-verify-a2a-hub.sh`；发布前 `schema_migrations=8`、`users=1`、`agents=7`、`agent_sources=1`、`conversations=1`、`usage_events=2` |
+| 发布 | 镜像 `10.82.64.172/ops/a2a-agent-hub:ad1ccea` 推送成功；清单与验收脚本同步更新镜像 tag（备份 `40-workloads.yaml.bak-20261215-205426`、`90-verify-a2a-hub.sh.bak-20261215-205426`）；`kubectl diff` 仅镜像 tag 变化；`kubectl apply` 后 rollout `1/1`，Pod `a2a-agent-hub-5bbdc49c4-t8944` `Running`、`restarts=0`；`/api/auth/config` 返回 `ad1ccea` |
+| 迁移与数据 | `schema_migrations` 8 → 9，`a2a_tasks` 已建且行数 0；`users=1`、`agents=7`、`agent_sources=1`、`conversations=1`、`usage_events=2` 保持；全部 Agent `a2a_cli_enabled=0`（默认不开放，无生产 PAT 或临时 Agent 创建） |
+| 入口与页面 | `http://10.82.57.49:30094/healthz`、`/readyz` 200；未带令牌请求 Card 返回 401 + `WWW-Authenticate: Bearer`；未登录 `GET /api/agents/{id}/a2a-cli` 返回 401；生产前端 bundle `index-BkOY_PmN.js` 含 `A2A CLI` |
+| 验收脚本 | `bash agent-deploy/a2a-agent-hub/90-verify-a2a-hub.sh`（`EXPECTED_IMAGE_TAG=ad1ccea`）**PASS=42 FAIL=1**；唯一 FAIL 为既有 Lark 应用绑定 Agent 数 4≠7（17:35 已记录的漂移，非本次发布引入）；7 个 active Agent 均 online/controller 直连 |
+| 回滚 | 上一镜像 `10.82.64.172/ops/a2a-agent-hub:b2d4539` 仍在生产镜像仓；回滚把 `40-workloads.yaml` tag 改回并 `kubectl apply`（并保留备份），迁移 0009 为新增列/表，回滚前按备份评估 |
