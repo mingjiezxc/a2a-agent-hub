@@ -207,6 +207,7 @@ test.describe.serial('console page audit', () => {
       '/agents',
       `/agents/${baseAgentId}`,
       '/kube',
+      '/kube/clusters',
       '/kube/config',
       '/kube/mcp',
       '/lark',

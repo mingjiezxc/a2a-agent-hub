@@ -7,10 +7,14 @@ import { queryKeys } from '../lib/query-keys'
 import {
   associationDetailSchema,
   associationSchema,
-  kubeOverviewSchema,
   kubeAssociationPath,
+  kubeClusterAPI,
   kubeStatusVariant,
+  looksClusterLocalControllerURL,
+  needsHubReachableControllerURL,
+  normalizeControllerURLInput,
   type AssociationDetail,
+  type KubeCluster,
 } from '../lib/kube'
 import { formatRelativeTime } from '../lib/format'
 import { Badge, StatusBadge } from '../components/ui/Badge'
@@ -22,47 +26,57 @@ import { KeyValue, TableWrap } from '../components/ui/Surface'
 import { SwitchField } from '../components/ui/Switch'
 import { useToast } from '../components/ui/Toast'
 import { ResourceTab } from '../components/kube/ResourceTab'
+import { useKubeClusterPage } from '../components/kube/KubeClusterContext'
 
 export default function KubeAssociationPage() {
   const { kind = '', id = '' } = useParams()
-  return <AssociationWorkspace key={`${kind}/${id}`} kind={kind} id={id} />
+  const { clusterId } = useKubeClusterPage()
+  return <AssociationWorkspace key={`${clusterId}/${kind}/${id}`} kind={kind} id={id} />
 }
 
 function AssociationWorkspace({ kind, id }: { kind: string; id: string }) {
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const { notify } = useToast()
+  const { cluster, clusterId, overview } = useKubeClusterPage()
   const [tab, setTab] = useState('overview')
   const [deleteOpen, setDeleteOpen] = useState(false)
 
   const detailQuery = useQuery({
-    queryKey: queryKeys.kubeAssociation(kind, id),
+    queryKey: queryKeys.kubeAssociation(clusterId, kind, id),
     queryFn: ({ signal }) =>
-      apiRequest(`/api/kube/associations/${kind}/${encodeURIComponent(id)}`, {
-        schema: associationDetailSchema,
-        signal,
-      }),
-  })
-  const overviewQuery = useQuery({
-    queryKey: queryKeys.kubeOverview,
-    queryFn: ({ signal }) => apiRequest('/api/kube/overview', { schema: kubeOverviewSchema, signal }),
+      apiRequest(
+        kubeClusterAPI(
+          clusterId,
+          `associations/${encodeURIComponent(kind)}/${encodeURIComponent(id)}`,
+        ),
+        { schema: associationDetailSchema, signal },
+      ),
   })
   const associationsQuery = useQuery({
-    queryKey: queryKeys.kubeAssociations,
-    queryFn: ({ signal }) => apiRequest('/api/kube/associations', { schema: associationSchema.array(), signal }),
+    queryKey: queryKeys.kubeAssociations(clusterId),
+    queryFn: ({ signal }) =>
+      apiRequest(kubeClusterAPI(clusterId, 'associations'), {
+        schema: associationSchema.array(),
+        signal,
+      }),
     enabled: kind === 'agentgateway' && tab === 'egress',
   })
 
   const sync = useMutation({
     mutationFn: () =>
-      apiRequest(`/api/kube/associations/${kind}/${encodeURIComponent(id)}/sync`, {
-        method: 'POST',
-        schema: associationSchema,
-      }),
+      apiRequest(
+        kubeClusterAPI(
+          clusterId,
+          `associations/${encodeURIComponent(kind)}/${encodeURIComponent(id)}/sync`,
+        ),
+        { method: 'POST', schema: associationSchema },
+      ),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.kubeAssociation(kind, id) })
-      void queryClient.invalidateQueries({ queryKey: queryKeys.kubeAssociations })
-      void queryClient.invalidateQueries({ queryKey: queryKeys.kubeDiscovery })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.kubeAssociation(clusterId, kind, id) })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.kubeAssociations(clusterId) })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.kubeDiscovery(clusterId) })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.kubeClusters })
       notify({ title: '同步完成', variant: 'success' })
     },
     onError: (error) => notify({ title: '同步失败', description: describeApiError(error), variant: 'error' }),
@@ -70,12 +84,19 @@ function AssociationWorkspace({ kind, id }: { kind: string; id: string }) {
 
   const remove = useMutation({
     mutationFn: () =>
-      apiRequest<null>(`/api/kube/associations/${kind}/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+      apiRequest<null>(
+        kubeClusterAPI(
+          clusterId,
+          `associations/${encodeURIComponent(kind)}/${encodeURIComponent(id)}`,
+        ),
+        { method: 'DELETE' },
+      ),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.kubeAssociations })
-      void queryClient.invalidateQueries({ queryKey: queryKeys.kubeDiscovery })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.kubeAssociations(clusterId) })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.kubeDiscovery(clusterId) })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.kubeClusters })
       notify({ title: '已解除关联', variant: 'success' })
-      navigate('/kube')
+      navigate(`/kube?cluster=${encodeURIComponent(clusterId)}`)
     },
     onError: (error) => notify({ title: '解除关联失败', description: describeApiError(error), variant: 'error' }),
   })
@@ -93,9 +114,8 @@ function AssociationWorkspace({ kind, id }: { kind: string; id: string }) {
   const detail = detailQuery.data
   const assoc = detail.association
   const canWriteNamespace =
-    overviewQuery.data?.can_write === true &&
-    overviewQuery.data.write_namespaces.includes(assoc.namespace)
-  const canEditAssociation = overviewQuery.data?.in_cluster === true
+    overview.available && overview.can_write && overview.write_namespaces.includes(assoc.namespace)
+  const canEditAssociation = overview.available
 
   const tabs =
     kind === 'kagent'
@@ -121,7 +141,10 @@ function AssociationWorkspace({ kind, id }: { kind: string; id: string }) {
     <div className="space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
-          <Link to="/kube" className="inline-flex items-center gap-1 text-xs font-medium text-muted hover:text-ink">
+          <Link
+            to={{ pathname: '/kube', search: `?cluster=${encodeURIComponent(clusterId)}` }}
+            className="inline-flex items-center gap-1 text-xs font-medium text-muted hover:text-ink"
+          >
             <ArrowLeft aria-hidden className="h-3.5 w-3.5" />
             返回 Kube Admin
           </Link>
@@ -133,15 +156,18 @@ function AssociationWorkspace({ kind, id }: { kind: string; id: string }) {
               variant={kubeStatusVariant(assoc.status)}
             />
           </h2>
-          <p className="mt-1 text-xs text-muted">
-            ns/{assoc.namespace}
-            {assoc.last_synced_at ? ` · 最近同步 ${formatRelativeTime(assoc.last_synced_at)}` : ''}
+          <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted">
+            <span>集群：{assoc.cluster_name || cluster.name}</span>
+            <span>· ns/{assoc.namespace}</span>
+            {assoc.last_synced_at ? (
+              <span>· 最近同步 {formatRelativeTime(assoc.last_synced_at)}</span>
+            ) : null}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <button
             className={buttonClasses('secondary', 'sm')}
-            disabled={sync.isPending}
+            disabled={sync.isPending || !overview.available}
             onClick={() => sync.mutate()}
           >
             <RefreshCw aria-hidden className="h-3.5 w-3.5" />
@@ -175,6 +201,7 @@ function AssociationWorkspace({ kind, id }: { kind: string; id: string }) {
           <section className="surface-card p-4">
             <h3 className="text-sm font-semibold text-ink">Gateway 关联</h3>
             <div className="mt-3 space-y-2">
+              <KeyValue label="集群">{assoc.cluster_name || cluster.name}</KeyValue>
               <KeyValue label="Gateway">ns/{assoc.namespace} / {assoc.gateway_name || '—'}</KeyValue>
               <KeyValue label="GatewayClass">{assoc.gateway_class || '—'}</KeyValue>
               <KeyValue label="状态">{assoc.enabled ? '已启用' : '已停用'}</KeyValue>
@@ -239,17 +266,36 @@ function AssociationWorkspace({ kind, id }: { kind: string; id: string }) {
       ) : null}
 
       {tab === 'models' && kind === 'kagent' ? (
-        <ResourceTab type="kagent.models" association={id} namespace={assoc.namespace} canWrite={canWriteNamespace} />
+        <ResourceTab
+          clusterId={clusterId}
+          type="kagent.models"
+          association={id}
+          namespace={assoc.namespace}
+          canWrite={canWriteNamespace}
+        />
       ) : null}
       {tab === 'tools' && kind === 'kagent' ? (
-        <ResourceTab type="kagent.tools" association={id} namespace={assoc.namespace} canWrite={canWriteNamespace} />
+        <ResourceTab
+          clusterId={clusterId}
+          type="kagent.tools"
+          association={id}
+          namespace={assoc.namespace}
+          canWrite={canWriteNamespace}
+        />
       ) : null}
       {tab === 'egress' && kind === 'kagent' ? (
-        <ResourceTab type="kagent.egress" association={id} namespace={assoc.namespace} canWrite={canWriteNamespace} />
+        <ResourceTab
+          clusterId={clusterId}
+          type="kagent.egress"
+          association={id}
+          namespace={assoc.namespace}
+          canWrite={canWriteNamespace}
+        />
       ) : null}
 
       {kind === 'agentgateway' && ['models', 'routers', 'rules', 'vmcps'].includes(tab) ? (
         <ResourceTab
+          clusterId={clusterId}
           type={`gateway.${tab}`}
           association={id}
           namespace={assoc.namespace}
@@ -268,7 +314,7 @@ function AssociationWorkspace({ kind, id }: { kind: string; id: string }) {
               .map((a) => (
                 <Link
                   key={a.id}
-                  to={kubeAssociationPath('kagent', a.id)}
+                  to={kubeAssociationPath('kagent', a.id, clusterId)}
                   className={buttonClasses('secondary', 'sm')}
                 >
                   {a.name}
@@ -285,6 +331,8 @@ function AssociationWorkspace({ kind, id }: { kind: string; id: string }) {
       {tab === 'settings' ? (
         <AssociationSettings
           key={assoc.id}
+          clusterId={clusterId}
+          cluster={cluster}
           kind={kind}
           detail={detail}
           canWrite={canEditAssociation}
@@ -315,6 +363,7 @@ function KagentOverview({ detail, canWrite }: { detail: AssociationDetail; canWr
       <section className="surface-card p-4">
         <h3 className="text-sm font-semibold text-ink">Kagent 关联</h3>
         <div className="mt-3 space-y-2">
+          <KeyValue label="集群">{assoc.cluster_name || assoc.cluster_id}</KeyValue>
           <KeyValue label="Controller">
             <span className="block break-all font-mono text-xs text-muted">{assoc.controller_url || '—'}</span>
           </KeyValue>
@@ -359,11 +408,11 @@ function KagentOverview({ detail, canWrite }: { detail: AssociationDetail; canWr
               {ui.read_only_note}
             </InlineAlert>
             {!canWrite ? (
-              <p className="text-xs text-muted">当前为只读模式；可在设置中配置的命令台地址仍需写权限。</p>
+              <p className="text-xs text-muted">当前集群不可用，关联设置暂时只读；请先在「集群」页修复连接。</p>
             ) : null}
           </div>
         ) : (
-          <p className="mt-3 text-xs text-muted">当前实例无法读取 kagent UI 信息。</p>
+          <p className="mt-3 text-xs text-muted">当前集群或 Hub 无法读取 kagent UI 信息。</p>
         )}
       </section>
     </div>
@@ -371,11 +420,15 @@ function KagentOverview({ detail, canWrite }: { detail: AssociationDetail; canWr
 }
 
 function AssociationSettings({
+  clusterId,
+  cluster,
   kind,
   detail,
   canWrite,
   onDelete,
 }: {
+  clusterId: string
+  cluster: KubeCluster
   kind: string
   detail: AssociationDetail
   canWrite: boolean
@@ -388,80 +441,182 @@ function AssociationSettings({
   const [syncInterval, setSyncInterval] = useState(String(assoc.sync_interval || 300))
   const [defaultAccess, setDefaultAccess] = useState(assoc.default_access_mode || 'restricted')
   const [consoleURL, setConsoleURL] = useState(assoc.console_url || '')
+  const [controllerURL, setControllerURL] = useState(assoc.controller_url || '')
   const [enabled, setEnabled] = useState(assoc.enabled)
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
+  const requiresControllerURL = kind === 'kagent' && needsHubReachableControllerURL(cluster)
 
   const save = useMutation({
-    mutationFn: () => {
-      const trimmedName = name.trim()
-      if (!trimmedName || trimmedName.length > 64) {
-        throw new Error('关联名称不能为空且不超过 64 个字符')
-      }
-      const interval = Number(syncInterval)
-      if (kind === 'kagent' && (!Number.isInteger(interval) || interval < 60 || interval > 86400)) {
-        throw new Error('同步间隔必须是 60 到 86400 的整数秒')
-      }
-      const trimmedConsole = consoleURL.trim()
-      if (kind === 'kagent' && trimmedConsole && !/^https?:\/\/[^\s/]+/i.test(trimmedConsole)) {
-        throw new Error('Kagent UI 地址必须是 http(s) 绝对地址')
-      }
-      const body =
-        kind === 'kagent'
-          ? {
-              name: trimmedName,
-              console_url: trimmedConsole,
-              sync_interval: interval,
-              default_access_mode: defaultAccess,
-              enabled,
-              sync: false,
-            }
-          : {
-              name: trimmedName,
-              enabled,
-            }
-      return apiRequest(`/api/kube/associations/${kind}/${encodeURIComponent(assoc.id)}`, {
-        method: 'PATCH',
-        body,
-        schema: associationSchema,
-      })
-    },
+    mutationFn: (body: Record<string, unknown>) =>
+      apiRequest(
+        kubeClusterAPI(
+          clusterId,
+          `associations/${encodeURIComponent(kind)}/${encodeURIComponent(assoc.id)}`,
+        ),
+        {
+          method: 'PATCH',
+          body,
+          schema: associationSchema,
+        },
+      ),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.kubeAssociation(kind, assoc.id) })
-      void queryClient.invalidateQueries({ queryKey: queryKeys.kubeAssociations })
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.kubeAssociation(clusterId, kind, assoc.id),
+      })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.kubeAssociations(clusterId) })
       notify({ title: '设置已保存', variant: 'success' })
     },
     onError: (error) => notify({ title: '保存失败', description: describeApiError(error), variant: 'error' }),
   })
 
+  const clearFieldError = (field: string) => {
+    setFieldErrors((current) => (current[field] ? { ...current, [field]: '' } : current))
+  }
+
+  const submit = () => {
+    const errors: Record<string, string> = {}
+    const trimmedName = name.trim()
+    if (!trimmedName || [...trimmedName].length > 64) {
+      errors.name = '关联名称不能为空且不超过 64 个字符'
+    }
+    const interval = Number(syncInterval)
+    if (
+      kind === 'kagent' &&
+      (!Number.isInteger(interval) || interval < 60 || interval > 86400)
+    ) {
+      errors.syncInterval = '同步间隔必须是 60 到 86400 的整数秒'
+    }
+    const trimmedConsole = consoleURL.trim()
+    if (kind === 'kagent' && trimmedConsole) {
+      let validConsole = false
+      try {
+        const url = new URL(trimmedConsole)
+        validConsole =
+          (url.protocol === 'http:' || url.protocol === 'https:') &&
+          Boolean(url.host) &&
+          !url.username &&
+          !url.password &&
+          !/\s/.test(trimmedConsole)
+      } catch {
+        // Invalid URL: validConsole remains false.
+      }
+      if (!validConsole) errors.consoleURL = 'Kagent UI 地址必须是 http(s) 绝对地址'
+    }
+    let normalizedController = ''
+    if (requiresControllerURL) {
+      const normalized = normalizeControllerURLInput(controllerURL)
+      if (normalized.error) errors.controllerURL = normalized.error
+      else normalizedController = normalized.value
+    }
+    setFieldErrors(errors)
+    if (Object.keys(errors).length > 0) return
+    const body: Record<string, unknown> =
+      kind === 'kagent'
+        ? {
+            name: trimmedName,
+            console_url: trimmedConsole,
+            sync_interval: interval,
+            default_access_mode: defaultAccess,
+            enabled,
+            sync: false,
+            ...(requiresControllerURL ? { controller_url: normalizedController } : {}),
+          }
+        : {
+            name: trimmedName,
+            enabled,
+          }
+    save.mutate(body)
+  }
+
   const canEdit = canWrite
 
   return (
     <section className="surface-card max-w-2xl space-y-4 p-4">
-      <h3 className="text-sm font-semibold text-ink">关联设置</h3>
+      <div>
+        <h3 className="text-sm font-semibold text-ink">关联设置</h3>
+        <p className="mt-1 text-xs text-muted">
+          集群：{assoc.cluster_name || cluster.name}（{assoc.cluster_id || clusterId}）
+        </p>
+      </div>
       {!canWrite ? (
-        <InlineAlert tone="info">当前无法编辑关联设置；请确认 Hub 在集群内且已加载集群能力。</InlineAlert>
+        <InlineAlert tone="info">
+          当前集群不可用，关联设置暂时不可编辑；请先在「集群」页修复连接。
+        </InlineAlert>
       ) : null}
-      <Field label="关联名称" htmlFor="kube-assoc-name" required>
-        <Input id="kube-assoc-name" value={name} disabled={!canEdit} onChange={(e) => setName(e.target.value)} />
+      <Field label="关联名称" htmlFor="kube-assoc-name" required error={fieldErrors.name}>
+        <Input
+          id="kube-assoc-name"
+          value={name}
+          disabled={!canEdit}
+          onChange={(e) => {
+            setName(e.target.value)
+            clearFieldError('name')
+          }}
+        />
       </Field>
       {kind === 'kagent' ? (
         <>
-          <Field label="Kagent UI 控制台地址" htmlFor="kube-console-url" hint="可选，Hub 用它显示「打开 Kagent UI」；不会修改 kagent UI 自身配置。">
+          {requiresControllerURL ? (
+            <>
+              <Field
+                label="Hub 可访问的 Controller URL"
+                htmlFor="kube-assoc-controller-url"
+                required
+                error={fieldErrors.controllerURL}
+                hint="外部集群必须填写 Hub 可访问的 http(s) 地址；保存为关联的 controller_url。"
+              >
+                <Input
+                  id="kube-assoc-controller-url"
+                  className="font-mono text-xs"
+                  value={controllerURL}
+                  disabled={!canEdit}
+                  placeholder="https://kagent.example.com"
+                  onChange={(e) => {
+                    setControllerURL(e.target.value)
+                    clearFieldError('controllerURL')
+                  }}
+                />
+              </Field>
+              {looksClusterLocalControllerURL(controllerURL) ? (
+                <p className="text-xs text-warning">
+                  当前地址看起来是集群内地址（.svc.cluster.local / localhost），Hub 通常无法访问。
+                </p>
+              ) : null}
+            </>
+          ) : null}
+          <Field
+            label="Kagent UI 控制台地址"
+            htmlFor="kube-console-url"
+            error={fieldErrors.consoleURL}
+            hint="可选，Hub 用它显示「打开 Kagent UI」；不会修改 kagent UI 自身配置。"
+          >
             <Input
               id="kube-console-url"
               value={consoleURL}
               disabled={!canEdit}
               placeholder="https://kagent.example.com"
-              onChange={(e) => setConsoleURL(e.target.value)}
+              onChange={(e) => {
+                setConsoleURL(e.target.value)
+                clearFieldError('consoleURL')
+              }}
             />
           </Field>
           <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="同步间隔（秒）" htmlFor="kube-sync-interval" hint="60–86400">
+            <Field
+              label="同步间隔（秒）"
+              htmlFor="kube-sync-interval"
+              error={fieldErrors.syncInterval}
+              hint="60–86400"
+            >
               <Input
                 id="kube-sync-interval"
                 type="number"
                 value={syncInterval}
                 disabled={!canEdit}
-                onChange={(e) => setSyncInterval(e.target.value)}
+                onChange={(e) => {
+                  setSyncInterval(e.target.value)
+                  clearFieldError('syncInterval')
+                }}
               />
             </Field>
             <Field label="新 Agent 默认权限" htmlFor="kube-default-access">
@@ -492,14 +647,10 @@ function AssociationSettings({
         disabled={!canEdit}
       />
       <div className="flex flex-wrap gap-2">
-        <Button variant="primary" loading={save.isPending} disabled={!canEdit} onClick={() => save.mutate()}>
+        <Button variant="primary" loading={save.isPending} disabled={!canEdit} onClick={submit}>
           保存设置
         </Button>
-        <Button
-          variant="danger"
-          disabled={!canEdit}
-          onClick={onDelete}
-        >
+        <Button variant="danger" onClick={onDelete}>
           <Trash2 aria-hidden className="h-3.5 w-3.5" />
           解除关联
         </Button>

@@ -4,22 +4,30 @@ export const queryKeys = {
   authConfig: ['auth-config'] as const,
   agents: ['agents'] as const,
   agent: (id: string) => ['agents', id] as const,
-  kubeOverview: ['kube-overview'] as const,
-  kubeDiscovery: ['kube-discovery'] as const,
-  kubeAssociations: ['kube-associations'] as const,
-  kubeAssociation: (kind: string, id: string) => ['kube-association', kind, id] as const,
-  kubeCatalog: (type: string) => ['kube-catalog', type] as const,
-  kubeResources: (type: string, association: string) => ['kube-resources', type, association] as const,
-  kubeResource: (type: string, association: string, namespace: string, name: string) =>
-    ['kube-resources', type, association, namespace, name] as const,
-  kubeConfigMaps: (namespace: string) => ['kube-configmaps', namespace] as const,
-  kubeConfigMap: (namespace: string, name: string) => ['kube-configmaps', namespace, name] as const,
-  kubeSecrets: (namespace: string) => ['kube-secrets', namespace] as const,
-  kubeSecretKeys: (namespace: string, name: string) =>
-    ['kube-secrets', namespace, name, 'keys'] as const,
+  kubeClusters: ['kube-clusters'] as const,
+  kubeCluster: (clusterId: string) => ['kube', clusterId] as const,
+  kubeOverview: (clusterId: string) => ['kube', clusterId, 'overview'] as const,
+  kubeDiscovery: (clusterId: string) => ['kube', clusterId, 'discovery'] as const,
+  kubeAssociations: (clusterId: string) => ['kube', clusterId, 'associations'] as const,
+  kubeAssociation: (clusterId: string, kind: string, id: string) =>
+    ['kube', clusterId, 'associations', kind, id] as const,
+  kubeCatalog: (clusterId: string, type: string) => ['kube', clusterId, 'catalog', type] as const,
+  kubeResources: (clusterId: string, type: string, association: string) =>
+    ['kube', clusterId, 'resources', type, association] as const,
+  kubeResource: (clusterId: string, type: string, association: string, namespace: string, name: string) =>
+    ['kube', clusterId, 'resources', type, association, namespace, name] as const,
+  kubeConfigMaps: (clusterId: string, namespace: string) =>
+    ['kube', clusterId, 'configmaps', namespace] as const,
+  kubeConfigMap: (clusterId: string, namespace: string, name: string) =>
+    ['kube', clusterId, 'configmaps', namespace, name] as const,
+  kubeSecrets: (clusterId: string, namespace: string) =>
+    ['kube', clusterId, 'secrets', namespace] as const,
+  kubeSecretKeys: (clusterId: string, namespace: string, name: string) =>
+    ['kube', clusterId, 'secrets', namespace, name, 'keys'] as const,
   kubeMcpTemplates: ['kube-mcp-templates'] as const,
-  kubeMcpList: ['kube-mcp-services'] as const,
-  kubeMcp: (namespace: string, name: string) => ['kube-mcp-services', namespace, name] as const,
+  kubeMcpList: (clusterId: string) => ['kube', clusterId, 'mcp-services'] as const,
+  kubeMcp: (clusterId: string, namespace: string, name: string) =>
+    ['kube', clusterId, 'mcp-services', namespace, name] as const,
   agentAccess: (agentId: string) => ['agents', agentId, 'access'] as const,
   groups: ['groups'] as const,
   group: (id: string) => ['groups', id] as const,

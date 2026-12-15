@@ -26,6 +26,19 @@ func IsUniqueViolation(err error) bool {
 	return strings.Contains(strings.ToLower(err.Error()), "sqlstate 23505")
 }
 
+// IsForeignKeyViolation reports whether err is a PostgreSQL foreign-key
+// constraint violation (SQLSTATE 23503).
+func IsForeignKeyViolation(err error) bool {
+	if err == nil {
+		return false
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		return pgErr.Code == "23503"
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "sqlstate 23503")
+}
+
 // Open opens the PostgreSQL database for a DSN using the placeholder-rewriting
 // pgx driver. SQLite paths are rejected.
 func Open(dsn string) (*sql.DB, error) {

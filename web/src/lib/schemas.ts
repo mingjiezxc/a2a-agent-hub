@@ -123,6 +123,7 @@ export const agentSchema = z.object({
       id: z.string().default(''),
       name: z.string().default(''),
       kind: z.string().default(''),
+      cluster_id: z.string().default(''),
       ref: z.string().default(''),
       state: z.string().default(''),
       ready: boolField,

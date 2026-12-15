@@ -1,9 +1,9 @@
 package kubeadmin
 
 import (
-	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,8 +13,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-
-	"github.com/mingjiezxc/a2a-agent-hub/internal/kube"
 )
 
 type recordedRequest struct {
@@ -38,7 +36,7 @@ type fakeKube struct {
 	resources map[string][]string
 }
 
-func newFakeKube(t *testing.T) (*kube.Client, *fakeKube) {
+func newFakeKube(t *testing.T) (*fakeKube, string, string) {
 	t.Helper()
 	f := &fakeKube{
 		t:       t,
@@ -53,17 +51,9 @@ func newFakeKube(t *testing.T) (*kube.Client, *fakeKube) {
 		},
 	}
 	srv := httptest.NewTLSServer(f)
-	pool := x509.NewCertPool()
-	pool.AddCert(srv.Certificate())
-	client, err := kube.NewClient(kube.Config{
-		APIServer: srv.URL, RootCAs: pool,
-		Token: func() (string, error) { return "test-token", nil },
-	})
-	if err != nil {
-		t.Fatalf("new kube client: %v", err)
-	}
 	t.Cleanup(srv.Close)
-	return client, f
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+	return f, srv.URL, string(caPEM)
 }
 
 func (f *fakeKube) seed(path string, obj map[string]any) {

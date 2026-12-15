@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { KeyRound, Plus, Trash2 } from 'lucide-react'
 import { apiRequest, describeApiError } from '../lib/api'
@@ -6,7 +7,7 @@ import { queryKeys } from '../lib/query-keys'
 import {
   configMapDetailSchema,
   configMapListSchema,
-  kubeOverviewSchema,
+  kubeClusterAPI,
   isSystemSecretType,
   secretDetailSchema,
   secretListSchema,
@@ -14,32 +15,42 @@ import {
   type SecretDetail,
 } from '../lib/kube'
 import { Badge } from '../components/ui/Badge'
-import { Button } from '../components/ui/Button'
+import { Button, buttonClasses } from '../components/ui/Button'
 import { ConfirmDialog, Modal } from '../components/ui/Dialog'
 import { Checkbox, Field, Input, Select } from '../components/ui/Field'
 import { ErrorState, InlineAlert, Skeleton } from '../components/ui/Feedback'
 import { useToast } from '../components/ui/Toast'
+import { useKubeClusterPage } from '../components/kube/KubeClusterContext'
 
 export default function KubeConfigPage() {
-  const overviewQuery = useQuery({
-    queryKey: queryKeys.kubeOverview,
-    queryFn: ({ signal }) => apiRequest('/api/kube/overview', { schema: kubeOverviewSchema, signal }),
-  })
-  const namespaces = overviewQuery.data?.write_namespaces ?? []
+  const { clusterId, overview } = useKubeClusterPage()
+  const namespaces = overview.write_namespaces
   const [namespace, setNamespace] = useState('')
   const activeNamespace = namespace || namespaces[0] || ''
 
-  if (overviewQuery.isPending) return <Skeleton className="h-40 w-full" />
-  if (overviewQuery.isError) {
-    return <ErrorState title="无法加载 Kube Admin 配置" message={describeApiError(overviewQuery.error)} />
-  }
-  if (!overviewQuery.data.in_cluster) {
-    return <InlineAlert tone="warning" title="当前实例不在 Kubernetes 集群内">无法读取或修改 ConfigMap/Secret。</InlineAlert>
-  }
-  if (!overviewQuery.data.can_write || namespaces.length === 0) {
+  if (!overview.available) {
     return (
-      <InlineAlert tone="info" title="没有可写入的命名空间">
-        配置 KUBE_WRITE_NAMESPACES 并授予命名空间级 RBAC 后，可在此管理 ConfigMap 和 Secret。
+      <p className="surface-card p-4 text-xs text-muted">
+        集群当前不可用，无法读取或修改 ConfigMap/Secret。请先在「集群」页检查连接并测试通过。
+      </p>
+    )
+  }
+  if (!overview.can_write || namespaces.length === 0) {
+    return (
+      <InlineAlert
+        tone="info"
+        title="没有可写入的命名空间"
+        action={
+          <Link
+            to={{ pathname: '/kube/clusters', search: `?cluster=${encodeURIComponent(clusterId)}` }}
+            className={buttonClasses('secondary', 'sm')}
+          >
+            编辑集群
+          </Link>
+        }
+      >
+        当前集群未配置写入命名空间（write_namespaces 为空），因此为只读模式。请在「集群」页为该集群添加写入命名空间，并在集群侧授予命名空间级
+        RBAC 后，再管理 ConfigMap 和 Secret。
       </InlineAlert>
     )
   }
@@ -55,15 +66,23 @@ export default function KubeConfigPage() {
             options={namespaces.map((ns) => ({ value: ns, label: `ns/${ns}` }))}
           />
         </Field>
-        <p className="pb-2 text-xs text-muted">仅显示 KUBE_WRITE_NAMESPACES 中允许写入的命名空间。</p>
+        <p className="pb-2 text-xs text-muted">仅显示当前集群写入命名空间 allowlist 中的命名空间。</p>
       </div>
-      <ConfigMapsSection key={`cm-${activeNamespace}`} namespace={activeNamespace} />
-      <SecretsSection key={`secret-${activeNamespace}`} namespace={activeNamespace} />
+      <ConfigMapsSection
+        key={`${clusterId}-cm-${activeNamespace}`}
+        clusterId={clusterId}
+        namespace={activeNamespace}
+      />
+      <SecretsSection
+        key={`${clusterId}-secret-${activeNamespace}`}
+        clusterId={clusterId}
+        namespace={activeNamespace}
+      />
     </div>
   )
 }
 
-function ConfigMapsSection({ namespace }: { namespace: string }) {
+function ConfigMapsSection({ clusterId, namespace }: { clusterId: string; namespace: string }) {
   const queryClient = useQueryClient()
   const { notify } = useToast()
   const [selected, setSelected] = useState<string | null>(null)
@@ -71,29 +90,38 @@ function ConfigMapsSection({ namespace }: { namespace: string }) {
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null)
 
   const listQuery = useQuery({
-    queryKey: queryKeys.kubeConfigMaps(namespace),
+    queryKey: queryKeys.kubeConfigMaps(clusterId, namespace),
     queryFn: ({ signal }) =>
-      apiRequest(`/api/kube/configmaps?namespace=${encodeURIComponent(namespace)}`, {
+      apiRequest(kubeClusterAPI(clusterId, `configmaps?namespace=${encodeURIComponent(namespace)}`), {
         schema: configMapListSchema,
         signal,
       }),
     enabled: Boolean(namespace),
   })
   const detailQuery = useQuery({
-    queryKey: queryKeys.kubeConfigMap(namespace, selected ?? ''),
+    queryKey: queryKeys.kubeConfigMap(clusterId, namespace, selected ?? ''),
     queryFn: ({ signal }) =>
-      apiRequest(`/api/kube/configmaps/${namespace}/${encodeURIComponent(selected ?? '')}`, {
-        schema: configMapDetailSchema,
-        signal,
-      }),
+      apiRequest(
+        kubeClusterAPI(
+          clusterId,
+          `configmaps/${encodeURIComponent(namespace)}/${encodeURIComponent(selected ?? '')}`,
+        ),
+        { schema: configMapDetailSchema, signal },
+      ),
     enabled: Boolean(namespace && selected),
     retry: false,
   })
   const remove = useMutation({
     mutationFn: (name: string) =>
-      apiRequest<null>(`/api/kube/configmaps/${namespace}/${encodeURIComponent(name)}`, { method: 'DELETE' }),
+      apiRequest<null>(
+        kubeClusterAPI(
+          clusterId,
+          `configmaps/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}`,
+        ),
+        { method: 'DELETE' },
+      ),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.kubeConfigMaps(namespace) })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.kubeConfigMaps(clusterId, namespace) })
       setDeleteTarget(null)
       if (selected) setSelected(null)
       notify({ title: 'ConfigMap 已删除', variant: 'success' })
@@ -163,7 +191,8 @@ function ConfigMapsSection({ namespace }: { namespace: string }) {
       </div>
       {editor.open ? (
         <ConfigMapEditor
-          key={`${namespace}/${editor.name || 'new'}/${detailQuery.data?.resource_version ?? ''}`}
+          key={`${clusterId}/${namespace}/${editor.name || 'new'}/${detailQuery.data?.resource_version ?? ''}`}
+          clusterId={clusterId}
           namespace={namespace}
           name={editor.name}
           detail={editor.name && detailQuery.data?.name === editor.name ? detailQuery.data : undefined}
@@ -171,7 +200,9 @@ function ConfigMapsSection({ namespace }: { namespace: string }) {
           onSaved={(savedName) => {
             setEditor({ open: false, name: '' })
             setSelected(savedName)
-            void queryClient.invalidateQueries({ queryKey: queryKeys.kubeConfigMaps(namespace) })
+            void queryClient.invalidateQueries({
+              queryKey: queryKeys.kubeConfigMaps(clusterId, namespace),
+            })
           }}
         />
       ) : null}
@@ -242,12 +273,14 @@ function ConfigMapDetailView({
 }
 
 function ConfigMapEditor({
+  clusterId,
   namespace,
   name,
   detail,
   onClose,
   onSaved,
 }: {
+  clusterId: string
   namespace: string
   name: string
   detail?: ConfigMapDetail
@@ -281,36 +314,50 @@ function ConfigMapEditor({
       const targetName = cmName.trim()
       if (!targetName) throw new Error('请输入 ConfigMap 名称')
       if (!editing) {
-        return apiRequest(`/api/kube/configmaps`, {
+        return apiRequest(kubeClusterAPI(clusterId, 'configmaps'), {
           method: 'POST',
           body: { namespace, name: targetName, data },
           schema: configMapDetailSchema,
         })
       }
-      return apiRequest(`/api/kube/configmaps/${namespace}/${encodeURIComponent(targetName)}`, {
-        method: 'PUT',
-        body: { data, resource_version: detail?.resource_version ?? '', adopt },
-        schema: configMapDetailSchema,
-      })
+      return apiRequest(
+        kubeClusterAPI(
+          clusterId,
+          `configmaps/${encodeURIComponent(namespace)}/${encodeURIComponent(targetName)}`,
+        ),
+        {
+          method: 'PUT',
+          body: { data, resource_version: detail?.resource_version ?? '', adopt },
+          schema: configMapDetailSchema,
+        },
+      )
     },
     onSuccess: (saved) => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.kubeConfigMaps(namespace) })
-      void queryClient.invalidateQueries({ queryKey: queryKeys.kubeConfigMap(namespace, saved.name) })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.kubeConfigMaps(clusterId, namespace) })
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.kubeConfigMap(clusterId, namespace, saved.name),
+      })
       notify({ title: editing ? 'ConfigMap 已保存' : 'ConfigMap 已创建', variant: 'success' })
       onSaved(saved.name)
     },
-    onError: (mutationError) => setError(describeApiError(mutationError)),
+    onError: (mutationError) => {
+      const message = describeApiError(mutationError)
+      setError(message)
+      notify({ title: 'ConfigMap 保存失败', description: message, variant: 'error' })
+    },
   })
 
   return (
     <Modal
       open
-      onOpenChange={onClose}
+      onOpenChange={(open) => {
+        if (!open && !save.isPending) onClose()
+      }}
       title={editing ? `编辑 ConfigMap ${name}` : '新建 ConfigMap'}
       size="lg"
       footer={
         <>
-          <Button variant="ghost" onClick={onClose}>取消</Button>
+          <Button variant="ghost" disabled={save.isPending} onClick={onClose}>取消</Button>
           <Button
             variant="primary"
             loading={save.isPending}
@@ -394,7 +441,7 @@ function ConfigMapEditor({
   )
 }
 
-function SecretsSection({ namespace }: { namespace: string }) {
+function SecretsSection({ clusterId, namespace }: { clusterId: string; namespace: string }) {
   const queryClient = useQueryClient()
   const { notify } = useToast()
   const [selected, setSelected] = useState<string | null>(null)
@@ -402,27 +449,39 @@ function SecretsSection({ namespace }: { namespace: string }) {
   const [deleteOpen, setDeleteOpen] = useState(false)
 
   const listQuery = useQuery({
-    queryKey: queryKeys.kubeSecrets(namespace),
+    queryKey: queryKeys.kubeSecrets(clusterId, namespace),
     queryFn: ({ signal }) =>
-      apiRequest(`/api/kube/secrets?namespace=${encodeURIComponent(namespace)}`, { schema: secretListSchema, signal }),
+      apiRequest(kubeClusterAPI(clusterId, `secrets?namespace=${encodeURIComponent(namespace)}`), {
+        schema: secretListSchema,
+        signal,
+      }),
     enabled: Boolean(namespace),
   })
   const keysQuery = useQuery({
-    queryKey: queryKeys.kubeSecretKeys(namespace, selected ?? ''),
+    queryKey: queryKeys.kubeSecretKeys(clusterId, namespace, selected ?? ''),
     queryFn: ({ signal }) =>
-      apiRequest(`/api/kube/secrets/${namespace}/${encodeURIComponent(selected ?? '')}/keys`, {
-        schema: secretDetailSchema,
-        signal,
-      }),
+      apiRequest(
+        kubeClusterAPI(
+          clusterId,
+          `secrets/${encodeURIComponent(namespace)}/${encodeURIComponent(selected ?? '')}/keys`,
+        ),
+        { schema: secretDetailSchema, signal },
+      ),
     enabled: Boolean(namespace && selected),
     retry: false,
   })
 
   const remove = useMutation({
     mutationFn: (name: string) =>
-      apiRequest<null>(`/api/kube/secrets/${namespace}/${encodeURIComponent(name)}`, { method: 'DELETE' }),
+      apiRequest<null>(
+        kubeClusterAPI(
+          clusterId,
+          `secrets/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}`,
+        ),
+        { method: 'DELETE' },
+      ),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.kubeSecrets(namespace) })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.kubeSecrets(clusterId, namespace) })
       setDeleteOpen(false)
       setSelected(null)
       notify({ title: 'Secret 已删除', variant: 'success' })
@@ -531,7 +590,8 @@ function SecretsSection({ namespace }: { namespace: string }) {
       </div>
       {editor.open ? (
         <SecretEditor
-          key={`${namespace}/${editor.name || 'new'}/${keysQuery.data?.resource_version ?? ''}`}
+          key={`${clusterId}/${namespace}/${editor.name || 'new'}/${keysQuery.data?.resource_version ?? ''}`}
+          clusterId={clusterId}
           namespace={namespace}
           name={editor.name}
           detail={editor.name && keysQuery.data?.name === editor.name ? keysQuery.data : undefined}
@@ -539,8 +599,12 @@ function SecretsSection({ namespace }: { namespace: string }) {
           onSaved={(savedName) => {
             setEditor({ open: false, name: '' })
             setSelected(savedName)
-            void queryClient.invalidateQueries({ queryKey: queryKeys.kubeSecrets(namespace) })
-            void queryClient.invalidateQueries({ queryKey: queryKeys.kubeSecretKeys(namespace, savedName) })
+            void queryClient.invalidateQueries({
+              queryKey: queryKeys.kubeSecrets(clusterId, namespace),
+            })
+            void queryClient.invalidateQueries({
+              queryKey: queryKeys.kubeSecretKeys(clusterId, namespace, savedName),
+            })
           }}
         />
       ) : null}
@@ -561,12 +625,14 @@ function SecretsSection({ namespace }: { namespace: string }) {
 }
 
 function SecretEditor({
+  clusterId,
   namespace,
   name,
   detail,
   onClose,
   onSaved,
 }: {
+  clusterId: string
   namespace: string
   name: string
   detail?: SecretDetail
@@ -611,7 +677,7 @@ function SecretEditor({
       if (!targetName) throw new Error('请输入 Secret 名称')
       if (!editing) {
         if (Object.keys(values).length === 0) throw new Error('至少添加一个 key')
-        return apiRequest(`/api/kube/secrets`, {
+        return apiRequest(kubeClusterAPI(clusterId, 'secrets'), {
           method: 'POST',
           body: { namespace, name: targetName, type: secretType, data: values },
           schema: secretDetailSchema,
@@ -628,28 +694,41 @@ function SecretEditor({
       if (Object.keys(set).length === 0 && remove.length === 0) {
         throw new Error('没有要新增、替换或删除的 key')
       }
-      return apiRequest(`/api/kube/secrets/${namespace}/${encodeURIComponent(targetName)}`, {
-        method: 'PATCH',
-        body: { set, remove, resource_version: detail?.resource_version ?? '', adopt },
-        schema: secretDetailSchema,
-      })
+      return apiRequest(
+        kubeClusterAPI(
+          clusterId,
+          `secrets/${encodeURIComponent(namespace)}/${encodeURIComponent(targetName)}`,
+        ),
+        {
+          method: 'PATCH',
+          body: { set, remove, resource_version: detail?.resource_version ?? '', adopt },
+          schema: secretDetailSchema,
+        },
+      )
     },
     onSuccess: (saved) => {
       // Clear write-only inputs before leaving the dialog.
       setNewRows([])
       setRotations(new Map())
-      void queryClient.invalidateQueries({ queryKey: queryKeys.kubeSecrets(namespace) })
-      void queryClient.invalidateQueries({ queryKey: queryKeys.kubeSecretKeys(namespace, saved.name) })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.kubeSecrets(clusterId, namespace) })
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.kubeSecretKeys(clusterId, namespace, saved.name),
+      })
       notify({ title: editing ? 'Secret 已保存' : 'Secret 已创建', description: '值已写入，但不会回显。', variant: 'success' })
       onSaved(saved.name)
     },
-    onError: (mutationError) => setError(describeApiError(mutationError)),
+    onError: (mutationError) => {
+      const message = describeApiError(mutationError)
+      setError(message)
+      notify({ title: 'Secret 保存失败', description: message, variant: 'error' })
+    },
   })
 
   return (
     <Modal
       open
       onOpenChange={() => {
+        if (save.isPending) return
         setNewRows([])
         setRotations(new Map())
         onClose()
@@ -659,7 +738,7 @@ function SecretEditor({
       size="lg"
       footer={
         <>
-          <Button variant="ghost" onClick={onClose}>取消</Button>
+          <Button variant="ghost" disabled={save.isPending} onClick={onClose}>取消</Button>
           <Button
             variant="primary"
             loading={save.isPending}

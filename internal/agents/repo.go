@@ -15,10 +15,15 @@ import (
 // ErrNotFound is returned when an agent id does not exist.
 var ErrNotFound = apperr.NotFound("Agent 不存在")
 
+// ErrSourceConflict is returned when a sync tries to link an agent that is
+// already owned by a different source. Ownership is claimed atomically in
+// updateSourceLink so two concurrent syncs cannot steal each other's agents.
+var ErrSourceConflict = errors.New("agent is already owned by another source")
+
 const agentColumns = `a.id, a.name, a.description, a.url, a.card_url, a.card_json, a.protocol_version,
 	a.transport, a.status, a.status_detail, a.access_mode, a.auth_type, a.auth_header_name, a.auth_secret_enc,
 	a.source_id, a.source_ref, a.source_state, a.source_meta,
-	COALESCE(s.name, ''), COALESCE(s.kind, ''),
+	COALESCE(s.name, ''), COALESCE(s.kind, ''), COALESCE(s.cluster_id, ''),
 	a.created_by, a.created_at, a.updated_at, a.last_checked_at`
 
 const agentFrom = ` FROM agents a LEFT JOIN agent_sources s ON s.id = a.source_id`
@@ -157,15 +162,26 @@ func (r *repo) updateSourceLink(ctx context.Context, a domain.Agent) error {
 		source_id = ?, source_ref = ?, source_state = ?, source_meta = ?,
 		description = ?, url = ?, card_url = ?, auth_type = ?, auth_header_name = ?, auth_secret_enc = ?,
 		status = ?, status_detail = ?, updated_at = ?
-		WHERE id = ?`,
+		WHERE id = ? AND (source_id IS NULL OR source_id = ?)`,
 		nullableString(a.SourceID), a.SourceRef, a.SourceState, a.SourceMeta,
 		a.Description, a.URL, a.CardURL, a.AuthType, a.AuthHeaderName, a.AuthSecretEnc,
-		a.Status, a.StatusDetail, domain.MS(a.UpdatedAt), a.ID,
+		a.Status, a.StatusDetail, domain.MS(a.UpdatedAt), a.ID, a.SourceID,
 	)
 	if err != nil {
 		return fmt.Errorf("update agent source link: %w", err)
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
+		var current sql.NullString
+		lookupErr := r.db.QueryRowContext(ctx, `SELECT source_id FROM agents WHERE id = ?`, a.ID).Scan(&current)
+		if errors.Is(lookupErr, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if lookupErr != nil {
+			return fmt.Errorf("inspect agent source owner: %w", lookupErr)
+		}
+		if current.Valid && current.String != "" && current.String != a.SourceID {
+			return ErrSourceConflict
+		}
 		return ErrNotFound
 	}
 	return nil
@@ -232,7 +248,7 @@ func scanAgent(row scanner) (domain.Agent, error) {
 	err := row.Scan(
 		&a.ID, &a.Name, &a.Description, &a.URL, &a.CardURL, &a.CardJSON, &a.ProtocolVersion,
 		&a.Transport, &a.Status, &a.StatusDetail, &a.AccessMode, &a.AuthType, &a.AuthHeaderName, &a.AuthSecretEnc,
-		&sourceID, &a.SourceRef, &a.SourceState, &a.SourceMeta, &a.SourceName, &a.SourceKind,
+		&sourceID, &a.SourceRef, &a.SourceState, &a.SourceMeta, &a.SourceName, &a.SourceKind, &a.SourceClusterID,
 		&createdBy, &createdAt, &updatedAt, &lastCheckedAt,
 	)
 	if err != nil {

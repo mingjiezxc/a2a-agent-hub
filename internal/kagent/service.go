@@ -20,6 +20,7 @@ import (
 	"github.com/mingjiezxc/a2a-agent-hub/internal/config"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/db"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/domain"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/kube"
 )
 
 // ErrNotFound reports a missing source row.
@@ -33,11 +34,18 @@ var kubeNamespacePattern = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
 
 // Deps are the service collaborators.
 type Deps struct {
-	DB     *sql.DB
-	Agents *agents.Service
-	Audit  audit.Recorder
-	Config *config.Config
-	Logger *slog.Logger
+	DB       *sql.DB
+	Agents   *agents.Service
+	Audit    audit.Recorder
+	Config   *config.Config
+	Logger   *slog.Logger
+	Clusters ClusterClients
+}
+
+// ClusterClients resolves an authenticated Kubernetes client for one Kube
+// Admin connection.
+type ClusterClients interface {
+	Client(ctx context.Context, id string) (*kube.Client, error)
 }
 
 // Service manages agent sources and runs their discovery sync.
@@ -49,9 +57,9 @@ type Service struct {
 	log       *slog.Logger
 	now       func() time.Time
 	inCluster bool
-	// newClient is a seam: production uses the in-cluster ServiceAccount,
-	// tests inject a fake kube API.
-	newClient func(namespace string, timeout time.Duration) (Lister, error)
+	// newClient is a seam: production resolves the owning cluster's client and
+	// wraps it as a namespaced kagent lister; tests inject a fake.
+	newClient func(ctx context.Context, clusterID, namespace string) (Lister, error)
 
 	lockMu sync.Mutex
 	locks  map[string]struct{}
@@ -67,7 +75,7 @@ func NewService(d Deps) *Service {
 	if rec == nil {
 		rec = audit.Noop{}
 	}
-	return &Service{
+	svc := &Service{
 		db:        d.DB,
 		agents:    d.Agents,
 		audit:     rec,
@@ -75,11 +83,22 @@ func NewService(d Deps) *Service {
 		log:       log,
 		now:       domain.Now,
 		inCluster: InClusterAvailable(),
-		newClient: func(namespace string, timeout time.Duration) (Lister, error) {
-			return NewInClusterClient(namespace, timeout)
-		},
-		locks: map[string]struct{}{},
+		locks:     map[string]struct{}{},
 	}
+	if d.Clusters != nil {
+		svc.newClient = func(ctx context.Context, clusterID, namespace string) (Lister, error) {
+			client, err := d.Clusters.Client(ctx, clusterID)
+			if err != nil {
+				return nil, err
+			}
+			return &kubeLister{client: client, namespace: namespace}, nil
+		}
+	} else {
+		svc.newClient = func(_ context.Context, _, namespace string) (Lister, error) {
+			return NewInClusterClient(namespace, 15*time.Second)
+		}
+	}
+	return svc
 }
 
 // ConfigView is the public discovery configuration (never a credential).
@@ -113,6 +132,7 @@ type SourceDTO struct {
 	ID            string `json:"id"`
 	Name          string `json:"name"`
 	Kind          string `json:"kind"`
+	ClusterID     string `json:"cluster_id"`
 	Namespace     string `json:"namespace"`
 	ControllerURL string `json:"controller_url"`
 	ConsoleURL    string `json:"console_url"`
@@ -153,6 +173,7 @@ type SourceDetail struct {
 // CreateInput is the POST payload.
 type CreateInput struct {
 	Name          string `json:"name"`
+	ClusterID     string `json:"cluster_id"`
 	Namespace     string `json:"namespace"`
 	ControllerURL string `json:"controller_url"`
 	ConsoleURL    string `json:"console_url"`
@@ -180,6 +201,7 @@ func toSourceDTO(src domain.AgentSource) SourceDTO {
 		ID:                src.ID,
 		Name:              src.Name,
 		Kind:              src.Kind,
+		ClusterID:         src.ClusterID,
 		Namespace:         src.Namespace,
 		ControllerURL:     src.ControllerURL,
 		ConsoleURL:        src.ConsoleURL,
@@ -194,6 +216,19 @@ func toSourceDTO(src domain.AgentSource) SourceDTO {
 		CreatedAt:         src.CreatedAt,
 		UpdatedAt:         src.UpdatedAt,
 	}
+}
+
+// ListByCluster returns sources attached to one Kube Admin cluster.
+func (s *Service) ListByCluster(ctx context.Context, clusterID string) ([]SourceDTO, error) {
+	rows, err := db.ListAgentSourcesByCluster(ctx, s.db, clusterID)
+	if err != nil {
+		return nil, apperr.Internal(err)
+	}
+	out := make([]SourceDTO, 0, len(rows))
+	for _, src := range rows {
+		out = append(out, toSourceDTO(src))
+	}
+	return out, nil
 }
 
 // List returns every source, newest last (manifest order is stable).
@@ -258,8 +293,8 @@ func toItemDTO(agent domain.Agent) SourceItemDTO {
 
 // Create validates and stores a source, optionally running the first sync.
 func (s *Service) Create(ctx context.Context, actor agents.Actor, in CreateInput) (SourceDTO, *SyncResult, error) {
-	if !s.inCluster {
-		return SourceDTO{}, nil, apperr.Invalid("仅支持部署在 Kubernetes 集群内的实例（未检测到 ServiceAccount）")
+	if !s.inCluster && (strings.TrimSpace(in.ClusterID) == "" || strings.TrimSpace(in.ClusterID) == domain.KubeClusterBuiltInID) {
+		return SourceDTO{}, nil, apperr.Invalid("仅支持在 Kubernetes 集群内发现内置集群的 kagent；外部集群请通过 Kube Admin 添加连接")
 	}
 	enabled := true
 	if in.Enabled != nil {
@@ -268,6 +303,7 @@ func (s *Service) Create(ctx context.Context, actor agents.Actor, in CreateInput
 	src, err := s.normalize(domain.AgentSource{
 		Name:              in.Name,
 		Kind:              domain.AgentSourceKindKagent,
+		ClusterID:         in.ClusterID,
 		Namespace:         in.Namespace,
 		ControllerURL:     in.ControllerURL,
 		ConsoleURL:        in.ConsoleURL,
@@ -278,7 +314,7 @@ func (s *Service) Create(ctx context.Context, actor agents.Actor, in CreateInput
 	if err != nil {
 		return SourceDTO{}, nil, err
 	}
-	if _, err := db.GetAgentSourceByName(ctx, s.db, src.Name); err == nil {
+	if _, err := db.GetAgentSourceByNameInCluster(ctx, s.db, src.ClusterID, src.Name); err == nil {
 		return SourceDTO{}, nil, apperr.Conflict("该名称的 Kagent 关联已存在")
 	} else if !errors.Is(err, db.ErrAgentSourceNotFound) {
 		return SourceDTO{}, nil, apperr.Internal(err)
@@ -296,6 +332,7 @@ func (s *Service) Create(ctx context.Context, actor agents.Actor, in CreateInput
 		return SourceDTO{}, nil, apperr.Internal(err)
 	}
 	s.record(actor, audit.ActionAgentSourceCreate, src.ID, domain.AuditOutcomeSuccess, "", map[string]any{
+		"cluster_id":     src.ClusterID,
 		"name":           src.Name,
 		"namespace":      src.Namespace,
 		"controller_url": src.ControllerURL,
@@ -328,6 +365,7 @@ func (s *Service) Update(ctx context.Context, actor agents.Actor, id string, in 
 	if err != nil {
 		return SourceDTO{}, nil, apperr.Internal(err)
 	}
+	previousNamespace := src.Namespace
 	if in.Name != nil {
 		src.Name = *in.Name
 	}
@@ -349,12 +387,12 @@ func (s *Service) Update(ctx context.Context, actor agents.Actor, id string, in 
 	if in.Enabled != nil {
 		src.Enabled = *in.Enabled
 	}
-	if in.Namespace != nil && strings.TrimSpace(*in.Namespace) != src.Namespace && src.AgentCount > 0 {
-		return SourceDTO{}, nil, apperr.Conflict("该关联已有 Agent，不能修改命名空间；请先删除关联或保持原命名空间")
-	}
 	src, err = s.normalize(src)
 	if err != nil {
 		return SourceDTO{}, nil, err
+	}
+	if src.Namespace != previousNamespace && src.AgentCount > 0 {
+		return SourceDTO{}, nil, apperr.Conflict("该关联已有 Agent，不能修改命名空间；请先删除关联或保持原命名空间")
 	}
 	src.UpdatedAt = s.now()
 	if err := db.UpdateAgentSource(ctx, s.db, src); err != nil {
@@ -367,9 +405,10 @@ func (s *Service) Update(ctx context.Context, actor agents.Actor, id string, in 
 		return SourceDTO{}, nil, apperr.Internal(err)
 	}
 	s.record(actor, audit.ActionAgentSourceUpdate, src.ID, domain.AuditOutcomeSuccess, "", map[string]any{
-		"name":      src.Name,
-		"namespace": src.Namespace,
-		"enabled":   src.Enabled,
+		"cluster_id": src.ClusterID,
+		"name":       src.Name,
+		"namespace":  src.Namespace,
+		"enabled":    src.Enabled,
 	})
 	var syncRes *SyncResult
 	if in.Sync {
@@ -407,8 +446,9 @@ func (s *Service) Delete(ctx context.Context, actor agents.Actor, id string) (in
 		return 0, apperr.Internal(err)
 	}
 	s.record(actor, audit.ActionAgentSourceDelete, src.ID, domain.AuditOutcomeSuccess, "", map[string]any{
-		"name":     src.Name,
-		"unlinked": unlinked,
+		"cluster_id": src.ClusterID,
+		"name":       src.Name,
+		"unlinked":   unlinked,
 	})
 	return unlinked, nil
 }
@@ -437,6 +477,10 @@ func (s *Service) SyncNow(ctx context.Context, actor agents.Actor, id string) (S
 
 func (s *Service) normalize(src domain.AgentSource) (domain.AgentSource, error) {
 	src.Name = strings.TrimSpace(src.Name)
+	src.ClusterID = strings.TrimSpace(src.ClusterID)
+	if src.ClusterID == "" {
+		src.ClusterID = domain.KubeClusterBuiltInID
+	}
 	src.Namespace = strings.TrimSpace(src.Namespace)
 	src.ControllerURL = strings.TrimRight(strings.TrimSpace(src.ControllerURL), "/")
 	src.ConsoleURL = strings.TrimRight(strings.TrimSpace(src.ConsoleURL), "/")
@@ -530,7 +574,7 @@ func (s *Service) EnsureBootstrapSource(ctx context.Context) error {
 	if name == "" {
 		return nil
 	}
-	if _, err := db.GetAgentSourceByName(ctx, s.db, name); err == nil {
+	if _, err := db.GetAgentSourceByNameInCluster(ctx, s.db, domain.KubeClusterBuiltInID, name); err == nil {
 		return nil
 	} else if !errors.Is(err, db.ErrAgentSourceNotFound) {
 		return fmt.Errorf("load bootstrap kagent source: %w", err)
@@ -540,6 +584,7 @@ func (s *Service) EnsureBootstrapSource(ctx context.Context) error {
 		ID:                domain.NewID("src"),
 		Name:              name,
 		Kind:              domain.AgentSourceKindKagent,
+		ClusterID:         domain.KubeClusterBuiltInID,
 		Namespace:         s.cfg.KagentSourceNamespace,
 		ControllerURL:     s.cfg.KagentSourceControllerURL,
 		SyncInterval:      int(s.cfg.KagentSourceSyncInterval / time.Second),
@@ -560,6 +605,7 @@ func (s *Service) EnsureBootstrapSource(ctx context.Context) error {
 		return fmt.Errorf("create bootstrap kagent source: %w", err)
 	}
 	s.record(agents.Actor{ActorType: "system"}, audit.ActionAgentSourceCreate, src.ID, domain.AuditOutcomeSuccess, "bootstrap", map[string]any{
+		"cluster_id":     src.ClusterID,
 		"name":           src.Name,
 		"namespace":      src.Namespace,
 		"controller_url": src.ControllerURL,

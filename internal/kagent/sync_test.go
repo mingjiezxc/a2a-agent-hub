@@ -15,6 +15,7 @@ import (
 	"github.com/mingjiezxc/a2a-agent-hub/internal/a2a"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/agents"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/audit"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/db"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/domain"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/secrets"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/testutil"
@@ -134,7 +135,7 @@ func newSyncEnv(t *testing.T) *syncEnv {
 	svc := NewService(Deps{DB: sqlDB, Agents: agentSvc, Audit: audit.Noop{}, Config: cfg, Logger: testutil.NewLogger()})
 	svc.inCluster = true
 	lister := &fakeLister{data: kagentCatalog(t)}
-	svc.newClient = func(string, time.Duration) (Lister, error) { return lister, nil }
+	svc.newClient = func(context.Context, string, string) (Lister, error) { return lister, nil }
 
 	controller := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -338,5 +339,113 @@ func TestSyncListFailureKeepsAgentsAndMarksSource(t *testing.T) {
 	}
 	if len(reloaded.Items) != 2 {
 		t.Fatalf("items = %d, want 2 (unchanged)", len(reloaded.Items))
+	}
+}
+
+func TestSyncUsesOwningClusterClient(t *testing.T) {
+	env := newSyncEnv(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	const clusterID = "kcl_other"
+	if err := db.CreateKubeCluster(ctx, env.db, domain.KubeCluster{
+		ID: clusterID, Name: "other", AuthType: domain.KubeClusterAuthAPIToken,
+		APIServer: "https://other.example", NamespacesInitialized: true,
+		LastTestStatus: domain.KubeTestStatusUnknown, CreatedAt: now, UpdatedAt: now,
+	}, ""); err != nil {
+		t.Fatalf("seed cluster: %v", err)
+	}
+	var gotCluster, gotNamespace string
+	env.svc.newClient = func(_ context.Context, cluster, namespace string) (Lister, error) {
+		gotCluster, gotNamespace = cluster, namespace
+		return env.lister, nil
+	}
+	source, _, err := env.svc.Create(ctx, env.actor, CreateInput{
+		Name: "cluster scoped", ClusterID: clusterID, Namespace: "kagent",
+		ControllerURL: env.controller.URL, Sync: true,
+	})
+	if err != nil {
+		t.Fatalf("create source: %v", err)
+	}
+	if source.ClusterID != clusterID {
+		t.Fatalf("source cluster = %q, want %q", source.ClusterID, clusterID)
+	}
+	if gotCluster != clusterID || gotNamespace != "kagent" {
+		t.Fatalf("sync resolved cluster=%q namespace=%q", gotCluster, gotNamespace)
+	}
+	if source.AgentCount != 2 {
+		t.Fatalf("agent count = %d, want 2", source.AgentCount)
+	}
+}
+
+func TestExternalClusterDoesNotAdoptBuiltInServiceDNSCandidate(t *testing.T) {
+	env := newSyncEnv(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	const clusterID = "kcl_external"
+	if err := db.CreateKubeCluster(ctx, env.db, domain.KubeCluster{
+		ID: clusterID, Name: "external", AuthType: domain.KubeClusterAuthAPIToken,
+		APIServer: "https://external.example", NamespacesInitialized: true,
+		LastTestStatus: domain.KubeTestStatusUnknown, CreatedAt: now, UpdatedAt: now,
+	}, ""); err != nil {
+		t.Fatalf("seed cluster: %v", err)
+	}
+	const seededID = "ag_builtin_seed"
+	seedURL := "http://agentgateway-proxy.agentgateway-system.svc.cluster.local:9001/agents/kagent/test-echo"
+	if _, err := env.db.ExecContext(ctx, `INSERT INTO agents
+		(id, name, url, status, auth_type, created_at, updated_at)
+		VALUES (?,?,?,?,?,?,?)`,
+		seededID, "builtin seed", seedURL, domain.AgentStatusOnline, domain.AuthTypeNone,
+		domain.MS(now), domain.MS(now)); err != nil {
+		t.Fatalf("seed agent: %v", err)
+	}
+	if _, _, err := env.svc.Create(ctx, env.actor, CreateInput{
+		Name: "external kagent", ClusterID: clusterID, Namespace: "kagent",
+		ControllerURL: env.controller.URL, Sync: true,
+	}); err != nil {
+		t.Fatalf("create external source: %v", err)
+	}
+	seeded, err := env.agents.Get(ctx, seededID)
+	if err != nil {
+		t.Fatalf("get seeded agent: %v", err)
+	}
+	if seeded.SourceID != "" || seeded.URL != seedURL {
+		t.Fatalf("built-in seed was adopted by external cluster: source=%q url=%q", seeded.SourceID, seeded.URL)
+	}
+	all, err := env.agents.List(ctx)
+	if err != nil {
+		t.Fatalf("list agents: %v", err)
+	}
+	foundExternal := false
+	for _, agent := range all {
+		if agent.ID != seededID && agent.URL == env.controller.URL+"/agents/kagent/test-echo" {
+			foundExternal = true
+		}
+	}
+	if !foundExternal {
+		t.Fatal("external agent was not created separately")
+	}
+}
+
+func TestLinkSourceRefusesAgentOwnedByAnotherSource(t *testing.T) {
+	env := newSyncEnv(t)
+	source := env.createSource(t)
+	agentsList, err := env.agents.List(context.Background())
+	if err != nil || len(agentsList) == 0 {
+		t.Fatalf("list agents: %v (n=%d)", err, len(agentsList))
+	}
+	target := agentsList[0]
+	otherURL := "https://other.example/agents/kagent/other"
+	_, _, err = env.agents.LinkSource(context.Background(), env.actor, target.ID, agents.LinkPatch{
+		SourceID: "src_other", SourceRef: "kagent/kagent/other", URL: otherURL,
+	})
+	if !errors.Is(err, agents.ErrSourceConflict) {
+		t.Fatalf("link conflict error = %v, want ErrSourceConflict", err)
+	}
+	after, err := env.agents.Get(context.Background(), target.ID)
+	if err != nil {
+		t.Fatalf("get agent: %v", err)
+	}
+	if after.SourceID != source.ID || after.URL != target.URL {
+		t.Fatalf("agent ownership changed after refused link: %+v", after)
 	}
 }

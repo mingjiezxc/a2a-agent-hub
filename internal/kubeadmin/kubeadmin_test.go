@@ -15,12 +15,10 @@ import (
 )
 
 func TestSecretAPIExposesOnlyKeysAndNeverValues(t *testing.T) {
-	client, fake := newFakeKube(t)
-	cfg := testutil.NewConfig(t)
-	cfg.KubeWriteNamespaces = []string{"team"}
-	svc := NewService(Deps{Kube: client, Config: cfg})
+	fake, apiServer, caPEM := newFakeKube(t)
+	env := newKubeTestEnv(t, apiServer, caPEM, nil, []string{"team"})
 	mux := http.NewServeMux()
-	svc.Register(mux)
+	env.svc.Register(mux)
 	admin := domain.User{ID: "u_admin", Name: "Admin", Role: domain.RoleAdmin, Status: "active"}
 	h := testutil.WithPrincipal(mux, testutil.Principal(admin))
 
@@ -37,7 +35,7 @@ func TestSecretAPIExposesOnlyKeysAndNeverValues(t *testing.T) {
 		"annotations": map[string]any{"a2a-agent-hub/origin": "created"},
 	}))
 
-	rec := testutil.DoJSON(t, h, http.MethodGet, "/api/kube/secrets?namespace=team", nil, nil)
+	rec := testutil.DoJSON(t, h, http.MethodGet, env.base+"/secrets?namespace=team", nil, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("list secrets status = %d: %s", rec.Code, rec.Body.String())
 	}
@@ -62,7 +60,7 @@ func TestSecretAPIExposesOnlyKeysAndNeverValues(t *testing.T) {
 		t.Fatal("secret list did not request metadata-only objects")
 	}
 
-	rec = testutil.DoJSON(t, h, http.MethodGet, "/api/kube/secrets/team/app-secret/keys", nil, nil)
+	rec = testutil.DoJSON(t, h, http.MethodGet, env.base+"/secrets/team/app-secret/keys", nil, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("secret keys status = %d: %s", rec.Code, rec.Body.String())
 	}
@@ -86,7 +84,7 @@ func TestSecretAPIExposesOnlyKeysAndNeverValues(t *testing.T) {
 	}
 
 	newValue := "unit-test-only-rotated"
-	rec = testutil.DoJSON(t, h, http.MethodPatch, "/api/kube/secrets/team/app-secret", map[string]any{
+	rec = testutil.DoJSON(t, h, http.MethodPatch, env.base+"/secrets/team/app-secret", map[string]any{
 		"set":              map[string]string{"API_KEY": newValue},
 		"remove":           []string{},
 		"resource_version": "7",
@@ -136,12 +134,10 @@ func TestKubeAdminRequiresAdministrator(t *testing.T) {
 }
 
 func TestConfigMapCRUDAdoptAndDeleteProtection(t *testing.T) {
-	client, fake := newFakeKube(t)
-	cfg := testutil.NewConfig(t)
-	cfg.KubeWriteNamespaces = []string{"team"}
-	svc := NewService(Deps{Kube: client, Config: cfg})
+	fake, apiServer, caPEM := newFakeKube(t)
+	env := newKubeTestEnv(t, apiServer, caPEM, nil, []string{"team"})
 	mux := http.NewServeMux()
-	svc.Register(mux)
+	env.svc.Register(mux)
 	admin := domain.User{ID: "u_admin", Name: "Admin", Role: domain.RoleAdmin, Status: "active"}
 	h := testutil.WithPrincipal(mux, testutil.Principal(admin))
 
@@ -154,13 +150,13 @@ func TestConfigMapCRUDAdoptAndDeleteProtection(t *testing.T) {
 		"data":       map[string]any{"old": "value"},
 	}))
 
-	rec := testutil.DoJSON(t, h, http.MethodPut, "/api/kube/configmaps/team/external-cm", map[string]any{
+	rec := testutil.DoJSON(t, h, http.MethodPut, env.base+"/configmaps/team/external-cm", map[string]any{
 		"data": map[string]string{"new": "value"}, "resource_version": "3", "adopt": false,
 	}, nil)
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("update unowned ConfigMap status = %d, want 409", rec.Code)
 	}
-	rec = testutil.DoJSON(t, h, http.MethodPut, "/api/kube/configmaps/team/external-cm", map[string]any{
+	rec = testutil.DoJSON(t, h, http.MethodPut, env.base+"/configmaps/team/external-cm", map[string]any{
 		"data": map[string]string{"new": "value"}, "resource_version": "3", "adopt": true,
 	}, nil)
 	if rec.Code != http.StatusOK {
@@ -177,18 +173,21 @@ func TestConfigMapCRUDAdoptAndDeleteProtection(t *testing.T) {
 	if _, ok := stored["binaryData"]; !ok {
 		t.Fatal("ConfigMap binaryData was not preserved")
 	}
-	rec = testutil.DoJSON(t, h, http.MethodDelete, "/api/kube/configmaps/team/external-cm?association=", nil, nil)
+	rec = testutil.DoJSON(t, h, http.MethodDelete, env.base+"/configmaps/team/external-cm?association=", nil, nil)
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("delete adopted ConfigMap status = %d, want 409", rec.Code)
 	}
 
-	rec = testutil.DoJSON(t, h, http.MethodPost, "/api/kube/configmaps", map[string]any{
+	rec = testutil.DoJSON(t, h, http.MethodPost, env.base+"/configmaps", map[string]any{
 		"namespace": "team", "name": "new-cm", "data": map[string]string{"k": "v"},
 	}, nil)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create ConfigMap status = %d: %s", rec.Code, rec.Body.String())
 	}
-	rec = testutil.DoJSON(t, h, http.MethodDelete, "/api/kube/configmaps/team/new-cm", nil, nil)
+	if !strings.Contains(rec.Body.String(), `"binary_keys":[]`) {
+		t.Fatalf("created ConfigMap must return an empty binary_keys array: %s", rec.Body.String())
+	}
+	rec = testutil.DoJSON(t, h, http.MethodDelete, env.base+"/configmaps/team/new-cm", nil, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("delete created ConfigMap status = %d: %s", rec.Code, rec.Body.String())
 	}
@@ -198,10 +197,9 @@ func TestConfigMapCRUDAdoptAndDeleteProtection(t *testing.T) {
 }
 
 func TestMCPPreviewAndDeployBuildRestrictedWorkload(t *testing.T) {
-	client, fake := newFakeKube(t)
-	cfg := testutil.NewConfig(t)
-	cfg.KubeWriteNamespaces = []string{"team"}
-	svc := NewService(Deps{Kube: client, Config: cfg})
+	fake, apiServer, caPEM := newFakeKube(t)
+	env := newKubeTestEnv(t, apiServer, caPEM, nil, []string{"team"})
+	svc := env.scoped(t)
 	admin := domain.User{ID: "u_admin", Name: "Admin", Role: domain.RoleAdmin, Status: "active"}
 	ctx := context.Background()
 
@@ -290,12 +288,11 @@ func TestMCPPreviewAndDeployBuildRestrictedWorkload(t *testing.T) {
 }
 
 func TestDiscoveryAndGatewayAssociation(t *testing.T) {
-	client, fake := newFakeKube(t)
-	sqlDB := testutil.NewDB(t)
-	cfg := testutil.NewConfig(t)
-	cfg.KubeDiscoveryNamespaces = []string{"kagent", "agentgateway-system"}
-	cfg.KubeWriteNamespaces = []string{"team"}
-	svc := NewService(Deps{DB: sqlDB, Kube: client, Config: cfg})
+	fake, apiServer, caPEM := newFakeKube(t)
+	env := newKubeTestEnv(t, apiServer, caPEM,
+		[]string{"kagent", "agentgateway-system"}, []string{"team"})
+	svc := env.scoped(t)
+	sqlDB := env.db
 	admin := testutil.SeedUser(t, sqlDB, domain.RoleAdmin)
 	ctx := context.Background()
 
@@ -306,6 +303,10 @@ func TestDiscoveryAndGatewayAssociation(t *testing.T) {
 		"spec": map[string]any{"ports": []any{map[string]any{"name": "http", "port": 8080}}},
 	}))
 	fake.seed("/apis/api.kagent.dev/v1alpha3/namespaces/kagent/agents/demo", object("api.kagent.dev/v1alpha3", "Agent", "kagent", "demo", nil))
+	// Objects outside the cluster's discovery allowlist must never be listed.
+	fake.seed("/api/v1/namespaces/other/services/kagent-controller", object("v1", "Service", "other", "kagent-controller", map[string]any{
+		"spec": map[string]any{"ports": []any{map[string]any{"name": "http", "port": 8083}}},
+	}))
 	fake.seed("/apis/gateway.networking.k8s.io/v1/gatewayclasses/agentgateway", object("gateway.networking.k8s.io/v1", "GatewayClass", "", "agentgateway", map[string]any{
 		"spec": map[string]any{"controllerName": "agentgateway.dev/agentgateway"},
 	}))
@@ -338,7 +339,7 @@ func TestDiscoveryAndGatewayAssociation(t *testing.T) {
 	if created.ID == "" || created.Kind != "agentgateway" || created.GatewayClass != "agentgateway" {
 		t.Fatalf("created association = %+v", created)
 	}
-	rows, err := db.ListAgentgatewaySources(ctx, sqlDB)
+	rows, err := db.ListAgentgatewaySourcesByCluster(ctx, sqlDB, env.clusterID)
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("gateway sources = %v, err=%v", rows, err)
 	}
@@ -359,16 +360,15 @@ func TestDiscoveryAndGatewayAssociation(t *testing.T) {
 }
 
 func TestRouterResourcePinsGatewayAndEnforcesOwnership(t *testing.T) {
-	client, fake := newFakeKube(t)
-	sqlDB := testutil.NewDB(t)
-	cfg := testutil.NewConfig(t)
-	cfg.KubeWriteNamespaces = []string{"agentgateway-system"}
-	svc := NewService(Deps{DB: sqlDB, Kube: client, Config: cfg})
+	fake, apiServer, caPEM := newFakeKube(t)
+	env := newKubeTestEnv(t, apiServer, caPEM, nil, []string{"agentgateway-system"})
+	svc := env.scoped(t)
+	sqlDB := env.db
 	admin := domain.User{ID: "u_admin", Name: "Admin", Role: domain.RoleAdmin, Status: "active"}
 	ctx := context.Background()
 	now := domain.Now()
 	if err := db.CreateAgentgatewaySource(ctx, sqlDB, domain.AgentgatewaySource{
-		ID: "gws_1", Name: "gw", Namespace: "agentgateway-system", GatewayName: "agentgateway-proxy",
+		ID: "gws_1", Name: "gw", ClusterID: env.clusterID, Namespace: "agentgateway-system", GatewayName: "agentgateway-proxy",
 		GatewayClass: "agentgateway", Enabled: true, Status: "ok", CreatedAt: now, UpdatedAt: now,
 	}); err != nil {
 		t.Fatalf("seed gateway source: %v", err)

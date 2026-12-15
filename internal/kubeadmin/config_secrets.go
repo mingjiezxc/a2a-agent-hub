@@ -86,6 +86,9 @@ type SecretPatch struct {
 }
 
 func normalizeConfigMapInput(in *ConfigMapInput) error {
+	if in.Data == nil {
+		in.Data = map[string]string{}
+	}
 	if err := validateKeyMap(in.Data); err != nil {
 		return err
 	}
@@ -258,7 +261,7 @@ func (s *Service) createConfigMap(ctx context.Context, actor agents.Actor, in Co
 	s.record(ctx, actor, audit.ActionKubeConfigMapCreate, "configmap", in.Namespace+"/"+in.Name, domain.AuditOutcomeSuccess, "",
 		map[string]any{"namespace": in.Namespace, "name": in.Name, "keys": len(in.Data)})
 	return ConfigMapDetail{
-		Name: in.Name, Namespace: in.Namespace, Data: in.Data,
+		Name: in.Name, Namespace: in.Namespace, Data: in.Data, BinaryKeys: []string{},
 		ResourceVersion: meta.ResourceVersion, Managed: true, Origin: originCreated,
 	}, nil
 }

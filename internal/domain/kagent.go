@@ -20,9 +20,11 @@ const (
 // mirrors. It carries no credentials: the in-cluster ServiceAccount token is
 // projected by Kubernetes and never stored.
 type AgentSource struct {
-	ID            string
-	Name          string
-	Kind          string
+	ID   string
+	Name string
+	Kind string
+	// ClusterID identifies the Kube Admin connection this source is read from.
+	ClusterID     string
 	Namespace     string
 	ControllerURL string
 	// ConsoleURL is an optional browser-facing Kagent UI URL set by an admin.
@@ -47,6 +49,7 @@ type AgentSource struct {
 type AgentgatewaySource struct {
 	ID           string
 	Name         string
+	ClusterID    string
 	Namespace    string
 	GatewayName  string
 	GatewayClass string

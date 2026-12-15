@@ -1,4 +1,4 @@
-import { NavLink } from 'react-router-dom'
+import { NavLink, useLocation } from 'react-router-dom'
 import {
   Activity,
   Bot,
@@ -79,6 +79,8 @@ export function SidebarNav({
   onNavigate?: () => void
 }) {
   const isAdmin = me?.user.role === 'admin'
+  const location = useLocation()
+  const onKubeRoute = location.pathname === '/kube' || location.pathname.startsWith('/kube/')
   return (
     <div className="flex h-full flex-col">
       <div className="flex h-14 shrink-0 items-center border-b border-line px-4">
@@ -98,7 +100,11 @@ export function SidebarNav({
                 {items.map((item) => (
                   <li key={item.to}>
                     <NavLink
-                      to={item.to}
+                      to={
+                        item.to === '/kube' && onKubeRoute
+                          ? { pathname: '/kube', search: location.search }
+                          : item.to
+                      }
                       end={item.end}
                       onClick={onNavigate}
                       className={({ isActive }) =>

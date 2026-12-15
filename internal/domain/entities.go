@@ -189,16 +189,17 @@ type Agent struct {
 	AuthSecretEnc   string `json:"-"`
 	// SourceID/source_ref link an agent to a discovered directory (kagent).
 	// SourceName/SourceKind are populated by the repository join for display.
-	SourceID      string     `json:"source_id,omitempty"`
-	SourceRef     string     `json:"source_ref,omitempty"`
-	SourceState   string     `json:"source_state,omitempty"`
-	SourceMeta    string     `json:"-"`
-	SourceName    string     `json:"source_name,omitempty"`
-	SourceKind    string     `json:"source_kind,omitempty"`
-	CreatedBy     string     `json:"created_by,omitempty"`
-	CreatedAt     time.Time  `json:"created_at"`
-	UpdatedAt     time.Time  `json:"updated_at"`
-	LastCheckedAt *time.Time `json:"last_checked_at,omitempty"`
+	SourceID        string     `json:"source_id,omitempty"`
+	SourceRef       string     `json:"source_ref,omitempty"`
+	SourceState     string     `json:"source_state,omitempty"`
+	SourceMeta      string     `json:"-"`
+	SourceName      string     `json:"source_name,omitempty"`
+	SourceKind      string     `json:"source_kind,omitempty"`
+	SourceClusterID string     `json:"source_cluster_id,omitempty"`
+	CreatedBy       string     `json:"created_by,omitempty"`
+	CreatedAt       time.Time  `json:"created_at"`
+	UpdatedAt       time.Time  `json:"updated_at"`
+	LastCheckedAt   *time.Time `json:"last_checked_at,omitempty"`
 }
 
 // PinnedInterfaceURL returns the JSON-RPC endpoint the A2A client must dial when

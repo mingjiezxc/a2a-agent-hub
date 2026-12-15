@@ -1,4 +1,6 @@
-# The hub reads cluster topology for Kube Admin discovery. No Secret/Pod access
+# The hub reads cluster topology for the built-in Kube Admin connection. External
+# clusters use the credentials saved from the Kube Admin cluster page; this
+# ClusterRole only applies to the Hub's own ServiceAccount. No Secret/Pod access
 # is granted here: ConfigMap/Secret and MCP writes live in per-namespace Roles
 # documented in docs/kube-admin.md.
 apiVersion: v1

@@ -64,7 +64,7 @@ APP_ENV=production
 APP_ADDR=:8788
 PUBLIC_BASE_URL=https://a2a.majorc.eu.org
 DATABASE_URL=postgres://a2a_hub:<secret>@192.168.188.103:15432/a2a_hub?sslmode=disable
-APP_ENCRYPTION_KEY=<32-byte base64>
+APP_ENCRYPTION_KEY=<32-byte base64>   # also encrypts Kube Admin cluster credentials
 AUTH_DEV_LOGIN=0
 TRUST_PROXY=true
 LARK_BRAND=feishu
@@ -76,8 +76,9 @@ BOOTSTRAP_LARK_APP_NAME=A2A Agent Hub
 BOOTSTRAP_LARK_USE_FOR_LOGIN=true
 A2A_ALLOW_PRIVATE_HOSTS=true
 MCP_ALLOW_PRIVATE_HOSTS=true
-KUBE_DISCOVERY_NAMESPACES=
-KUBE_WRITE_NAMESPACES=
+# Deprecated: KUBE_DISCOVERY_NAMESPACES / KUBE_WRITE_NAMESPACES only seed the
+# built-in cluster's allowlists once on first startup after migration 0008.
+# Manage per-cluster allowlists on the Kube Admin 集群 page.
 OTEL_EXPORTER_OTLP_ENDPOINT=http://192.168.188.103:4318
 OTEL_SERVICE_NAME=a2a-agent-hub
 OTEL_METRIC_USER_LABELS=true
@@ -88,10 +89,17 @@ GRAFANA_BASE_URL=http://192.168.188.103:4316
 (`scripts/render-env.sh <app_key> <lark_secret> <out> <pg_dsn>`); the
 PostgreSQL DSN is required.
 
-Kube Admin reads cluster topology with the pod ServiceAccount. Keep
-`KUBE_WRITE_NAMESPACES` empty until the per-namespace write Role from
+Kube Admin manages the built-in in-cluster connection with the pod ServiceAccount
+and stores page-added external cluster credentials (kubeconfig or API Server +
+Token) encrypted with `APP_ENCRYPTION_KEY`. Per-cluster discovery and write
+namespace allowlists live on the Kube Admin **集群** page (`/kube/clusters`);
+`KUBE_DISCOVERY_NAMESPACES` / `KUBE_WRITE_NAMESPACES` are deprecated and only
+seed the built-in connection once on first startup. Keep the built-in write
+allowlist empty until the per-namespace write Role from
 [kube-admin.md](kube-admin.md) is applied; discovery and read-only association
-still work with the read ClusterRole.
+still work with the read ClusterRole. The Hub can also manage external clusters
+when it runs outside Kubernetes; the built-in connection is then unavailable
+until it runs in-cluster.
 
 Local convention: keep `secrets.genc` under `/root/.config/a2a-agent-hub/`
 and render a plaintext `env` (0600) at deploy time with `genc dec`. Never echo
@@ -223,6 +231,12 @@ kubectl apply -f agent-deploy/a2a-agent-hub/50-seed-job.yaml
 
 Operational notes:
 
+- Kube Admin uses the pod ServiceAccount for the built-in cluster and stores
+  page-added external clusters' credentials encrypted with
+  `APP_ENCRYPTION_KEY`. Migration `0008_kube_clusters.sql` creates the cluster
+  tables and backfills existing Kagent/Agentgateway associations to the
+  built-in cluster; keep the same encryption key when restoring a database or
+  re-enter saved cluster credentials on the 集群 page.
 - Chat turns have no hub-side whole-turn timeout: a turn follows the upstream
   A2A agent until it completes, fails, or the user cancels. Size the upstream
   agent's own timeout (for example a kagent SRE chain) accordingly.

@@ -24,8 +24,8 @@ import (
 	"github.com/mingjiezxc/a2a-agent-hub/internal/groups"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/httpx"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/kagent"
-	"github.com/mingjiezxc/a2a-agent-hub/internal/kube"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/kubeadmin"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/kubecluster"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/lark"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/mcp"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/secrets"
@@ -72,6 +72,12 @@ func run() error {
 	box, err := secrets.New(cfg.EncryptionKey)
 	if err != nil {
 		return fmt.Errorf("encryption key: %w", err)
+	}
+	clusterSvc := kubecluster.NewService(kubecluster.Deps{
+		DB: sqlDB, Box: box, Config: cfg, Logger: log,
+	})
+	if err := clusterSvc.EnsureBuiltin(rootCtx); err != nil {
+		return fmt.Errorf("kube clusters: %w", err)
 	}
 
 	auditSvc := audit.NewService(sqlDB, audit.WithLogger(log))
@@ -123,18 +129,10 @@ func run() error {
 		DB: sqlDB, Box: box, A2A: a2aFactory, Audit: auditSvc, Config: cfg,
 	})
 	kagentSvc := kagent.NewService(kagent.Deps{
-		DB: sqlDB, Agents: agentSvc, Audit: auditSvc, Config: cfg, Logger: log,
+		DB: sqlDB, Agents: agentSvc, Audit: auditSvc, Config: cfg, Logger: log, Clusters: clusterSvc,
 	})
-	var kubeClient *kube.Client
-	if kube.InClusterAvailable() {
-		kubeClient, err = kube.NewInCluster(20 * time.Second)
-		if err != nil {
-			log.Warn("kube admin client disabled", "err", err)
-			kubeClient = nil
-		}
-	}
 	kubeSvc := kubeadmin.NewService(kubeadmin.Deps{
-		DB: sqlDB, Kube: kubeClient, Kagent: kagentSvc, Audit: auditSvc, Config: cfg, Logger: log,
+		DB: sqlDB, Clusters: clusterSvc, Kagent: kagentSvc, Audit: auditSvc, Config: cfg, Logger: log,
 	})
 	chatSvc := chat.NewService(chat.Deps{
 		DB: sqlDB, Agents: agentSvc, Access: agentSvc, A2A: a2aFactory, Usage: usageSvc, Audit: auditSvc,

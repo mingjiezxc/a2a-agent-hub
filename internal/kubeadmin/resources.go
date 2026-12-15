@@ -200,6 +200,9 @@ func (s *Service) associationFor(ctx context.Context, desc resourceDescriptor, i
 		if err != nil {
 			return associationContext{}, apperr.Internal(err)
 		}
+		if src.ClusterID != s.currentClusterID() {
+			return associationContext{}, apperr.NotFound("Kagent 关联不存在")
+		}
 		return associationContext{ID: src.ID, Kind: "kagent", Namespace: src.Namespace}, nil
 	case "agentgateway":
 		row, err := db.GetAgentgatewaySource(ctx, s.db, id)
@@ -208,6 +211,9 @@ func (s *Service) associationFor(ctx context.Context, desc resourceDescriptor, i
 		}
 		if err != nil {
 			return associationContext{}, apperr.Internal(err)
+		}
+		if row.ClusterID != s.currentClusterID() {
+			return associationContext{}, apperr.NotFound("Agentgateway 关联不存在")
 		}
 		return associationContext{ID: row.ID, Kind: "agentgateway", Namespace: row.Namespace, GatewayName: row.GatewayName}, nil
 	default:

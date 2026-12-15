@@ -57,12 +57,20 @@ var (
 	AgentgatewayPolicies = Resource{Group: "agentgateway.dev", Version: "v1alpha1", Plural: "agentgatewaypolicies", Kind: "AgentgatewayPolicy", Namespaced: true}
 )
 
-// Config wires one Kubernetes API client.
+// Config wires one Kubernetes API client. At least one credential is required:
+// a bearer Token function, a ClientCertificate/ClientKey pair, or both.
 type Config struct {
 	APIServer string
 	Token     func() (string, error)
 	RootCAs   *x509.CertPool
 	Timeout   time.Duration
+	// ClientCertificate and ClientKey are PEM-encoded mTLS material. They must
+	// be supplied together; when present, Token may be nil.
+	ClientCertificate []byte
+	ClientKey         []byte
+	// TLSServerName optionally overrides the server name used for SNI and
+	// certificate verification (kubeconfig tls-server-name).
+	TLSServerName string
 }
 
 // APIError is a non-2xx Kubernetes API response.
@@ -98,11 +106,13 @@ func IsConflict(err error) bool {
 	return errors.As(err, &apiErr) && apiErr.Status == http.StatusConflict
 }
 
-// Client talks to the Kubernetes API with a bearer token.
+// Client talks to the Kubernetes API with a bearer token and/or mTLS client
+// certificate.
 type Client struct {
-	base  *url.URL
-	token func() (string, error)
-	http  *http.Client
+	base     *url.URL
+	token    func() (string, error)
+	certAuth bool
+	http     *http.Client
 }
 
 // InClusterAvailable reports whether the pod has a projected ServiceAccount.
@@ -160,21 +170,41 @@ func NewClient(cfg Config) (*Client, error) {
 	if base.User != nil {
 		return nil, fmt.Errorf("kube API 地址不允许携带凭据")
 	}
-	if cfg.Token == nil {
+	hasCert := len(cfg.ClientCertificate) > 0
+	hasKey := len(cfg.ClientKey) > 0
+	if hasCert != hasKey {
+		return nil, fmt.Errorf("kube API 客户端证书与私钥必须同时配置")
+	}
+	if cfg.Token == nil && !hasCert {
 		return nil, fmt.Errorf("kube API 令牌不可用")
+	}
+	tlsConfig := &tls.Config{
+		RootCAs:    cfg.RootCAs,
+		MinVersion: tls.VersionTLS12,
+		ServerName: strings.TrimSpace(cfg.TLSServerName),
+	}
+	if hasCert {
+		cert, err := tls.X509KeyPair(cfg.ClientCertificate, cfg.ClientKey)
+		if err != nil {
+			return nil, fmt.Errorf("kube API 客户端证书或私钥无效")
+		}
+		tlsConfig.Certificates = []tls.Certificate{cert}
 	}
 	timeout := cfg.Timeout
 	if timeout <= 0 {
 		timeout = 15 * time.Second
 	}
 	return &Client{
-		base:  base,
-		token: cfg.Token,
+		base:     base,
+		token:    cfg.Token,
+		certAuth: hasCert,
 		http: &http.Client{
-			Timeout: timeout,
+			Timeout:       timeout,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 			Transport: &http.Transport{
-				TLSClientConfig:   &tls.Config{RootCAs: cfg.RootCAs, MinVersion: tls.VersionTLS12},
+				TLSClientConfig:   tlsConfig,
 				ForceAttemptHTTP2: true,
+				IdleConnTimeout:   90 * time.Second,
 				DialContext: (&net.Dialer{
 					Timeout:   10 * time.Second,
 					KeepAlive: 30 * time.Second,
@@ -182,6 +212,14 @@ func NewClient(cfg Config) (*Client, error) {
 			},
 		},
 	}, nil
+}
+
+// CloseIdleConnections releases pooled connections, including TLS sessions
+// authenticated with a credential that is being replaced or revoked.
+func (c *Client) CloseIdleConnections() {
+	if c != nil && c.http != nil {
+		c.http.CloseIdleConnections()
+	}
 }
 
 func (c *Client) resourceBase(r Resource, namespace string) string {
@@ -202,11 +240,18 @@ func (c *Client) objectPath(r Resource, namespace, name string) string {
 // do performs an API request and returns the response body. Non-2xx responses
 // become *APIError, with the Kubernetes Status message when available.
 func (c *Client) do(ctx context.Context, method, path string, body []byte, contentType, accept string) ([]byte, error) {
-	token, err := c.token()
-	if err != nil {
-		return nil, fmt.Errorf("读取 kube API 令牌失败: %w", err)
+	token := ""
+	if c.token != nil {
+		rawToken, err := c.token()
+		if err != nil {
+			return nil, fmt.Errorf("读取 kube API 令牌失败: %w", err)
+		}
+		token = strings.TrimSpace(rawToken)
 	}
-	if token == "" {
+	if token == "" && !c.certAuth {
+		if c.token == nil {
+			return nil, fmt.Errorf("kube API 令牌不可用")
+		}
 		return nil, fmt.Errorf("kube API 令牌为空")
 	}
 	var reader io.Reader
@@ -217,7 +262,9 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte, conte
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
 	req.Header.Set("User-Agent", "a2a-agent-hub")
 	if accept != "" {
 		req.Header.Set("Accept", accept)

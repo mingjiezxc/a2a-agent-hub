@@ -1,12 +1,14 @@
 package kagent
 
 import (
+	"context"
 	"errors"
 	"net/http"
 
 	"github.com/mingjiezxc/a2a-agent-hub/internal/agents"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/apperr"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/auth"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/domain"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/httpx"
 )
 
@@ -45,7 +47,10 @@ func (s *Service) handleConfig(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) handleList(w http.ResponseWriter, r *http.Request) {
-	list, err := s.List(r.Context())
+	// The legacy API is the pre-multi-cluster console surface and stays bound
+	// to the built-in in-cluster connection. Kube Admin uses its own scoped
+	// endpoints for other clusters.
+	list, err := s.ListByCluster(r.Context(), domain.KubeClusterBuiltInID)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
@@ -65,6 +70,7 @@ func (s *Service) handleCreate(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
+	in.ClusterID = domain.KubeClusterBuiltInID
 	source, sync, err := s.Create(ctx, actor, in)
 	if err != nil {
 		httpx.WriteError(w, r, err)
@@ -77,6 +83,10 @@ func (s *Service) handleGet(w http.ResponseWriter, r *http.Request) {
 	detail, err := s.Get(r.Context(), r.PathValue("id"))
 	if err != nil {
 		httpx.WriteError(w, r, err)
+		return
+	}
+	if detail.Source.ClusterID != domain.KubeClusterBuiltInID {
+		httpx.WriteError(w, r, ErrNotFound)
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, detail, "ok", httpx.TraceID(r.Context()))
@@ -94,6 +104,10 @@ func (s *Service) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
+	if err := s.requireBuiltInSource(ctx, r.PathValue("id")); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
 	source, sync, err := s.Update(ctx, actor, r.PathValue("id"), in)
 	if err != nil {
 		httpx.WriteError(w, r, err)
@@ -105,6 +119,10 @@ func (s *Service) handleUpdate(w http.ResponseWriter, r *http.Request) {
 func (s *Service) handleDelete(w http.ResponseWriter, r *http.Request) {
 	actor, err := s.actor(r)
 	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	if err := s.requireBuiltInSource(r.Context(), r.PathValue("id")); err != nil {
 		httpx.WriteError(w, r, err)
 		return
 	}
@@ -120,6 +138,10 @@ func (s *Service) handleSync(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	actor, err := s.actor(r)
 	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	if err := s.requireBuiltInSource(ctx, r.PathValue("id")); err != nil {
 		httpx.WriteError(w, r, err)
 		return
 	}
@@ -147,4 +169,15 @@ func (s *Service) handleSync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"source": source.Source, "sync": res}, "ok", httpx.TraceID(ctx))
+}
+
+func (s *Service) requireBuiltInSource(ctx context.Context, id string) error {
+	detail, err := s.Get(ctx, id)
+	if err != nil {
+		return err
+	}
+	if detail.Source.ClusterID != domain.KubeClusterBuiltInID {
+		return ErrNotFound
+	}
+	return nil
 }

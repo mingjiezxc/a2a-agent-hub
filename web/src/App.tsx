@@ -17,6 +17,7 @@ const ChatPage = lazy(() => import('./pages/ChatPage'))
 const AgentsPage = lazy(() => import('./pages/AgentsPage'))
 const AgentDetailPage = lazy(() => import('./pages/AgentDetailPage'))
 const KubeAdminPage = lazy(() => import('./pages/KubeAdminPage'))
+const KubeClustersPage = lazy(() => import('./pages/KubeClustersPage'))
 const KubeOverviewPage = lazy(() => import('./pages/KubeOverviewPage'))
 const KubeAssociationPage = lazy(() => import('./pages/KubeAssociationPage'))
 const KubeConfigPage = lazy(() => import('./pages/KubeConfigPage'))
@@ -98,6 +99,7 @@ export default function App() {
                 <Route path="agents/:agentId" element={<AgentDetailPage />} />
                 <Route path="kube" element={<KubeAdminPage />}>
                   <Route index element={<KubeOverviewPage />} />
+                  <Route path="clusters" element={<KubeClustersPage />} />
                   <Route path="config" element={<KubeConfigPage />} />
                   <Route path="mcp" element={<KubeMcpPage />} />
                   <Route path="associations/:kind/:id" element={<KubeAssociationPage />} />

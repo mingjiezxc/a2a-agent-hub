@@ -251,6 +251,12 @@ func normalizeMCPInput(in *MCPDeployInput) (MCPTemplate, error) {
 			return MCPTemplate{}, apperr.Invalid("环境配置过大")
 		}
 	}
+	if in.Env == nil {
+		in.Env = []MCPEnvVar{}
+	}
+	if in.FileMounts == nil {
+		in.FileMounts = []MCPFileMount{}
+	}
 	return *tpl, nil
 }
 

@@ -3,6 +3,7 @@ package kagent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
@@ -50,7 +51,7 @@ func (s *Service) syncSource(ctx context.Context, src domain.AgentSource, actor 
 	res := SyncResult{}
 	now := s.now()
 
-	client, err := s.newClient(src.Namespace, 15*time.Second)
+	client, err := s.newClient(ctx, src.ClusterID, src.Namespace)
 	if err != nil {
 		s.markSource(ctx, src, err, now)
 		return res, err
@@ -160,8 +161,14 @@ func (s *Service) syncSource(ctx context.Context, src domain.AgentSource, actor 
 			existing, found = byURL[item.url]
 		}
 		if !found {
-			if candidate, ok := unlinkedBySuffix[item.namespace+"/"+item.name]; ok && adoptableURL(candidate.URL, item.url) {
-				existing, found = candidate, true
+			// The .svc fallback is for rows seeded behind the gateway in the
+			// Hub's own cluster. Never use suffix adoption for an external
+			// cluster: two clusters can share a namespace/name/ingress host and
+			// a wrong adoption would silently repoint another cluster's agent.
+			if src.ClusterID == domain.KubeClusterBuiltInID {
+				if candidate, ok := unlinkedBySuffix[item.namespace+"/"+item.name]; ok && adoptableURL(candidate.URL, item.url) {
+					existing, found = candidate, true
+				}
 			}
 		}
 		if found && existing.SourceID != "" && existing.SourceID != src.ID {
@@ -184,6 +191,10 @@ func (s *Service) syncSource(ctx context.Context, src domain.AgentSource, actor 
 				ClearAuth:   true,
 			})
 			if linkErr != nil {
+				if errors.Is(linkErr, agents.ErrSourceConflict) {
+					res.Warnings = append(res.Warnings, fmt.Sprintf("%s 已属于其他关联，跳过", item.ref))
+					continue
+				}
 				res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", item.ref, linkErr))
 				if sourceErr == nil {
 					sourceErr = linkErr
@@ -234,6 +245,10 @@ func (s *Service) syncSource(ctx context.Context, src domain.AgentSource, actor 
 			byURL[item.url] = *created
 			continue
 		}
+		if created.SourceID != "" && created.SourceID != src.ID {
+			res.Warnings = append(res.Warnings, fmt.Sprintf("%s 已属于其他关联，跳过", item.ref))
+			continue
+		}
 		// A concurrent writer registered the URL between List and Import;
 		// converge it like any other adopted row.
 		updated, changed, linkErr := s.agents.LinkSource(ctx, actor, created.ID, agents.LinkPatch{
@@ -246,6 +261,10 @@ func (s *Service) syncSource(ctx context.Context, src domain.AgentSource, actor 
 			ClearAuth:   true,
 		})
 		if linkErr != nil {
+			if errors.Is(linkErr, agents.ErrSourceConflict) {
+				res.Warnings = append(res.Warnings, fmt.Sprintf("%s 已属于其他关联，跳过", item.ref))
+				continue
+			}
 			res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", item.ref, linkErr))
 			if sourceErr == nil {
 				sourceErr = linkErr
@@ -299,6 +318,7 @@ func (s *Service) syncSource(ctx context.Context, src domain.AgentSource, actor 
 			reason = detail
 		}
 		s.record(actor, audit.ActionAgentSourceSync, src.ID, outcome, reason, map[string]any{
+			"cluster_id":   src.ClusterID,
 			"scanned":      res.Scanned,
 			"created":      res.Created,
 			"adopted":      res.Adopted,
@@ -411,7 +431,7 @@ func adoptableURL(candidate, source string) bool {
 	if err != nil || su.Host == "" {
 		return false
 	}
-	if cu.Host == su.Host {
+	if strings.EqualFold(cu.Host, su.Host) {
 		return true
 	}
 	host := strings.ToLower(cu.Hostname())

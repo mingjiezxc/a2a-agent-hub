@@ -46,19 +46,21 @@ type Config struct {
 	MCPToolTimeout  time.Duration
 	MCPPublicURL    string
 
-	// KagentSource* bootstrap the discovered-agent source on startup. The
-	// source itself has no credentials: discovery uses the in-cluster
-	// ServiceAccount projected by Kubernetes.
+	// KagentSource* bootstrap a discovered-agent source on the built-in
+	// in-cluster connection at startup. Other cluster associations are created
+	// on the Kube Admin page and use their connection's credentials.
 	KagentSyncEnabled         bool
 	KagentSourceName          string
 	KagentSourceNamespace     string
 	KagentSourceControllerURL string
 	KagentSourceSyncInterval  time.Duration
 
-	// Kube Admin namespaces. Writes (and ConfigMap/Secret access) are limited
-	// to KubeWriteNamespaces; an empty list disables every cluster write.
-	// An empty KubeDiscoveryNamespaces scans every namespace the ServiceAccount
-	// can list (the read-only ClusterRole is the actual boundary).
+	// Deprecated Kube Admin namespace bootstrap values. They are copied once
+	// into the built-in in-cluster connection on startup when its namespace
+	// settings have never been initialized. After that the per-cluster values
+	// configured on the Kube Admin page are authoritative; changing these
+	// environment variables never overrides saved settings. An empty write list
+	// keeps a cluster read-only.
 	KubeDiscoveryNamespaces []string
 	KubeWriteNamespaces     []string
 

@@ -56,6 +56,7 @@ func TestMigratePostgres(t *testing.T) {
 		"audit_logs", "usage_events", "tool_calls",
 		"user_groups", "user_group_members", "agent_group_access_entries",
 		"agent_sources", "agentgateway_sources",
+		"kube_clusters", "kube_cluster_credentials",
 	} {
 		var exists bool
 		if err := sqlDB.QueryRowContext(ctx, `

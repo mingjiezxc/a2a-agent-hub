@@ -5,7 +5,7 @@ import { Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { apiRequest, describeApiError } from '../lib/api'
 import { queryKeys } from '../lib/query-keys'
 import {
-  kubeOverviewSchema,
+  kubeClusterAPI,
   mcpDetailSchema,
   mcpListSchema,
   mcpManifestListSchema,
@@ -18,16 +18,18 @@ import {
   type MCPSummary,
 } from '../lib/kube'
 import { Badge } from '../components/ui/Badge'
-import { Button } from '../components/ui/Button'
+import { Button, buttonClasses } from '../components/ui/Button'
 import { ConfirmDialog, Modal } from '../components/ui/Dialog'
 import { Field, Input, Select } from '../components/ui/Field'
 import { EmptyState, ErrorState, InlineAlert, Skeleton } from '../components/ui/Feedback'
 import { TableWrap } from '../components/ui/Surface'
 import { useToast } from '../components/ui/Toast'
+import { useKubeClusterPage } from '../components/kube/KubeClusterContext'
 
 export default function KubeMcpPage() {
   const queryClient = useQueryClient()
   const { notify } = useToast()
+  const { clusterId, overview } = useKubeClusterPage()
   const [editor, setEditor] = useState<{ open: boolean; namespace: string; name: string }>({
     open: false,
     namespace: '',
@@ -35,40 +37,52 @@ export default function KubeMcpPage() {
   })
   const [deleteTarget, setDeleteTarget] = useState<MCPSummary | null>(null)
 
-  const overviewQuery = useQuery({
-    queryKey: queryKeys.kubeOverview,
-    queryFn: ({ signal }) => apiRequest('/api/kube/overview', { schema: kubeOverviewSchema, signal }),
-  })
   const listQuery = useQuery({
-    queryKey: queryKeys.kubeMcpList,
-    queryFn: ({ signal }) => apiRequest('/api/kube/mcp-services', { schema: mcpListSchema, signal }),
-    enabled: overviewQuery.data?.in_cluster === true,
+    queryKey: queryKeys.kubeMcpList(clusterId),
+    queryFn: ({ signal }) =>
+      apiRequest(kubeClusterAPI(clusterId, 'mcp-services'), { schema: mcpListSchema, signal }),
+    enabled: overview.available && overview.can_write,
   })
   const remove = useMutation({
     mutationFn: (item: MCPSummary) =>
-      apiRequest<null>(`/api/kube/mcp-services/${item.namespace}/${encodeURIComponent(item.name)}`, {
-        method: 'DELETE',
-      }),
+      apiRequest<null>(
+        kubeClusterAPI(
+          clusterId,
+          `mcp-services/${encodeURIComponent(item.namespace)}/${encodeURIComponent(item.name)}`,
+        ),
+        { method: 'DELETE' },
+      ),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.kubeMcpList })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.kubeMcpList(clusterId) })
       setDeleteTarget(null)
       notify({ title: 'MCP 部署已删除', variant: 'success' })
     },
     onError: (error) => notify({ title: '删除失败', description: describeApiError(error), variant: 'error' }),
   })
 
-  if (overviewQuery.isPending) return <Skeleton className="h-40 w-full" />
-  if (overviewQuery.isError) {
-    return <ErrorState title="无法加载 Kube Admin 配置" message={describeApiError(overviewQuery.error)} />
-  }
-  const overview = overviewQuery.data
-  if (!overview.in_cluster) {
-    return <InlineAlert tone="warning" title="当前实例不在 Kubernetes 集群内">无法部署 MCP 服务。</InlineAlert>
+  if (!overview.available) {
+    return (
+      <p className="surface-card p-4 text-xs text-muted">
+        集群当前不可用，无法部署 MCP 服务。请先在「集群」页检查凭据与网络并测试连接。
+      </p>
+    )
   }
   if (!overview.can_write || overview.write_namespaces.length === 0) {
     return (
-      <InlineAlert tone="info" title="没有可部署的命名空间">
-        配置 KUBE_WRITE_NAMESPACES 并授予 Deployment/Service 写权限后，可在此部署 MCP 服务。
+      <InlineAlert
+        tone="info"
+        title="没有可部署的命名空间"
+        action={
+          <Link
+            to={{ pathname: '/kube/clusters', search: `?cluster=${encodeURIComponent(clusterId)}` }}
+            className={buttonClasses('secondary', 'sm')}
+          >
+            编辑集群
+          </Link>
+        }
+      >
+        当前集群未配置写入命名空间（write_namespaces 为空），因此为只读模式。请在「集群」页为该集群添加写入命名空间，并在集群侧授予
+        Deployment/Service 写权限后，再部署 MCP 服务。
       </InlineAlert>
     )
   }
@@ -173,14 +187,15 @@ export default function KubeMcpPage() {
 
       {editor.open ? (
         <MCPEditor
-          key={`${editor.namespace}/${editor.name || 'new'}`}
+          key={`${clusterId}/${editor.namespace}/${editor.name || 'new'}`}
+          clusterId={clusterId}
           namespaces={overview.write_namespaces}
           namespace={editor.namespace}
           name={editor.name}
           onClose={() => setEditor({ open: false, namespace: '', name: '' })}
           onSaved={() => {
             setEditor({ open: false, namespace: '', name: '' })
-            void queryClient.invalidateQueries({ queryKey: queryKeys.kubeMcpList })
+            void queryClient.invalidateQueries({ queryKey: queryKeys.kubeMcpList(clusterId) })
           }}
         />
       ) : null}
@@ -224,6 +239,7 @@ function emptyInput(namespace: string): MCPInput {
 }
 
 interface MCPEditorProps {
+  clusterId: string
   namespaces: string[]
   namespace: string
   name: string
@@ -234,12 +250,15 @@ interface MCPEditorProps {
 function MCPEditor(props: MCPEditorProps) {
   const editing = Boolean(props.name)
   const detailQuery = useQuery({
-    queryKey: queryKeys.kubeMcp(props.namespace, props.name),
+    queryKey: queryKeys.kubeMcp(props.clusterId, props.namespace, props.name),
     queryFn: ({ signal }) =>
-      apiRequest(`/api/kube/mcp-services/${props.namespace}/${encodeURIComponent(props.name)}`, {
-        schema: mcpDetailSchema,
-        signal,
-      }),
+      apiRequest(
+        kubeClusterAPI(
+          props.clusterId,
+          `mcp-services/${encodeURIComponent(props.namespace)}/${encodeURIComponent(props.name)}`,
+        ),
+        { schema: mcpDetailSchema, signal },
+      ),
     enabled: editing,
     retry: false,
     refetchOnMount: 'always',
@@ -268,6 +287,7 @@ function MCPEditor(props: MCPEditorProps) {
 }
 
 function MCPEditorForm({
+  clusterId,
   namespaces,
   namespace,
   name,
@@ -307,7 +327,7 @@ function MCPEditorForm({
 
   const previewMutation = useMutation({
     mutationFn: () =>
-      apiRequest('/api/kube/mcp-services/preview', {
+      apiRequest(kubeClusterAPI(clusterId, 'mcp-services/preview'), {
         method: 'POST',
         body: payload(),
         schema: mcpManifestListSchema,
@@ -325,36 +345,48 @@ function MCPEditorForm({
   const saveMutation = useMutation({
     mutationFn: () => {
       if (!editing) {
-        return apiRequest('/api/kube/mcp-services', {
+        return apiRequest(kubeClusterAPI(clusterId, 'mcp-services'), {
           method: 'POST',
           body: payload(),
           schema: mcpDetailSchema,
         })
       }
-      return apiRequest(`/api/kube/mcp-services/${namespace}/${encodeURIComponent(name)}`, {
-        method: 'PUT',
-        body: payload(),
-        schema: mcpDetailSchema,
-      })
+      return apiRequest(
+        kubeClusterAPI(
+          clusterId,
+          `mcp-services/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}`,
+        ),
+        {
+          method: 'PUT',
+          body: payload(),
+          schema: mcpDetailSchema,
+        },
+      )
     },
     onSuccess: (saved) => {
-      queryClient.setQueryData(queryKeys.kubeMcp(saved.namespace, saved.name), saved)
+      queryClient.setQueryData(queryKeys.kubeMcp(clusterId, saved.namespace, saved.name), saved)
       notify({ title: editing ? 'MCP 部署已更新' : 'MCP 部署已创建', variant: 'success' })
       onSaved()
     },
-    onError: (mutationError) => setError(describeApiError(mutationError)),
+    onError: (mutationError) => {
+      const message = describeApiError(mutationError)
+      setError(message)
+      notify({ title: 'MCP 保存失败', description: message, variant: 'error' })
+    },
   })
 
   return (
     <Modal
       open
-      onOpenChange={onClose}
+      onOpenChange={(open) => {
+        if (!open && !saveMutation.isPending) onClose()
+      }}
       title={editing ? `编辑 MCP 部署 ${namespace}/${name}` : '部署 MCP 服务'}
       description="所有字段在预览时先做服务端 dry-run；Secret 只通过 secretKeyRef 引用，不接受明文密钥。"
       size="xl"
       footer={
         <>
-          <Button variant="ghost" onClick={onClose}>取消</Button>
+          <Button variant="ghost" disabled={saveMutation.isPending} onClick={onClose}>取消</Button>
           <Button variant="secondary" loading={previewMutation.isPending} onClick={() => previewMutation.mutate()}>
             预览资源
           </Button>
@@ -491,7 +523,14 @@ function MCPEditorForm({
 
         <p className="text-xs text-muted">
           需要新的 ConfigMap 或 Secret？先到{' '}
-          <Link to="/kube/config" target="_blank" className="font-medium text-accent hover:text-accent-strong">
+          <Link
+            to={{
+              pathname: '/kube/config',
+              search: `?cluster=${encodeURIComponent(clusterId)}`,
+            }}
+            target="_blank"
+            className="font-medium text-accent hover:text-accent-strong"
+          >
             配置与密钥
           </Link>{' '}
           创建，再回来填写引用；Secret 值不会回显。

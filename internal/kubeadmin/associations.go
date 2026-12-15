@@ -22,6 +22,8 @@ type AssociationDTO struct {
 	ID                string     `json:"id"`
 	Kind              string     `json:"kind"`
 	Name              string     `json:"name"`
+	ClusterID         string     `json:"cluster_id"`
+	ClusterName       string     `json:"cluster_name,omitempty"`
 	Namespace         string     `json:"namespace"`
 	Status            string     `json:"status"`
 	StatusDetail      string     `json:"status_detail"`
@@ -39,10 +41,12 @@ type AssociationDTO struct {
 	UpdatedAt         time.Time  `json:"updated_at"`
 }
 
-func associationFromKagent(src kagent.SourceDTO) AssociationDTO {
+func associationFromKagent(src kagent.SourceDTO, clusterName string) AssociationDTO {
 	return AssociationDTO{
-		ID: src.ID, Kind: "kagent", Name: src.Name, Namespace: src.Namespace,
-		Status: src.Status, StatusDetail: src.StatusDetail, Enabled: src.Enabled,
+		ID: src.ID, Kind: "kagent", Name: src.Name,
+		ClusterID: src.ClusterID, ClusterName: clusterName,
+		Namespace: src.Namespace,
+		Status:    src.Status, StatusDetail: src.StatusDetail, Enabled: src.Enabled,
 		ControllerURL: src.ControllerURL, ConsoleURL: src.ConsoleURL,
 		SyncInterval: src.SyncInterval, DefaultAccessMode: src.DefaultAccessMode,
 		AgentCount: src.AgentCount, MissingCount: src.MissingCount,
@@ -50,10 +54,12 @@ func associationFromKagent(src kagent.SourceDTO) AssociationDTO {
 	}
 }
 
-func associationFromGateway(src domain.AgentgatewaySource) AssociationDTO {
+func associationFromGateway(src domain.AgentgatewaySource, clusterName string) AssociationDTO {
 	return AssociationDTO{
-		ID: src.ID, Kind: "agentgateway", Name: src.Name, Namespace: src.Namespace,
-		Status: src.Status, StatusDetail: src.StatusDetail, Enabled: src.Enabled,
+		ID: src.ID, Kind: "agentgateway", Name: src.Name,
+		ClusterID: src.ClusterID, ClusterName: clusterName,
+		Namespace: src.Namespace,
+		Status:    src.Status, StatusDetail: src.StatusDetail, Enabled: src.Enabled,
 		GatewayName: src.GatewayName, GatewayClass: src.GatewayClass,
 		LastSyncedAt: src.LastSyncedAt, CreatedAt: src.CreatedAt, UpdatedAt: src.UpdatedAt,
 	}
@@ -94,21 +100,23 @@ type AssociationPatch struct {
 // ListAssociations returns both association tables in a stable order.
 func (s *Service) ListAssociations(ctx context.Context) ([]AssociationDTO, error) {
 	out := []AssociationDTO{}
+	clusterID := s.currentClusterID()
+	clusterName := s.currentClusterName()
 	if s.kagent != nil {
-		rows, err := s.kagent.List(ctx)
+		rows, err := s.kagent.ListByCluster(ctx, clusterID)
 		if err != nil {
 			return nil, err
 		}
 		for _, row := range rows {
-			out = append(out, associationFromKagent(row))
+			out = append(out, associationFromKagent(row, clusterName))
 		}
 	}
-	rows, err := db.ListAgentgatewaySources(ctx, s.db)
+	rows, err := db.ListAgentgatewaySourcesByCluster(ctx, s.db, clusterID)
 	if err != nil {
 		return nil, apperr.Internal(err)
 	}
 	for _, row := range rows {
-		out = append(out, associationFromGateway(row))
+		out = append(out, associationFromGateway(row, clusterName))
 	}
 	return out, nil
 }
@@ -124,8 +132,11 @@ func (s *Service) GetAssociation(ctx context.Context, kind, id string) (Associat
 		if err != nil {
 			return AssociationDetail{}, err
 		}
+		if detail.Source.ClusterID != s.currentClusterID() {
+			return AssociationDetail{}, apperr.NotFound("Kagent 关联不存在")
+		}
 		res := AssociationDetail{
-			Association: associationFromKagent(detail.Source),
+			Association: associationFromKagent(detail.Source, s.currentClusterName()),
 			Items:       detail.Items,
 		}
 		if s.kube != nil {
@@ -140,7 +151,10 @@ func (s *Service) GetAssociation(ctx context.Context, kind, id string) (Associat
 		if err != nil {
 			return AssociationDetail{}, apperr.Internal(err)
 		}
-		return AssociationDetail{Association: associationFromGateway(row)}, nil
+		if row.ClusterID != s.currentClusterID() {
+			return AssociationDetail{}, apperr.NotFound("Agentgateway 关联不存在")
+		}
+		return AssociationDetail{Association: associationFromGateway(row, s.currentClusterName())}, nil
 	default:
 		return AssociationDetail{}, apperr.NotFound("关联不存在")
 	}
@@ -157,17 +171,26 @@ func (s *Service) createKagentAssociation(ctx context.Context, actor agents.Acto
 	if ns == "" {
 		return AssociationDTO{}, apperr.Invalid("命名空间不能为空")
 	}
-	services, err := s.servicesInNamespace(ctx, ns)
-	if err != nil {
-		return AssociationDTO{}, writeError(err, "命名空间不存在", "关联冲突", "无法读取 kagent Service", "读取 kagent Service 失败")
-	}
-	controllerURL, _, _ := findControllerURL(services, ns)
-	if controllerURL == "" {
-		return AssociationDTO{}, apperr.Invalid("该命名空间未发现 kagent-controller Service，不能建立关联")
-	}
 	requested := strings.TrimRight(strings.TrimSpace(in.ControllerURL), "/")
-	if requested != "" && requested != controllerURL {
-		return AssociationDTO{}, apperr.Invalid("controller 地址与当前发现的 Service 不一致，请刷新发现结果")
+	controllerURL := ""
+	if s.currentClusterID() == domain.KubeClusterBuiltInID {
+		services, err := s.servicesInNamespace(ctx, ns)
+		if err != nil {
+			return AssociationDTO{}, writeError(err, "命名空间不存在", "关联冲突", "无法读取 kagent Service", "读取 kagent Service 失败")
+		}
+		discoveredURL, _, _ := findControllerURL(services, ns)
+		if discoveredURL == "" {
+			return AssociationDTO{}, apperr.Invalid("该命名空间未发现 kagent-controller Service，不能建立关联")
+		}
+		if requested != "" && requested != discoveredURL {
+			return AssociationDTO{}, apperr.Invalid("内置集群的 controller 地址应与当前发现的 Service 一致，请刷新发现结果")
+		}
+		controllerURL = discoveredURL
+	} else {
+		if requested == "" {
+			return AssociationDTO{}, apperr.Invalid("外部集群必须填写 Hub 可访问的 kagent Controller 地址")
+		}
+		controllerURL = requested
 	}
 	name := strings.TrimSpace(in.Name)
 	if name == "" {
@@ -179,6 +202,7 @@ func (s *Service) createKagentAssociation(ctx context.Context, actor agents.Acto
 	}
 	src, _, err := s.kagent.Create(ctx, actor, kagent.CreateInput{
 		Name:              name,
+		ClusterID:         s.currentClusterID(),
 		Namespace:         ns,
 		ControllerURL:     controllerURL,
 		ConsoleURL:        in.ConsoleURL,
@@ -192,7 +216,7 @@ func (s *Service) createKagentAssociation(ctx context.Context, actor agents.Acto
 	}
 	s.record(ctx, actor, audit.ActionKubeAssociationCreate, "kube_association", src.ID, domain.AuditOutcomeSuccess, "",
 		map[string]any{"kind": "kagent", "namespace": ns, "controller_url": controllerURL})
-	return associationFromKagent(src), nil
+	return associationFromKagent(src, s.currentClusterName()), nil
 }
 
 func (s *Service) createGatewayAssociation(ctx context.Context, actor agents.Actor, in AssociationInput) (AssociationDTO, error) {
@@ -215,7 +239,7 @@ func (s *Service) createGatewayAssociation(ctx context.Context, actor agents.Act
 	if len(name) > 64 {
 		return AssociationDTO{}, apperr.Invalid("关联名称不能超过 64 个字符")
 	}
-	if _, err := db.GetAgentgatewaySourceByName(ctx, s.db, name); err == nil {
+	if _, err := db.GetAgentgatewaySourceByNameInCluster(ctx, s.db, s.currentClusterID(), name); err == nil {
 		return AssociationDTO{}, apperr.Conflict("该名称的 Agentgateway 关联已存在")
 	} else if !errors.Is(err, db.ErrAgentgatewaySourceNotFound) {
 		return AssociationDTO{}, apperr.Internal(err)
@@ -226,7 +250,7 @@ func (s *Service) createGatewayAssociation(ctx context.Context, actor agents.Act
 	}
 	now := s.now().UTC()
 	src := domain.AgentgatewaySource{
-		ID: domain.NewID("gws"), Name: name, Namespace: ns, GatewayName: gateway,
+		ID: domain.NewID("gws"), Name: name, ClusterID: s.currentClusterID(), Namespace: ns, GatewayName: gateway,
 		GatewayClass: info.GatewayClass, Enabled: enabled, Status: domain.AgentSourceStatusOK,
 		CreatedBy: actor.User.ID, CreatedAt: now, UpdatedAt: now,
 	}
@@ -242,7 +266,7 @@ func (s *Service) createGatewayAssociation(ctx context.Context, actor agents.Act
 	}
 	s.record(ctx, actor, audit.ActionKubeAssociationCreate, "kube_association", src.ID, domain.AuditOutcomeSuccess, "",
 		map[string]any{"kind": "agentgateway", "namespace": ns, "gateway": gateway})
-	return associationFromGateway(src), nil
+	return associationFromGateway(src, s.currentClusterName()), nil
 }
 
 // CreateAssociation creates a kagent or agentgateway association.
@@ -264,6 +288,13 @@ func (s *Service) UpdateAssociation(ctx context.Context, actor agents.Actor, kin
 		if s.kagent == nil {
 			return AssociationDTO{}, apperr.NotFound("Kagent 关联不存在")
 		}
+		existing, err := s.kagent.Get(ctx, id)
+		if err != nil {
+			return AssociationDTO{}, err
+		}
+		if existing.Source.ClusterID != s.currentClusterID() {
+			return AssociationDTO{}, apperr.NotFound("Kagent 关联不存在")
+		}
 		src, _, err := s.kagent.Update(ctx, actor, id, kagent.UpdateInput{
 			Name: in.Name, ControllerURL: in.ControllerURL, ConsoleURL: in.ConsoleURL,
 			SyncInterval: in.SyncInterval, DefaultAccessMode: in.DefaultAccessMode,
@@ -274,7 +305,7 @@ func (s *Service) UpdateAssociation(ctx context.Context, actor agents.Actor, kin
 		}
 		s.record(ctx, actor, audit.ActionKubeAssociationUpdate, "kube_association", id, domain.AuditOutcomeSuccess, "",
 			map[string]any{"kind": "kagent"})
-		return associationFromKagent(src), nil
+		return associationFromKagent(src, s.currentClusterName()), nil
 	case "agentgateway":
 		row, err := db.GetAgentgatewaySource(ctx, s.db, id)
 		if errors.Is(err, db.ErrAgentgatewaySourceNotFound) {
@@ -282,6 +313,9 @@ func (s *Service) UpdateAssociation(ctx context.Context, actor agents.Actor, kin
 		}
 		if err != nil {
 			return AssociationDTO{}, apperr.Internal(err)
+		}
+		if row.ClusterID != s.currentClusterID() {
+			return AssociationDTO{}, apperr.NotFound("Agentgateway 关联不存在")
 		}
 		if in.ControllerURL != nil || in.SyncInterval != nil || in.DefaultAccessMode != nil || in.ConsoleURL != nil {
 			return AssociationDTO{}, apperr.Invalid("Agentgateway 关联不支持这些 kagent 设置")
@@ -326,7 +360,7 @@ func (s *Service) UpdateAssociation(ctx context.Context, actor agents.Actor, kin
 		}
 		s.record(ctx, actor, audit.ActionKubeAssociationUpdate, "kube_association", id, domain.AuditOutcomeSuccess, "",
 			map[string]any{"kind": "agentgateway"})
-		return associationFromGateway(row), nil
+		return associationFromGateway(row, s.currentClusterName()), nil
 	default:
 		return AssociationDTO{}, apperr.NotFound("关联不存在")
 	}
@@ -337,6 +371,13 @@ func (s *Service) DeleteAssociation(ctx context.Context, actor agents.Actor, kin
 	switch kind {
 	case "kagent":
 		if s.kagent == nil {
+			return 0, apperr.NotFound("Kagent 关联不存在")
+		}
+		existing, err := s.kagent.Get(ctx, id)
+		if err != nil {
+			return 0, err
+		}
+		if existing.Source.ClusterID != s.currentClusterID() {
 			return 0, apperr.NotFound("Kagent 关联不存在")
 		}
 		n, err := s.kagent.Delete(ctx, actor, id)
@@ -353,6 +394,9 @@ func (s *Service) DeleteAssociation(ctx context.Context, actor agents.Actor, kin
 		}
 		if err != nil {
 			return 0, apperr.Internal(err)
+		}
+		if row.ClusterID != s.currentClusterID() {
+			return 0, apperr.NotFound("Agentgateway 关联不存在")
 		}
 		if err := db.DeleteAgentgatewaySource(ctx, s.db, id); err != nil {
 			return 0, apperr.Internal(err)
@@ -372,6 +416,13 @@ func (s *Service) SyncAssociation(ctx context.Context, actor agents.Actor, kind,
 		if s.kagent == nil {
 			return AssociationDTO{}, apperr.NotFound("Kagent 关联不存在")
 		}
+		existing, err := s.kagent.Get(ctx, id)
+		if err != nil {
+			return AssociationDTO{}, err
+		}
+		if existing.Source.ClusterID != s.currentClusterID() {
+			return AssociationDTO{}, apperr.NotFound("Kagent 关联不存在")
+		}
 		if _, err := s.kagent.SyncNow(ctx, actor, id); err != nil {
 			return AssociationDTO{}, err
 		}
@@ -381,7 +432,7 @@ func (s *Service) SyncAssociation(ctx context.Context, actor agents.Actor, kind,
 		}
 		s.record(ctx, actor, audit.ActionKubeAssociationSync, "kube_association", id, domain.AuditOutcomeSuccess, "",
 			map[string]any{"kind": "kagent"})
-		return associationFromKagent(detail.Source), nil
+		return associationFromKagent(detail.Source, s.currentClusterName()), nil
 	case "agentgateway":
 		row, err := db.GetAgentgatewaySource(ctx, s.db, id)
 		if errors.Is(err, db.ErrAgentgatewaySourceNotFound) {
@@ -390,9 +441,14 @@ func (s *Service) SyncAssociation(ctx context.Context, actor agents.Actor, kind,
 		if err != nil {
 			return AssociationDTO{}, apperr.Internal(err)
 		}
+		if row.ClusterID != s.currentClusterID() {
+			return AssociationDTO{}, apperr.NotFound("Agentgateway 关联不存在")
+		}
 		now := s.now().UTC()
 		if s.kube == nil {
-			return AssociationDTO{}, apperr.Invalid("当前实例不在 Kubernetes 集群内")
+			if err := s.requireKube(); err != nil {
+				return AssociationDTO{}, err
+			}
 		}
 		info, inspectErr := s.inspectGateway(ctx, row.Namespace, row.GatewayName)
 		switch {
@@ -416,7 +472,7 @@ func (s *Service) SyncAssociation(ctx context.Context, actor agents.Actor, kind,
 		}
 		s.record(ctx, actor, audit.ActionKubeAssociationSync, "kube_association", id, domain.AuditOutcomeSuccess, "",
 			map[string]any{"kind": "agentgateway", "status": row.Status})
-		return associationFromGateway(row), nil
+		return associationFromGateway(row, s.currentClusterName()), nil
 	default:
 		return AssociationDTO{}, apperr.NotFound("关联不存在")
 	}

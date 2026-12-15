@@ -405,7 +405,11 @@ export default function AgentDetailPage() {
                         <Link
                           to={
                             agent.source.id
-                              ? kubeAssociationPath(agent.source.kind || 'kagent', agent.source.id)
+                              ? kubeAssociationPath(
+                                  agent.source.kind || 'kagent',
+                                  agent.source.id,
+                                  agent.source.cluster_id,
+                                )
                               : '/kube'
                           }
                           className="inline-flex items-center gap-1 text-xs text-accent hover:text-accent-strong"

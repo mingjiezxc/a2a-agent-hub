@@ -102,6 +102,7 @@ Agent object (never includes secrets):
   "id": "src_...",
   "name": "kagent 集群",
   "kind": "kagent",
+  "cluster_id": "incluster",
   "ref": "kagent/kagent/sre-dev-agent",
   "state": "active",
   "ready": true
@@ -109,7 +110,9 @@ Agent object (never includes secrets):
 ```
 
 `state` is `active` or `missing` (the upstream agent disappeared; the row and its
-history are kept). The detail endpoint additionally returns `kagent` for
+history are kept). `cluster_id` identifies the Kube Admin cluster that owns the
+source; the console uses it to open the association in the right cluster. The
+detail endpoint additionally returns `kagent` for
 **admins only** — the whitelisted kagent snapshot (template, model, MCP tools,
 skills, Ready conditions, revisions, workload image). It never contains system
 prompts, environment variables or secret references.
@@ -198,17 +201,22 @@ MCP server object:
 
 ## Kagent sources (admin)
 
-A source mirrors a kagent directory into the agent list. Discovery uses the hub
-pod's ServiceAccount (read-only `get/list` on `api.kagent.dev`); the source row
-stores only the namespace and controller URL — no token and no per-agent key.
-The console only offers this on an instance that runs inside a Kubernetes
-cluster (`GET /api/kagent/config` → `in_cluster`).
+A source mirrors a kagent directory into the agent list. Discovery uses the
+Kube Admin cluster connection that owns the source: the built-in `incluster`
+connection's ServiceAccount, or a page-added external connection's encrypted
+kubeconfig / token credentials (read-only `get/list` on `api.kagent.dev`). The
+source row stores `cluster_id`, the namespace and the controller URL — no kube
+token and no per-agent key. External clusters' kagent associations are created
+through the Kube Admin association endpoints below; the legacy `/api/kagent/*`
+management endpoints are compatibility aliases bound to the built-in
+`incluster` connection.
 
 ```json
 {
   "id": "src_...",
   "name": "kagent 集群",
   "kind": "kagent",
+  "cluster_id": "incluster",
   "namespace": "kagent",
   "controller_url": "http://kagent-controller.kagent.svc.cluster.local:8083",
   "console_url": "",
@@ -227,13 +235,13 @@ cluster (`GET /api/kagent/config` → `in_cluster`).
 
 | Method | Path | Body / query | Notes |
 |---|---|---|---|
-| GET | `/api/kagent/config` | — | `{ in_cluster, default_namespace, default_controller_url }` |
-| GET | `/api/kagent/sources` | — | array of sources with linked/missing counts |
-| POST | `/api/kagent/sources` | `{ "name", "namespace"?, "controller_url"?, "console_url"?, "sync_interval"?, "default_access_mode"?, "enabled"?, "sync"? }` | `sync` defaults true; `default_access_mode` defaults `restricted`; `console_url` is the optional Hub-side Kagent UI link; returns `{ source, sync }`; a failed first sync still creates the source with `status=error` |
-| GET | `/api/kagent/sources/{id}` | — | `{ source, items: [{ ref, name, template, model, ready, state, agent_id, agent_name, agent_url, agent_status }] }` |
-| PATCH | `/api/kagent/sources/{id}` | same fields, all optional; `sync` optional | partial update; returns `{ source, sync }` |
-| DELETE | `/api/kagent/sources/{id}` | — | unlinks every agent (they stay) and deletes the source; returns `{ unlinked }` |
-| POST | `/api/kagent/sources/{id}/sync` | — | 409 while another sync of the same source runs; returns `{ source, sync }`; a kube API failure is 502 and the source row carries `status=error` |
+| GET | `/api/kagent/config` | — | `{ in_cluster, default_namespace, default_controller_url }`; `in_cluster` only reports whether the hub itself runs in a Kubernetes cluster |
+| GET | `/api/kagent/sources` | — | array of built-in (`cluster_id=incluster`) sources with linked/missing counts |
+| POST | `/api/kagent/sources` | `{ "name", "namespace"?, "controller_url"?, "console_url"?, "sync_interval"?, "default_access_mode"?, "enabled"?, "sync"? }` | always creates a built-in source (any `cluster_id` in the body is ignored); `sync` defaults true; `default_access_mode` defaults `restricted`; `console_url` is the optional Hub-side Kagent UI link; returns `{ source, sync }`; a failed first sync still creates the source with `status=error` |
+| GET | `/api/kagent/sources/{id}` | — | `{ source, items: [{ ref, name, template, model, ready, state, agent_id, agent_name, agent_url, agent_status }] }`; another cluster's source id returns 404 |
+| PATCH | `/api/kagent/sources/{id}` | same fields, all optional; `sync` optional | partial update; built-in sources only; returns `{ source, sync }` |
+| DELETE | `/api/kagent/sources/{id}` | — | built-in sources only; unlinks every agent (they stay) and deletes the source; returns `{ unlinked }` |
+| POST | `/api/kagent/sources/{id}/sync` | — | built-in sources only; 409 while another sync of the same source runs; returns `{ source, sync }`; a kube API failure is 502 and the source row carries `status=error` |
 
 `sync` is:
 
@@ -254,40 +262,137 @@ applied only when the sync **creates** an agent. An existing/adopted agent keeps
 its own `access_mode` and ACL entries, so re-syncing or changing the default
 never overwrites a manual policy.
 
+For any cluster (including external clusters), sync resolves the owning
+cluster's kube client from `cluster_id` and uses the source's `controller_url`
+for Agent Card/A2A traffic. For non-built-in clusters the `controller_url` is
+required on association create and must be reachable from the Hub; kubeconfig
+API access alone does not provide controller connectivity. `KAGENT_*` startup
+bootstrap variables still only create a source on the built-in connection.
+
 ## Kube Admin (admin)
 
-Kube Admin APIs are mounted under `/api/kube` and require an `admin` session.
-Discovery uses the pod ServiceAccount; writes are further restricted to
-`KUBE_WRITE_NAMESPACES` and Kubernetes RBAC. See
-[kube-admin.md](kube-admin.md) for operator setup and security boundaries.
+Kube Admin supports the built-in in-cluster connection plus external clusters
+managed on the `/kube/clusters` page. All APIs require an `admin` session and
+are cluster-scoped: the **canonical** prefix is
+`/api/kube/clusters/{clusterId}` for workspace operations, and cluster
+connection CRUD lives under `/api/kube/clusters`. The unscoped `/api/kube/*`
+routes remain as compatibility aliases bound to the built-in `incluster`
+connection; cluster connection CRUD has no unscoped alias. Discovery and
+workspace actions use the selected cluster's client (built-in ServiceAccount or
+encrypted external credentials); writes are further restricted to that
+cluster's `write_namespaces` allowlist and Kubernetes RBAC. Credentials are
+encrypted at rest with `APP_ENCRYPTION_KEY`, write-only, and never returned in
+responses, logs or audit records. See [kube-admin.md](kube-admin.md) for setup,
+namespace allowlist semantics and security boundaries.
+
+Per-cluster `discovery_namespaces` / `write_namespaces` are page-managed;
+`KUBE_DISCOVERY_NAMESPACES` and `KUBE_WRITE_NAMESPACES` are deprecated and
+only seed the built-in `incluster` connection once on first startup.
+
+### Cluster connections
+
+`ClusterDTO`:
+
+```json
+{
+  "id": "kcl_...",
+  "name": "生产集群",
+  "auth_type": "api_token",
+  "api_server": "https://10.0.0.1:6443",
+  "built_in": false,
+  "discovery_namespaces": ["kagent"],
+  "write_namespaces": ["team-a"],
+  "credential_configured": true,
+  "last_test_status": "ok",
+  "last_test_detail": "连接成功：API Server 可达，凭据有效",
+  "last_tested_at": "2026-12-15T00:00:00Z",
+  "association_count": 1,
+  "created_at": "2026-12-15T00:00:00Z",
+  "updated_at": "2026-12-15T00:00:00Z"
+}
+```
+
+`auth_type` is `in_cluster` | `kubeconfig` | `api_token`; `built_in` is true only
+for the fixed `incluster` connection; `credential_configured` is true for the
+built-in connection and for external connections with stored credentials;
+`last_test_status` is `unknown` | `ok` | `error`; `last_tested_at` is null when
+never tested. `association_count` counts Kagent + Agentgateway associations in
+that cluster.
 
 | Method | Path | Body / query | Notes |
 |---|---|---|---|
-| GET | `/api/kube/overview` | — | `{ in_cluster, can_write, write_namespaces, discovery_namespaces }` |
-| GET | `/api/kube/discovery` | — | `{ kagent: Candidate[], agentgateway: Candidate[], warnings }`; never writes |
-| GET | `/api/kube/associations` | — | unified kagent + agentgateway association list |
-| POST | `/api/kube/associations` | `{ kind, name, namespace, controller_url?, gateway_name?, sync?, ... }` | server revalidates the live controller Service / Gateway; 201 |
-| GET/PATCH/DELETE | `/api/kube/associations/{kind}/{id}` | PATCH: partial association fields | detail includes kagent items and `kagent_ui`; DELETE never deletes cluster resources |
-| POST | `/api/kube/associations/{kind}/{id}/sync` | — | refreshes kagent agents or Gateway health |
-| GET | `/api/kube/catalog/{type}` | — | concrete kind, API version, allowed/required spec keys |
-| GET | `/api/kube/resources/{type}?association=` | — | list in the association namespace; external resources included read-only |
-| GET | `/api/kube/resources/{type}/{namespace}/{name}?association=` | — | filtered spec + resourceVersion + ownership |
-| POST | `/api/kube/resources/{type}/preview?namespace=&name=` | `{ association, spec, resource_version?, adopt? }` | server-side dry-run; returns `valid`, `error`, action and spec |
-| PUT/DELETE | `/api/kube/resources/{type}/{namespace}/{name}` | PUT: `{ association, spec, resource_version?, adopt? }`; DELETE query `association=` | only Hub-created resources are deletable; external resources require explicit adopt |
-| GET | `/api/kube/configmaps?namespace=` | — | metadata-only ConfigMap list in a writable namespace |
-| GET | `/api/kube/configmaps/{namespace}/{name}` | — | data + binaryData key names + resourceVersion |
-| POST | `/api/kube/configmaps` | `{ namespace, name, data }` | create Hub-owned ConfigMap |
-| PUT/DELETE | `/api/kube/configmaps/{namespace}/{name}` | PUT: `{ data, resource_version, adopt? }` | merge-patches only changed/removed keys |
-| POST | `/api/kube/configmaps/preview` | `{ namespace, name, data }` | dry-run validation |
-| GET | `/api/kube/secrets?namespace=` | — | metadata-only Secret list; no data |
-| GET | `/api/kube/secrets/{namespace}/{name}/keys` | — | type, key names, resourceVersion; **never values** |
-| POST | `/api/kube/secrets` | `{ namespace, name, type, data: { key: value } }` | values are write-only; response has metadata + key names only |
-| PATCH/DELETE | `/api/kube/secrets/{namespace}/{name}` | PATCH: `{ set, remove, resource_version, adopt? }` | merge-patches only named keys; never reads data for the update; no-store |
-| GET | `/api/kube/mcp-templates` | — | server-owned MCP templates |
-| GET | `/api/kube/mcp-services` | — | Hub-managed MCP Deployment summaries |
-| POST | `/api/kube/mcp-services/preview` | MCP deploy input | dry-run Service + Deployment, returns manifests |
-| POST | `/api/kube/mcp-services` | `{ namespace, name, template, image, protocol?, port?, path?, replicas?, env?, file_mounts?, image_pull_secrets?, cpu_request?, cpu_limit?, memory_request?, memory_limit? }` | creates Deployment + Service; 201 |
-| GET/PUT/DELETE | `/api/kube/mcp-services/{namespace}/{name}` | PUT: same input + `resource_version` | only Hub-created bundles |
+| GET | `/api/kube/clusters` | — | array of `ClusterDTO`; never includes credentials |
+| POST | `/api/kube/clusters` | `{ name, auth_type?, api_server, token, ca_pem?, discovery_namespaces?, write_namespaces? }` | creates an `api_token` connection; only `api_token` (or omitted `auth_type`) is accepted; the server tests the connection before saving; 201 `ClusterDTO` |
+| POST | `/api/kube/clusters/test` | `{ auth_type: "api_token" \| "kubeconfig", api_server?, token?, ca_pem?, kubeconfig?, context?, cluster_id? }` | tests unsaved candidate credentials without persisting or auditing; for an existing `api_token` connection, optional `cluster_id` reuses its saved CA when `ca_pem` is omitted; returns `{ status, detail, tested_at }` |
+| POST | `/api/kube/kubeconfig/preview` | `{ kubeconfig }` | parses kubeconfig and returns `{ contexts: [{ name, cluster, user, api_server, auth_kind, has_ca, is_current }] }`; `auth_kind` is `token` \| `client_certificate` \| `token+client_certificate`; never returns secrets |
+| POST | `/api/kube/clusters/import-kubeconfig` | `{ kubeconfig, contexts: [{ context, name? }], discovery_namespaces?, write_namespaces? }` | tests every selected context and atomically creates one `kubeconfig` cluster per context (name defaults to the context name); any failure creates none; 201 `ClusterDTO[]`; unknown fields rejected |
+| GET | `/api/kube/clusters/{clusterId}` | — | one `ClusterDTO` |
+| PATCH | `/api/kube/clusters/{clusterId}` | `{ name?, discovery_namespaces?, write_namespaces?, token?, ca_pem?, kubeconfig?, context? }` | metadata/namespace edits and optional credential rotation; `auth_type` and `api_server` are immutable (unknown fields are rejected); rotation is tested before saving; returns `ClusterDTO` |
+| DELETE | `/api/kube/clusters/{clusterId}` | — | 409 for the built-in connection or while associations exist; removes only the Hub connection and its encrypted credential, never cluster objects; 200 with `data: null` |
+| POST | `/api/kube/clusters/{clusterId}/test` | — | tests saved credentials, records `last_test_status/detail/tested_at`, returns `{ status, detail, tested_at }` |
+
+Credential rules: `api_server` must be an `https://` root URL (no userinfo,
+path, query or fragment). Kubeconfig auth supports static bearer tokens and/or
+client certificate + key (PEM data), optional CA, `tls-server-name` and context
+selection; every context in a file is validated and `exec`, `auth-provider`,
+`username`/`password`, `insecure-skip-tls-verify: true`, file-based CA/cert/key/
+token references, `proxy-url` and impersonation are rejected. Create/import/
+rotation require a successful connection test; a failed rotation keeps the old
+credential. The connection test verifies API reachability/credentials via
+SelfSubjectAccessReview and does not verify installed CRDs or per-namespace RBAC.
+
+### Cluster-scoped workspace routes
+
+Every workspace route in the table below is canonical under
+`/api/kube/clusters/{clusterId}` + suffix. The same route table is also mounted
+unscoped under `/api/kube` + suffix as a compatibility alias bound to the
+built-in `incluster` connection. `GET .../overview` returns
+`{ cluster_id, cluster_name, auth_type, built_in, available, availability_error, can_write, write_namespaces, discovery_namespaces }`
+(`availability_error` is omitted when the client is available; `can_write` is
+true only when the client is available and `write_namespaces` is non-empty).
+The pre-multi-cluster `in_cluster` field is retained for legacy clients and
+currently mirrors `available`.
+Association DTO fields are `id, kind, name, cluster_id, cluster_name, namespace,
+status, status_detail, enabled, controller_url, console_url, gateway_name,
+gateway_class, sync_interval, default_access_mode, agent_count, missing_count,
+last_synced_at, created_at, updated_at` (type-specific fields are omitted when
+not applicable). Lists are scoped to the requested cluster and an association
+id from another cluster returns 404.
+
+| Method | Path (prefixed by `/api/kube/clusters/{clusterId}`) | Body / query | Notes |
+|---|---|---|---|
+| GET | `/overview` | — | cluster availability, write capability and allowlists |
+| GET | `/discovery` | — | `{ kagent: Candidate[], agentgateway: Candidate[], warnings }`; scoped by `discovery_namespaces`; never writes |
+| GET | `/associations` | — | unified kagent + agentgateway association list in this cluster |
+| POST | `/associations` | `{ kind, name, namespace, controller_url?, gateway_name?, sync?, ... }` | `controller_url` is required for kagent on non-built-in clusters and must be a Hub-reachable http(s) URL (connectivity is not probed at create); agentgateway revalidates the live Gateway/GatewayClass; 201 |
+| GET/PATCH/DELETE | `/associations/{kind}/{id}` | PATCH: partial association fields | detail includes kagent items and `kagent_ui`; DELETE never deletes cluster resources |
+| POST | `/associations/{kind}/{id}/sync` | — | refreshes kagent agents (using this cluster's kube client) or Gateway health |
+| GET | `/catalog/{type}` | — | concrete kind, API version, allowed/required spec keys |
+| GET | `/resources/{type}?association=` | — | list in the association namespace; external resources included read-only |
+| GET | `/resources/{type}/{namespace}/{name}?association=` | — | filtered spec + resourceVersion + ownership |
+| POST | `/resources/{type}/preview?namespace=&name=` | `{ association, spec, resource_version?, adopt? }` | server-side dry-run; returns `valid`, `error`, action and spec; namespace must be in `write_namespaces` |
+| PUT/DELETE | `/resources/{type}/{namespace}/{name}` | PUT: `{ association, spec, resource_version?, adopt? }`; DELETE query `association=` | only Hub-created resources are deletable; external resources require explicit adopt; namespace must be in `write_namespaces` |
+| GET | `/configmaps?namespace=` | — | metadata-only ConfigMap list in a writable namespace |
+| GET | `/configmaps/{namespace}/{name}` | — | data + binaryData key names + resourceVersion |
+| POST | `/configmaps` | `{ namespace, name, data }` | create Hub-owned ConfigMap |
+| PUT/DELETE | `/configmaps/{namespace}/{name}` | PUT: `{ data, resource_version, adopt? }` | merge-patches only changed/removed keys |
+| POST | `/configmaps/preview` | `{ namespace, name, data }` | dry-run validation |
+| GET | `/secrets?namespace=` | — | metadata-only Secret list; no data |
+| GET | `/secrets/{namespace}/{name}/keys` | — | type, key names, resourceVersion; **never values** |
+| POST | `/secrets` | `{ namespace, name, type, data: { key: value } }` | values are write-only; response has metadata + key names only |
+| PATCH/DELETE | `/secrets/{namespace}/{name}` | PATCH: `{ set, remove, resource_version, adopt? }` | merge-patches only named keys; never reads data for the update; no-store |
+| GET | `/mcp-templates` | — | server-owned MCP templates |
+| GET | `/mcp-services` | — | Hub-managed MCP Deployment summaries in writable namespaces |
+| POST | `/mcp-services/preview` | MCP deploy input | dry-run Service + Deployment, returns manifests |
+| POST | `/mcp-services` | `{ namespace, name, template, image, protocol?, port?, path?, replicas?, env?, file_mounts?, image_pull_secrets?, cpu_request?, cpu_limit?, memory_request?, memory_limit? }` | creates Deployment + Service; 201 |
+| GET/PUT/DELETE | `/mcp-services/{namespace}/{name}` | PUT: same input + `resource_version` | only Hub-created bundles |
+
+Resource list/get routes follow the association's namespace; resource preview,
+apply and delete additionally require that namespace in the cluster's
+`write_namespaces`. ConfigMap/Secret routes require the target namespace in
+`write_namespaces`, and MCP deployments can only target or list writable
+namespaces, while discovery, association create/update/sync/delete and
+read-only resource views remain available when the write allowlist is empty.
 
 Supported resource types are `kagent.models`, `kagent.tools`,
 `kagent.egress`, `gateway.models`, `gateway.routers`, `gateway.rules`, and

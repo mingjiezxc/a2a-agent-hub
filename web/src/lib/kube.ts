@@ -5,9 +5,76 @@ const num = z.number().catch(0)
 const text = z.string().catch('')
 const optionalText = z.string().nullish().transform((value) => value ?? '')
 const record = z.record(z.string(), z.string())
+const nullableTimestamp = z
+  .union([z.string(), z.number()])
+  .nullish()
+  .transform((value): string | null => {
+    if (value === null || value === undefined || value === '') return null
+    const date = typeof value === 'number' ? new Date(value) : new Date(value)
+    if (Number.isNaN(date.getTime())) return null
+    return date.toISOString()
+  })
+
+export const kubeAuthTypeSchema = z.enum(['in_cluster', 'kubeconfig', 'api_token']).catch('in_cluster')
+export type KubeAuthType = z.infer<typeof kubeAuthTypeSchema>
+
+export const kubeTestStatusSchema = z.enum(['unknown', 'ok', 'error']).catch('unknown')
+export type KubeTestStatus = z.infer<typeof kubeTestStatusSchema>
+
+export const kubeClusterSchema = z.object({
+  id: text,
+  name: text,
+  auth_type: kubeAuthTypeSchema,
+  api_server: text,
+  built_in: bool,
+  discovery_namespaces: z.array(z.string()).default([]),
+  write_namespaces: z.array(z.string()).default([]),
+  credential_configured: bool,
+  last_test_status: kubeTestStatusSchema,
+  last_test_detail: text,
+  last_tested_at: nullableTimestamp,
+  association_count: num,
+  created_at: nullableTimestamp,
+  updated_at: nullableTimestamp,
+})
+export type KubeCluster = z.infer<typeof kubeClusterSchema>
+
+export const kubeClusterListSchema = z.union([
+  z.array(kubeClusterSchema),
+  z.object({ items: z.array(kubeClusterSchema) }).transform((value) => value.items),
+  z.object({ clusters: z.array(kubeClusterSchema) }).transform((value) => value.clusters),
+])
+
+export const kubeTestResultSchema = z.object({
+  status: z.enum(['ok', 'error']).catch('error'),
+  detail: text,
+  tested_at: nullableTimestamp,
+})
+export type KubeTestResult = z.infer<typeof kubeTestResultSchema>
+
+export const kubeconfigContextSchema = z.object({
+  name: text,
+  cluster: text,
+  user: text,
+  api_server: text,
+  auth_kind: text,
+  has_ca: bool,
+  is_current: bool,
+})
+export type KubeconfigContext = z.infer<typeof kubeconfigContextSchema>
+
+export const kubeconfigPreviewSchema = z.object({
+  contexts: z.array(kubeconfigContextSchema).default([]),
+})
+export type KubeconfigPreview = z.infer<typeof kubeconfigPreviewSchema>
 
 export const kubeOverviewSchema = z.object({
-  in_cluster: bool,
+  cluster_id: text,
+  cluster_name: text,
+  auth_type: kubeAuthTypeSchema,
+  built_in: bool,
+  available: bool,
+  availability_error: optionalText,
   can_write: bool,
   write_namespaces: z.array(z.string()).default([]),
   discovery_namespaces: z.array(z.string()).default([]),
@@ -41,6 +108,8 @@ export const associationSchema = z.object({
   id: text,
   kind: text,
   name: text,
+  cluster_id: text,
+  cluster_name: text,
   namespace: text,
   status: text,
   status_detail: text,
@@ -149,8 +218,15 @@ export const configMapSummarySchema = z.object({
 })
 
 export const configMapDetailSchema = configMapSummarySchema.extend({
-  data: record.default({}),
-  binary_keys: z.array(z.string()).default([]),
+  data: record
+    .nullish()
+    .transform((value) => value ?? {})
+    .default({}),
+  binary_keys: z
+    .array(z.string())
+    .nullish()
+    .transform((value) => value ?? [])
+    .default([]),
   resource_version: text,
 })
 export type ConfigMapDetail = z.infer<typeof configMapDetailSchema>
@@ -169,7 +245,11 @@ export const secretListSchema = z.array(secretSummarySchema)
 
 export const secretDetailSchema = secretSummarySchema.extend({
   type: text,
-  keys: z.array(z.string()).default([]),
+  keys: z
+    .array(z.string())
+    .nullish()
+    .transform((value) => value ?? [])
+    .default([]),
   resource_version: text,
 })
 export type SecretDetail = z.infer<typeof secretDetailSchema>
@@ -213,9 +293,21 @@ export const mcpInputSchema = z.object({
   port: num,
   path: text,
   replicas: num,
-  env: z.array(mcpEnvSchema).default([]),
-  file_mounts: z.array(mcpFileMountSchema).default([]),
-  image_pull_secrets: z.array(z.string()).default([]),
+  env: z
+    .array(mcpEnvSchema)
+    .nullish()
+    .transform((value) => value ?? [])
+    .default([]),
+  file_mounts: z
+    .array(mcpFileMountSchema)
+    .nullish()
+    .transform((value) => value ?? [])
+    .default([]),
+  image_pull_secrets: z
+    .array(z.string())
+    .nullish()
+    .transform((value) => value ?? [])
+    .default([]),
   cpu_request: text,
   cpu_limit: text,
   memory_request: text,
@@ -272,8 +364,184 @@ export function isSystemSecretType(type: string): boolean {
   return SYSTEM_SECRET_TYPES.includes(type)
 }
 
-export function kubeAssociationPath(kind: string, id: string): string {
-  return `/kube/associations/${encodeURIComponent(kind || 'kagent')}/${encodeURIComponent(id)}`
+/** Canonical cluster-scoped API path under `/api/kube/clusters/{clusterId}`. */
+export function kubeClusterAPI(clusterId: string, suffix: string): string {
+  const base = `/api/kube/clusters/${encodeURIComponent(clusterId)}`
+  const cleaned = suffix.replace(/^\/+/, '')
+  return cleaned ? `${base}/${cleaned}` : base
+}
+
+export function kubeClusterOverviewPath(clusterId: string): string {
+  return kubeClusterAPI(clusterId, 'overview')
+}
+
+export function kubeAssociationPath(kind: string, id: string, clusterId: string): string {
+  const base = `/kube/associations/${encodeURIComponent(kind || 'kagent')}/${encodeURIComponent(id)}`
+  return clusterId ? `${base}?cluster=${encodeURIComponent(clusterId)}` : base
+}
+
+export function kubeAuthTypeLabel(authType: string): string {
+  switch (authType) {
+    case 'in_cluster':
+      return '集群内'
+    case 'kubeconfig':
+      return 'Kubeconfig'
+    case 'api_token':
+      return 'API + Token'
+    default:
+      return authType || '未知'
+  }
+}
+
+export function kubeTestStatusLabel(status: string): string {
+  switch (status) {
+    case 'ok':
+      return '连接正常'
+    case 'error':
+      return '连接失败'
+    default:
+      return '未测试'
+  }
+}
+
+export function kubeTestStatusVariant(status: string): 'success' | 'danger' | 'neutral' {
+  if (status === 'ok') return 'success'
+  if (status === 'error') return 'danger'
+  return 'neutral'
+}
+
+export function kubeconfigAuthKindLabel(kind: string): string {
+  switch (kind) {
+    case 'token':
+      return 'Bearer Token'
+    case 'client_certificate':
+      return '客户端证书'
+    case 'token+client_certificate':
+      return 'Token + 客户端证书'
+    default:
+      return kind || '未知'
+  }
+}
+
+const KUBE_NAMESPACE_PATTERN = /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/
+
+/**
+ * Parses a comma/space separated namespace allowlist. Empty input is valid and
+ * stays empty: for write_namespaces that means read-only, for
+ * discovery_namespaces it means every namespace the credential can see.
+ */
+export function parseNamespaceInput(raw: string): { namespaces: string[]; error: string } {
+  const parts = raw
+    .split(/[\s,，;；]+/)
+    .map((item) => item.trim())
+    .filter(Boolean)
+  const seen = new Set<string>()
+  const namespaces: string[] = []
+  for (const part of parts) {
+    if (part.length > 63 || !KUBE_NAMESPACE_PATTERN.test(part)) {
+      return { namespaces: [], error: `命名空间不合法: ${part}` }
+    }
+    if (!seen.has(part)) {
+      seen.add(part)
+      namespaces.push(part)
+    }
+  }
+  namespaces.sort()
+  return { namespaces, error: '' }
+}
+
+export function formatNamespaces(namespaces: string[]): string {
+  return namespaces.map((ns) => `ns/${ns}`).join('、')
+}
+
+export function writeNamespacesSummary(namespaces: string[]): string {
+  return namespaces.length ? formatNamespaces(namespaces) : '只读（未配置写入命名空间）'
+}
+
+export function discoveryNamespacesSummary(namespaces: string[]): string {
+  return namespaces.length ? formatNamespaces(namespaces) : '凭据可见的所有命名空间'
+}
+
+export function validateClusterNameInput(raw: string): { value: string; error: string } {
+  const value = raw.trim()
+  if (!value) return { value, error: '请输入集群名称' }
+  if ([...value].length > 64) return { value, error: '集群名称不能超过 64 个字符' }
+  if (/[\r\n\t]/.test(value)) return { value, error: '集群名称不能包含控制字符' }
+  return { value, error: '' }
+}
+
+export function normalizeAPIServerInput(raw: string): { value: string; error: string } {
+  const value = raw.trim()
+  if (!value) return { value, error: '请输入 API Server 地址' }
+  if (/\s/.test(value)) return { value, error: 'API Server 必须是 https 绝对地址' }
+  const afterScheme = value.includes('://') ? value.slice(value.indexOf('://') + 3) : value
+  if (afterScheme.split(/[/?#]/)[0].endsWith(':')) {
+    return { value, error: 'API Server 必须是 https 绝对地址' }
+  }
+  let url: URL
+  try {
+    url = new URL(value)
+  } catch {
+    return { value, error: 'API Server 必须是 https 绝对地址' }
+  }
+  if (
+    url.protocol !== 'https:' ||
+    !url.host ||
+    !url.hostname ||
+    url.host.endsWith(':') ||
+    (url.port !== '' && (Number(url.port) < 1 || Number(url.port) > 65535))
+  ) {
+    return { value, error: 'API Server 必须是 https 绝对地址' }
+  }
+  if (url.username || url.password) {
+    return { value, error: 'API Server 地址不允许携带凭据' }
+  }
+  if (url.search || url.hash || (url.pathname && url.pathname !== '/')) {
+    return { value, error: 'API Server 只接受根地址，不支持路径、查询参数或片段' }
+  }
+  return { value: `https://${url.host}`, error: '' }
+}
+
+export function normalizeControllerURLInput(raw: string): { value: string; error: string } {
+  const value = raw.trim().replace(/\/+$/, '')
+  if (!value) return { value, error: '请输入 Hub 可访问的 Controller 地址' }
+  if (/\s/.test(value)) {
+    return { value, error: 'Controller 地址必须是 http(s) 绝对地址' }
+  }
+  try {
+    const url = new URL(value)
+    if (
+      (url.protocol !== 'http:' && url.protocol !== 'https:') ||
+      !url.host ||
+      url.username ||
+      url.password
+    ) {
+      return { value, error: 'Controller 地址必须是 http(s) 绝对地址' }
+    }
+  } catch {
+    return { value, error: 'Controller 地址必须是 http(s) 绝对地址' }
+  }
+  return { value, error: '' }
+}
+
+/** Heuristic used only to warn that a discovered URL is cluster-local. */
+export function looksClusterLocalControllerURL(value: string): boolean {
+  const lower = value.trim().toLowerCase()
+  if (!lower) return false
+  return (
+    lower.includes('.svc.') ||
+    lower.includes('.svc:') ||
+    lower.includes('localhost') ||
+    lower.includes('127.0.0.1')
+  )
+}
+
+/** Non-in_cluster connections need a controller URL the Hub itself can reach. */
+export function needsHubReachableControllerURL(
+  cluster: Pick<KubeCluster, 'auth_type' | 'built_in'> | null | undefined,
+): boolean {
+  if (!cluster) return false
+  return !cluster.built_in && cluster.auth_type !== 'in_cluster'
 }
 
 export interface KubeResourceType {

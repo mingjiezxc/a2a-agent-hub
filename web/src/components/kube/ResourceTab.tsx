@@ -1,10 +1,12 @@
 import { useState } from 'react'
+import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { apiRequest, describeApiError } from '../../lib/api'
 import { queryKeys } from '../../lib/query-keys'
 import {
   catalogEntrySchema,
+  kubeClusterAPI,
   resourceDetailSchema,
   resourceListSchema,
   resourcePreviewSchema,
@@ -14,7 +16,7 @@ import {
   type ResourceSummary,
 } from '../../lib/kube'
 import { Badge } from '../ui/Badge'
-import { Button } from '../ui/Button'
+import { Button, buttonClasses } from '../ui/Button'
 import { ConfirmDialog, Modal } from '../ui/Dialog'
 import { Checkbox, Field, Textarea } from '../ui/Field'
 import { EmptyState, ErrorState, InlineAlert, Skeleton } from '../ui/Feedback'
@@ -22,13 +24,14 @@ import { TableWrap } from '../ui/Surface'
 import { useToast } from '../ui/Toast'
 
 interface ResourceTabProps {
+  clusterId: string
   type: string
   association: string
   namespace: string
   canWrite: boolean
 }
 
-export function ResourceTab({ type, association, namespace, canWrite }: ResourceTabProps) {
+export function ResourceTab({ clusterId, type, association, namespace, canWrite }: ResourceTabProps) {
   const queryClient = useQueryClient()
   const { notify } = useToast()
   const meta = KUBE_RESOURCE_TYPES[type]
@@ -39,17 +42,21 @@ export function ResourceTab({ type, association, namespace, canWrite }: Resource
   const [deleteTarget, setDeleteTarget] = useState<ResourceSummary | null>(null)
 
   const catalogQuery = useQuery({
-    queryKey: queryKeys.kubeCatalog(type),
-    queryFn: ({ signal }) => apiRequest(`/api/kube/catalog/${type}`, { schema: catalogEntrySchema, signal }),
+    queryKey: queryKeys.kubeCatalog(clusterId, type),
+    queryFn: ({ signal }) =>
+      apiRequest(kubeClusterAPI(clusterId, `catalog/${type}`), {
+        schema: catalogEntrySchema,
+        signal,
+      }),
     retry: false,
   })
   const listQuery = useQuery({
-    queryKey: queryKeys.kubeResources(type, association),
+    queryKey: queryKeys.kubeResources(clusterId, type, association),
     queryFn: ({ signal }) =>
-      apiRequest(`/api/kube/resources/${type}?association=${encodeURIComponent(association)}`, {
-        schema: resourceListSchema,
-        signal,
-      }),
+      apiRequest(
+        kubeClusterAPI(clusterId, `resources/${type}?association=${encodeURIComponent(association)}`),
+        { schema: resourceListSchema, signal },
+      ),
     enabled: catalogQuery.isSuccess,
     retry: false,
   })
@@ -57,11 +64,16 @@ export function ResourceTab({ type, association, namespace, canWrite }: Resource
   const remove = useMutation({
     mutationFn: (name: string) =>
       apiRequest<null>(
-        `/api/kube/resources/${type}/${namespace}/${encodeURIComponent(name)}?association=${encodeURIComponent(association)}`,
+        kubeClusterAPI(
+          clusterId,
+          `resources/${type}/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}?association=${encodeURIComponent(association)}`,
+        ),
         { method: 'DELETE' },
       ),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.kubeResources(type, association) })
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.kubeResources(clusterId, type, association),
+      })
       setDeleteTarget(null)
       notify({ title: '资源已删除', variant: 'success' })
     },
@@ -106,8 +118,22 @@ export function ResourceTab({ type, association, namespace, canWrite }: Resource
         </div>
       </div>
       {!canWrite ? (
-        <InlineAlert tone="info" title="只读">
-          当前实例没有写入该命名空间的配置。可将命名空间加入 KUBE_WRITE_NAMESPACES 并授予写 RBAC。
+        <InlineAlert
+          tone="info"
+          title="只读"
+          action={
+            <Link
+              to={{
+                pathname: '/kube/clusters',
+                search: `?cluster=${encodeURIComponent(clusterId)}`,
+              }}
+              className={buttonClasses('secondary', 'sm')}
+            >
+              编辑集群
+            </Link>
+          }
+        >
+          当前集群没有把 ns/{namespace} 加入写入命名空间，因此只能查看。可在「集群」页编辑该集群的写入命名空间，并在集群侧授予写 RBAC。
         </InlineAlert>
       ) : null}
       {listQuery.isPending ? (
@@ -193,7 +219,8 @@ export function ResourceTab({ type, association, namespace, canWrite }: Resource
 
       {editor.open ? (
         <ResourceEditor
-          key={`${type}/${editor.name || 'new'}`}
+          key={`${clusterId}/${type}/${editor.name || 'new'}`}
+          clusterId={clusterId}
           type={type}
           association={association}
           namespace={namespace}
@@ -205,7 +232,9 @@ export function ResourceTab({ type, association, namespace, canWrite }: Resource
           onClose={() => setEditor({ open: false, name: '' })}
           onSaved={() => {
             setEditor({ open: false, name: '' })
-            void queryClient.invalidateQueries({ queryKey: queryKeys.kubeResources(type, association) })
+            void queryClient.invalidateQueries({
+              queryKey: queryKeys.kubeResources(clusterId, type, association),
+            })
           }}
         />
       ) : null}
@@ -229,6 +258,7 @@ export function ResourceTab({ type, association, namespace, canWrite }: Resource
 }
 
 interface ResourceEditorProps {
+  clusterId: string
   type: string
   association: string
   namespace: string
@@ -244,10 +274,19 @@ interface ResourceEditorProps {
 function ResourceEditor(props: ResourceEditorProps) {
   const editing = Boolean(props.name)
   const detailQuery = useQuery({
-    queryKey: queryKeys.kubeResource(props.type, props.association, props.namespace, props.name),
+    queryKey: queryKeys.kubeResource(
+      props.clusterId,
+      props.type,
+      props.association,
+      props.namespace,
+      props.name,
+    ),
     queryFn: ({ signal }) =>
       apiRequest(
-        `/api/kube/resources/${props.type}/${props.namespace}/${encodeURIComponent(props.name)}?association=${encodeURIComponent(props.association)}`,
+        kubeClusterAPI(
+          props.clusterId,
+          `resources/${props.type}/${encodeURIComponent(props.namespace)}/${encodeURIComponent(props.name)}?association=${encodeURIComponent(props.association)}`,
+        ),
         { schema: resourceDetailSchema, signal },
       ),
     enabled: editing,
@@ -278,6 +317,7 @@ function ResourceEditor(props: ResourceEditorProps) {
 }
 
 function ResourceEditorForm({
+  clusterId,
   type,
   association,
   namespace,
@@ -310,7 +350,10 @@ function ResourceEditorForm({
       const targetName = resourceName.trim()
       if (!targetName) throw new Error('请输入资源名称')
       return apiRequest(
-        `/api/kube/resources/${type}/preview?namespace=${encodeURIComponent(namespace)}&name=${encodeURIComponent(targetName)}`,
+        kubeClusterAPI(
+          clusterId,
+          `resources/${type}/preview?namespace=${encodeURIComponent(namespace)}&name=${encodeURIComponent(targetName)}`,
+        ),
         {
           method: 'POST',
           body: { association, spec, resource_version: resourceVersion, adopt },
@@ -334,7 +377,10 @@ function ResourceEditorForm({
       const targetName = resourceName.trim()
       if (!targetName) throw new Error('请输入资源名称')
       return apiRequest(
-        `/api/kube/resources/${type}/${namespace}/${encodeURIComponent(targetName)}`,
+        kubeClusterAPI(
+          clusterId,
+          `resources/${type}/${encodeURIComponent(namespace)}/${encodeURIComponent(targetName)}`,
+        ),
         {
           method: 'PUT',
           body: { association, spec, resource_version: resourceVersion, adopt },
@@ -344,14 +390,20 @@ function ResourceEditorForm({
     },
     onSuccess: (saved) => {
       queryClient.setQueryData(
-        queryKeys.kubeResource(type, association, namespace, saved.name),
+        queryKeys.kubeResource(clusterId, type, association, namespace, saved.name),
         saved,
       )
       notify({ title: editing ? '资源已更新' : '资源已创建', variant: 'success' })
-      void queryClient.invalidateQueries({ queryKey: queryKeys.kubeResources(type, association) })
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.kubeResources(clusterId, type, association),
+      })
       onSaved()
     },
-    onError: (mutationError) => setError(describeApiError(mutationError)),
+    onError: (mutationError) => {
+      const message = describeApiError(mutationError)
+      setError(message)
+      notify({ title: '资源保存失败', description: message, variant: 'error' })
+    },
   })
 
   const readOnly = !canWrite
@@ -359,13 +411,15 @@ function ResourceEditorForm({
   return (
     <Modal
       open
-      onOpenChange={onClose}
+      onOpenChange={(open) => {
+        if (!open && !applyMutation.isPending) onClose()
+      }}
       title={editing ? `编辑 ${name}` : `新建 ${meta?.label ?? type}`}
       description={`${allowedKeys.length ? `允许字段：${allowedKeys.join(', ')}。` : ''}${requiredKeys.length ? `必填：${requiredKeys.join(', ')}。` : ''}`}
       size="xl"
       footer={
         <>
-          <Button variant="ghost" onClick={onClose}>
+          <Button variant="ghost" disabled={applyMutation.isPending} onClick={onClose}>
             关闭
           </Button>
           <Button
@@ -388,11 +442,14 @@ function ResourceEditorForm({
       }
     >
       <div className="space-y-4">
-        {editing && !managed && !detail?.external_manager ? (
-          <InlineAlert tone="warning" title="这是集群中的外部资源">
-            直接修改会接管该资源。{detail?.external_manager
+        {editing && !managed ? (
+          <InlineAlert
+            tone="warning"
+            title={detail?.external_manager ? '该资源由 Helm/GitOps 管理' : '这是集群中的外部资源'}
+          >
+            {detail?.external_manager
               ? '检测到 Helm/GitOps 管理标记，Hub 将拒绝接管。'
-              : '确认接管后 Hub 会管理其 spec；被接管资源不能从 Hub 删除。'}
+              : '直接修改会接管该资源。确认接管后 Hub 会管理其 spec；被接管资源不能从 Hub 删除。'}
           </InlineAlert>
         ) : null}
         {!canWrite ? (
@@ -442,7 +499,7 @@ function ResourceEditorForm({
             spellCheck={false}
           />
         </Field>
-        {editing && !managed ? (
+        {editing && !managed && !detail?.external_manager ? (
           <Checkbox
             label="确认接管该资源"
             description="接管后 Hub 会修改资源上的所有权标签；不适用于 Helm/Argo/Flux 管理的资源。"

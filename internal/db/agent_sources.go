@@ -10,7 +10,7 @@ import (
 	"github.com/mingjiezxc/a2a-agent-hub/internal/domain"
 )
 
-const agentSourceColumns = `s.id, s.name, s.kind, s.namespace, s.controller_url,
+const agentSourceColumns = `s.id, s.name, s.kind, s.cluster_id, s.namespace, s.controller_url,
 	s.console_url, s.sync_interval, s.default_access_mode, s.enabled, s.status, s.status_detail, s.last_synced_at,
 	COALESCE(s.created_by, ''), s.created_at, s.updated_at,
 	(SELECT COUNT(*) FROM agents a WHERE a.source_id = s.id AND a.source_state = 'active'),
@@ -24,7 +24,7 @@ func scanAgentSource(row rowScanner) (domain.AgentSource, error) {
 		createdAt    int64
 		updatedAt    int64
 	)
-	if err := row.Scan(&src.ID, &src.Name, &src.Kind, &src.Namespace, &src.ControllerURL,
+	if err := row.Scan(&src.ID, &src.Name, &src.Kind, &src.ClusterID, &src.Namespace, &src.ControllerURL,
 		&src.ConsoleURL, &src.SyncInterval, &src.DefaultAccessMode, &enabled, &src.Status, &src.StatusDetail, &lastSyncedAt,
 		&src.CreatedBy, &createdAt, &updatedAt, &src.AgentCount, &src.MissingCount); err != nil {
 		return domain.AgentSource{}, err
@@ -59,6 +59,26 @@ func ListAgentSources(ctx context.Context, q DBTX) ([]domain.AgentSource, error)
 	return out, rows.Err()
 }
 
+// ListAgentSourcesByCluster returns the kagent sources attached to one Kube
+// Admin cluster.
+func ListAgentSourcesByCluster(ctx context.Context, q DBTX, clusterID string) ([]domain.AgentSource, error) {
+	rows, err := q.QueryContext(ctx, `SELECT `+agentSourceColumns+` FROM agent_sources s
+		WHERE s.cluster_id = ? ORDER BY s.created_at ASC, s.id ASC`, clusterID)
+	if err != nil {
+		return nil, fmt.Errorf("list cluster agent sources: %w", err)
+	}
+	defer rows.Close()
+	out := []domain.AgentSource{}
+	for rows.Next() {
+		src, err := scanAgentSource(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan cluster agent source: %w", err)
+		}
+		out = append(out, src)
+	}
+	return out, rows.Err()
+}
+
 // GetAgentSource returns one source by id.
 func GetAgentSource(ctx context.Context, q DBTX, id string) (domain.AgentSource, error) {
 	row := q.QueryRowContext(ctx, `SELECT `+agentSourceColumns+` FROM agent_sources s WHERE s.id = ?`, id)
@@ -79,16 +99,27 @@ func GetAgentSourceByName(ctx context.Context, q DBTX, name string) (domain.Agen
 	return src, err
 }
 
+// GetAgentSourceByNameInCluster returns a cluster-scoped source by name.
+func GetAgentSourceByNameInCluster(ctx context.Context, q DBTX, clusterID, name string) (domain.AgentSource, error) {
+	row := q.QueryRowContext(ctx, `SELECT `+agentSourceColumns+` FROM agent_sources s
+		WHERE s.cluster_id = ? AND s.name = ?`, clusterID, name)
+	src, err := scanAgentSource(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return domain.AgentSource{}, ErrAgentSourceNotFound
+	}
+	return src, err
+}
+
 // ErrAgentSourceNotFound reports a missing source row.
 var ErrAgentSourceNotFound = errors.New("agent source not found")
 
 // CreateAgentSource inserts a source.
 func CreateAgentSource(ctx context.Context, q DBTX, src domain.AgentSource) error {
 	_, err := q.ExecContext(ctx, `INSERT INTO agent_sources (
-		id, name, kind, namespace, controller_url, console_url, sync_interval, default_access_mode, enabled,
+		id, name, kind, cluster_id, namespace, controller_url, console_url, sync_interval, default_access_mode, enabled,
 		status, status_detail, last_synced_at, created_by, created_at, updated_at
-	) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		src.ID, src.Name, src.Kind, src.Namespace, src.ControllerURL, src.ConsoleURL, src.SyncInterval, src.DefaultAccessMode,
+	) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		src.ID, src.Name, src.Kind, src.ClusterID, src.Namespace, src.ControllerURL, src.ConsoleURL, src.SyncInterval, src.DefaultAccessMode,
 		boolToInt(src.Enabled), src.Status, src.StatusDetail, nullableMS(src.LastSyncedAt),
 		nullableSourceString(src.CreatedBy), domain.MS(src.CreatedAt), domain.MS(src.UpdatedAt),
 	)

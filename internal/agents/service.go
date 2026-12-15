@@ -809,6 +809,9 @@ func (s *Service) LinkSource(ctx context.Context, actor Actor, id string, patch 
 	if err != nil {
 		return nil, false, err
 	}
+	if patch.SourceID != "" && agent.SourceID != "" && agent.SourceID != patch.SourceID {
+		return nil, false, ErrSourceConflict
+	}
 	changed := false
 	if patch.SourceID != "" && agent.SourceID != patch.SourceID {
 		agent.SourceID = patch.SourceID
@@ -929,12 +932,13 @@ func (s *Service) ToDTO(ctx context.Context, agent domain.Agent, withCard bool) 
 	kagentMeta := ParseKagentMeta(agent.SourceMeta)
 	if agent.SourceID != "" {
 		dto.Source = &AgentSourceBrief{
-			ID:    agent.SourceID,
-			Name:  agent.SourceName,
-			Kind:  agent.SourceKind,
-			Ref:   agent.SourceRef,
-			State: agent.SourceState,
-			Ready: kagentMeta != nil && kagentMeta.Ready,
+			ID:        agent.SourceID,
+			Name:      agent.SourceName,
+			Kind:      agent.SourceKind,
+			ClusterID: agent.SourceClusterID,
+			Ref:       agent.SourceRef,
+			State:     agent.SourceState,
+			Ready:     kagentMeta != nil && kagentMeta.Ready,
 		}
 	}
 	if withCard {

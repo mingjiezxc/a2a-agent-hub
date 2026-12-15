@@ -11,7 +11,6 @@ import (
 	"log/slog"
 	"net/http"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/mingjiezxc/a2a-agent-hub/internal/agents"
@@ -19,31 +18,42 @@ import (
 	"github.com/mingjiezxc/a2a-agent-hub/internal/audit"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/auth"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/config"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/domain"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/httpx"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/kagent"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/kube"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/kubecluster"
 )
 
 // Deps are the Kube Admin collaborators.
 type Deps struct {
-	DB     *sql.DB
-	Kube   *kube.Client
-	Kagent *kagent.Service
-	Audit  audit.Recorder
-	Config *config.Config
-	Logger *slog.Logger
+	DB       *sql.DB
+	Clusters *kubecluster.Service
+	Kagent   *kagent.Service
+	Audit    audit.Recorder
+	Config   *config.Config
+	Logger   *slog.Logger
 }
 
 // Service owns the Kube Admin APIs.
 type Service struct {
-	db      *sql.DB
-	kube    *kube.Client
-	kagent  *kagent.Service
-	audit   audit.Recorder
-	cfg     *config.Config
-	log     *slog.Logger
-	now     func() time.Time
-	writeNS map[string]bool
+	db       *sql.DB
+	clusters *kubecluster.Service
+	kagent   *kagent.Service
+	audit    audit.Recorder
+	cfg      *config.Config
+	log      *slog.Logger
+	now      func() time.Time
+
+	// The fields below describe the cluster scope of one Service value. The
+	// root Service used for cluster CRUD has no scope; handler wrappers clone it
+	// per request with forCluster so every existing resource method stays
+	// physically bound to one cluster.
+	cluster     *domain.KubeCluster
+	kube        *kube.Client
+	kubeErr     error
+	writeNS     map[string]bool
+	discoveryNS []string
 }
 
 // NewService builds the Kube Admin service.
@@ -57,59 +67,98 @@ func NewService(d Deps) *Service {
 		rec = audit.Noop{}
 	}
 	s := &Service{
-		db:      d.DB,
-		kube:    d.Kube,
-		kagent:  d.Kagent,
-		audit:   rec,
-		cfg:     d.Config,
-		log:     log,
-		now:     time.Now,
-		writeNS: map[string]bool{},
-	}
-	if d.Config != nil {
-		for _, ns := range d.Config.KubeWriteNamespaces {
-			if ns = strings.TrimSpace(ns); ns != "" {
-				s.writeNS[ns] = true
-			}
-		}
+		db:       d.DB,
+		clusters: d.Clusters,
+		kagent:   d.Kagent,
+		audit:    rec,
+		cfg:      d.Config,
+		log:      log,
+		now:      time.Now,
+		writeNS:  map[string]bool{},
 	}
 	return s
 }
 
 // Overview is the Kube Admin capability banner.
 type Overview struct {
+	ClusterID   string `json:"cluster_id"`
+	ClusterName string `json:"cluster_name"`
+	AuthType    string `json:"auth_type"`
+	BuiltIn     bool   `json:"built_in"`
+	Available   bool   `json:"available"`
+	// InCluster is the pre-multi-cluster field name retained for clients of
+	// the legacy unscoped API. New callers should use Available.
 	InCluster           bool     `json:"in_cluster"`
+	AvailabilityError   string   `json:"availability_error,omitempty"`
 	CanWrite            bool     `json:"can_write"`
 	WriteNamespaces     []string `json:"write_namespaces"`
 	DiscoveryNamespaces []string `json:"discovery_namespaces"`
 }
 
-// Overview reports cluster and write capabilities without touching the DB.
+// forCluster builds a Service copy bound to one Kube Admin connection. A client
+// construction failure is retained on the copy so metadata-only calls such as
+// overview can still report the cluster as unavailable.
+func (s *Service) forCluster(ctx context.Context, clusterID string) (*Service, error) {
+	if s.clusters == nil {
+		return nil, apperr.Invalid("Kube Admin 集群连接尚未初始化")
+	}
+	c, err := s.clusters.Get(ctx, clusterID)
+	if err != nil {
+		return nil, err
+	}
+	scoped := *s
+	scoped.cluster = &c
+	scoped.writeNS = map[string]bool{}
+	for _, ns := range c.WriteNamespaces {
+		scoped.writeNS[ns] = true
+	}
+	scoped.discoveryNS = append([]string(nil), c.DiscoveryNamespaces...)
+	client, clientErr := s.clusters.Client(ctx, c.ID)
+	if clientErr != nil {
+		scoped.kube = nil
+		scoped.kubeErr = clientErr
+	} else {
+		scoped.kube = client
+		scoped.kubeErr = nil
+	}
+	return &scoped, nil
+}
+
+// Overview reports cluster and write capabilities. It uses the cluster record
+// and the availability of its client.
 func (s *Service) Overview() Overview {
-	write := make([]string, 0, len(s.writeNS))
-	for ns := range s.writeNS {
-		write = append(write, ns)
+	out := Overview{
+		WriteNamespaces:     []string{},
+		DiscoveryNamespaces: []string{},
 	}
-	sort.Strings(write)
-	discovery := []string{}
-	if s.cfg != nil {
-		for _, ns := range s.cfg.KubeDiscoveryNamespaces {
-			if ns = strings.TrimSpace(ns); ns != "" {
-				discovery = append(discovery, ns)
-			}
-		}
+	if s.cluster != nil {
+		out.ClusterID = s.cluster.ID
+		out.ClusterName = s.cluster.Name
+		out.AuthType = s.cluster.AuthType
+		out.BuiltIn = s.cluster.BuiltIn()
+		out.WriteNamespaces = append(out.WriteNamespaces, s.cluster.WriteNamespaces...)
+		out.DiscoveryNamespaces = append(out.DiscoveryNamespaces, s.cluster.DiscoveryNamespaces...)
 	}
-	return Overview{
-		InCluster:           s.kube != nil,
-		CanWrite:            s.kube != nil && len(write) > 0,
-		WriteNamespaces:     write,
-		DiscoveryNamespaces: discovery,
+	sort.Strings(out.WriteNamespaces)
+	out.Available = s.kube != nil
+	out.InCluster = out.Available
+	out.CanWrite = s.kube != nil && len(s.writeNS) > 0
+	if s.kubeErr != nil {
+		out.AvailabilityError = apperr.From(s.kubeErr).Message
 	}
+	return out
 }
 
 func (s *Service) requireKube() error {
 	if s.kube == nil {
-		return apperr.Invalid("当前实例不在 Kubernetes 集群内（未检测到 ServiceAccount）")
+		if s.kubeErr != nil {
+			var appErr *apperr.Error
+			if errors.As(s.kubeErr, &appErr) {
+				return appErr
+			}
+			return apperr.Wrap(apperr.CodeUpstream, http.StatusBadGateway, "无法建立 Kubernetes 连接", s.kubeErr)
+		}
+		return apperr.Invalid("Kubernetes 集群连接不可用")
 	}
 	return nil
 }
@@ -119,13 +168,27 @@ func (s *Service) requireWriteNamespace(namespace string) error {
 		return err
 	}
 	if !s.writeNS[namespace] {
-		return apperr.Forbidden("命名空间 " + namespace + " 不在 Kube 写入白名单中")
+		return apperr.Forbidden("命名空间 " + namespace + " 不在该集群的写入白名单中")
 	}
 	return nil
 }
 
 func (s *Service) allowedNamespace(namespace string) bool {
 	return s.writeNS[namespace]
+}
+
+func (s *Service) currentClusterID() string {
+	if s.cluster != nil {
+		return s.cluster.ID
+	}
+	return domain.KubeClusterBuiltInID
+}
+
+func (s *Service) currentClusterName() string {
+	if s.cluster != nil {
+		return s.cluster.Name
+	}
+	return ""
 }
 
 func (s *Service) actor(r *http.Request) (agents.Actor, error) {
@@ -150,6 +213,17 @@ func (s *Service) actor(r *http.Request) (agents.Actor, error) {
 func (s *Service) record(ctx context.Context, actor agents.Actor, action, targetType, targetID, outcome, reason string, detail map[string]any) {
 	if s.audit == nil {
 		return
+	}
+	if s.cluster != nil {
+		copied := make(map[string]any, len(detail)+2)
+		for k, v := range detail {
+			copied[k] = v
+		}
+		if _, ok := copied["cluster_id"]; !ok {
+			copied["cluster_id"] = s.cluster.ID
+			copied["cluster_name"] = s.cluster.Name
+		}
+		detail = copied
 	}
 	actorType := actor.ActorType
 	if actorType == "" {

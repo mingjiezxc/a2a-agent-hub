@@ -41,12 +41,13 @@ type AgentDTO struct {
 
 // AgentSourceBrief is the compact source projection rendered as a badge/link.
 type AgentSourceBrief struct {
-	ID    string `json:"id"`
-	Name  string `json:"name"`
-	Kind  string `json:"kind"`
-	Ref   string `json:"ref"`
-	State string `json:"state"`
-	Ready bool   `json:"ready"`
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Kind      string `json:"kind"`
+	ClusterID string `json:"cluster_id"`
+	Ref       string `json:"ref"`
+	State     string `json:"state"`
+	Ready     bool   `json:"ready"`
 }
 
 // SkillDTO mirrors a2a.AgentSkill for the API.

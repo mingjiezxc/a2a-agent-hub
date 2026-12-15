@@ -1,16 +1,16 @@
 # 控制台页面核验矩阵
 
 > 范围：`web/` 控制台全部路由与主要交互。本文件记录**当前已实现能力、后端 API、权限、自动化覆盖**以及已知 P2 缺口。
-> 状态：T18（2026-12-10）。在 T10 全页面核验基础上，新增飞书 `union_id` 身份、通讯录名称解析，以及设置页 / 访问控制 / 可观测的名称优先展示（T13 `44c0383`、T14a `847998b`、T14b `0997830`、T15 `2689402`、T17 `74d70f4`）。完整 `E2E_UI=1 pnpm test` 为 **37 passed (35.4s)**（hub API 14 例、console 11 例）；Web 单测 **12 文件 / 60 用例**。
+> 状态：T18（2026-12-10）基线，叠加 2026-12-15 的 Kube Admin 多集群更新（`0008_kube_clusters`、cluster-scoped API、`/kube/clusters` 与 cluster 选择器）。T18 时的完整 `E2E_UI=1 pnpm test` 为 **37 passed (35.4s)**（hub API 14 例、console 11 例），多集群更新后尚未重跑 E2E；Web 单测当前为 **25 文件 / 112 用例通过**（2026-12-15）。
 
 ## 1. 环境与命令
 
 | 项 | 命令 | 状态 |
 |---|---|---|
-| 组件/单元测试 | `cd web && pnpm test` | ✅ 12 文件 / 60 用例通过 |
+| 组件/单元测试 | `cd web && pnpm test` | ✅ 25 文件 / 112 用例通过（2026-12-15） |
 | 类型检查 | `cd web && pnpm typecheck` | ✅ `tsc -b` 无错误 |
 | 代码规范 | `cd web && pnpm lint` | ✅ ESLint 0 error / 0 warning |
-| 页面 e2e（需浏览器 + 后端） | `make web` + `cd e2e && E2E_UI=1 pnpm test` | ✅ 37 passed（35.4s）：console 11 例 + hub API 14 例 + dev-agent/dev-mcp/hub-ui 12 例；逐路由无 `pageerror`/`console.error` |
+| 页面 e2e（需浏览器 + 后端） | `make web` + `cd e2e && E2E_UI=1 pnpm test` | T18 基线 37 passed（35.4s）；2026-12-15 多集群更新新增 `/kube/clusters` 路由用例后尚未重跑 |
 
 > e2e 说明：`console.spec.ts` 默认 `test.skip`，仅在 `E2E_UI=1` 且 Chromium 已安装时执行；所有写操作使用专用 PostgreSQL 测试库/schema（`E2E_DATABASE_URL`，`e2e/playwright.config.ts`），不触碰生产数据。
 
@@ -22,10 +22,11 @@
 | `/` 对话 | Agent 选择、发送/流式回复、停止/取消、会话新建/**重命名**/删除、撤销访问提示、空态文案 | `GET /api/agents`；`GET/POST /api/conversations`；`GET/PATCH/DELETE /api/conversations/{id}`；`POST /api/conversations/{id}/turns`；`POST /api/turns/{id}/cancel` | 成员（管理员额外看到受限 Agent） | `App.test`；`ConversationPanel.test`（重命名 5 例）；`AgentAccessPanel.test`（撤销提示/空态/无可用 Agent）；`console.spec`（发送/重命名/删除） | 重命名仅行内键盘（Enter 保存 / Esc 取消）；P2：双击标题、右键菜单、移动端长按。成员被撤销时的 banner/禁发是成员视角（管理员 ACL 放行），浏览器 e2e 不造 member 会话，由 `AgentAccessPanel.test` + Go chat 403 测试覆盖 |
 | `/agents` | 列表、搜索、状态筛选、新增、编辑、刷新卡片、删除、**受限徽标** | `GET/POST /api/agents`；`PATCH/DELETE /api/agents/{id}`；`POST /api/agents/{id}/refresh` | 读取：成员；增删改：管理员 | `console.spec`（Agents 增删改 + 受限徽标）；受限徽标另有 `AgentAccessPanel.test` 覆盖 | — |
 | `/agents/:id` | 概览/技能/接口/原始 Card/能力；MCP Servers 增删改、刷新缓存；**访问控制 tab（管理员）** | `GET /api/agents/{id}`；`GET/POST /api/agents/{id}/mcp-servers`；`PATCH/DELETE /api/mcp-servers/{id}`；`POST /api/mcp-servers/{id}/refresh`；`GET/PUT /api/agents/{id}/access` | 详情读取：成员；MCP/访问控制：管理员 | `McpServersPanel.test`（编辑 2 例）；`AgentAccessPanel.test`（面板 7 例，含组白/黑名单、组在名单间移动、组目录无匹配提示）；`console.spec` 访问控制 tab（切 restricted → 加白名单 → `PUT …/access` 200 + toast → Agents 列表「受限」徽标） | MCP Headers 只能覆盖、不能显式清空（P2：新增“清除 Headers”动作） |
-| `/kube` | Kube Admin 总览（管理员）：自动发现 kagent/agentgateway 候选、一键关联、关联列表、同步/解除、只读/非集群提示 | `GET /api/kube/overview`；`GET /api/kube/discovery`；`GET/POST /api/kube/associations`；`GET/PATCH/DELETE /api/kube/associations/{kind}/{id}`；`POST /api/kube/associations/{kind}/{id}/sync` | 管理员（AdminGate） | `KubeOverviewPage.test`；`console.spec` 路由矩阵 | 需要集群内 ServiceAccount；写入受 `KUBE_WRITE_NAMESPACES` + RBAC 限制 |
-| `/kube/associations/:kind/:id` | Kagent/Agentgateway 工作区：UI 只读信息、Agents、Models/Tools/Egress 或 Models/Routers/Rules/vMCP 资源编辑（spec JSON + dry-run 预览 + 接管/所有权）、设置 | `/api/kube/associations/*`；`/api/kube/catalog/{type}`；`/api/kube/resources/{type}/*` | 管理员；写操作另受 allowlist + 集群 RBAC | `internal/kubeadmin` 测试（发现、关联、所有权、router parentRefs） | 复杂 CR spec 使用受控字段的 JSON 输入，非表单化嵌套编辑器 |
-| `/kube/config` | 指定命名空间的 ConfigMap（key/value）与 Secret（只读 key 名称、只写值、增删/轮换）管理 | `/api/kube/configmaps*`；`/api/kube/secrets*`（Secret 含 `/keys` 端点） | 管理员；仅 `KUBE_WRITE_NAMESPACES` | `KubeConfigPage.test`（Secret 值不回显/不预填）；Go Secret 专项测试 | Secret 值在 Kubernetes API 层仍会传输，Hub 只解析 key 并丢弃值 |
-| `/kube/mcp` | MCP Deployment + Service 预览/部署/更新/删除，env/Secret/ConfigMap 引用与文件挂载 | `/api/kube/mcp-templates`；`/api/kube/mcp-services*` | 管理员；仅 allowlist 命名空间 | `KubeMcpPage.test`（必须先预览）；Go MCP 重建/引用/删除测试 | 不自动创建 HTTPRoute/vMCP/Agent 绑定，不提供日志/exec |
+| `/kube/clusters` | 集群连接管理（管理员）：内置集群 + 外部集群列表；添加 config.yaml（解析 context、多选、可改名称、共用命名空间）或 API + Token（候选测试）；编辑名称/发现与写入命名空间、轮换凭据（必须先测试新凭据）；测试连接；内置或有关联的集群禁删；凭据只写不回显 | `GET/POST /api/kube/clusters`；`POST /api/kube/clusters/test`；`POST /api/kube/kubeconfig/preview`；`POST /api/kube/clusters/import-kubeconfig`；`GET/PATCH/DELETE /api/kube/clusters/{clusterId}`；`POST /api/kube/clusters/{clusterId}/test` | 管理员（AdminGate） | `KubeClustersPage.test`（列表/命名空间语义、Token 添加与候选测试、config.yaml 多 context 导入、Token/kubeconfig 轮换测试、删除保护）；`internal/kubecluster` 测试（加密、轮换、原子导入、删除） | kubeconfig 仅支持静态 Token/客户端证书子集；连接测试只验证可达性与凭据，不验证 CRD/命名空间 RBAC |
+| `/kube` | Kube Admin 总览与关联（管理员）：集群选择器（`?cluster=`，单集群自动选中、多集群必须选择、过期 id 提示）、自动发现 kagent/agentgateway 候选、一键/确认关联、关联列表、同步/解除、不可用/只读提示；外部集群 Kagent Controller URL 需填写/确认 | `GET /api/kube/clusters/{clusterId}/overview`；`GET /api/kube/clusters/{clusterId}/discovery`；`GET/POST /api/kube/clusters/{clusterId}/associations`；`GET/PATCH/DELETE /api/kube/clusters/{clusterId}/associations/{kind}/{id}`；`POST /api/kube/clusters/{clusterId}/associations/{kind}/{id}/sync` | 管理员（AdminGate）；写操作另受该集群写入 allowlist + 目标集群 RBAC | `KubeAdminPage.test`（选择/切换重置/无集群/过期选择/不可用提示）；`KubeOverviewPage.test`（cluster 作用域关联、外部集群 Controller URL 确认）；`internal/kubeadmin` 测试 | 发现依赖目标集群凭据 RBAC；关联创建不探测 controller 网络可达性；旧无作用域 `/api/kube/*` 工作区仅兼容内置集群 |
+| `/kube/associations/:kind/:id` | Kagent/Agentgateway 工作区：集群上下文、UI 只读信息、Agents、Models/Tools/Egress 或 Models/Routers/Rules/vMCP 资源编辑（spec JSON + dry-run 预览 + 接管/所有权）、设置（外部集群可编辑 Hub 可达 Controller URL） | `/api/kube/clusters/{clusterId}/associations/*`；`/api/kube/clusters/{clusterId}/catalog/{type}`；`/api/kube/clusters/{clusterId}/resources/{type}/*` | 管理员；写操作另受当前集群写入 allowlist + 目标集群 RBAC | `KubeAssociationPage.test`（集群上下文、外部 Controller URL 保存、只读提示）；`internal/kubeadmin` 测试（发现、关联、所有权、router parentRefs、跨集群隔离） | 复杂 CR spec 使用受控字段的 JSON 输入，非表单化嵌套编辑器；跨集群关联 id 返回 404 |
+| `/kube/config` | 当前集群写入命名空间内的 ConfigMap（key/value）与 Secret（只读 key 名称、只写值、增删/轮换）管理；空写入列表时只读且不查询 | `/api/kube/clusters/{clusterId}/configmaps*`；`/api/kube/clusters/{clusterId}/secrets*`（Secret 含 `/keys` 端点） | 管理员；仅当前集群 `write_namespaces` | `KubeConfigPage.test`（Secret 值不回显/不预填；空写入列表只读）；Go Secret 专项测试；`internal/kubeadmin` 集群隔离测试 | Secret 值在 Kubernetes API 层仍会传输，Hub 只解析 key 并丢弃值 |
+| `/kube/mcp` | 当前集群写入命名空间内的 MCP Deployment + Service 预览/部署/更新/删除，env/Secret/ConfigMap 引用与文件挂载 | `/api/kube/mcp-templates`；`/api/kube/clusters/{clusterId}/mcp-services*`（scoped templates 别名也可用） | 管理员；仅当前集群写入 allowlist 的命名空间 | `KubeMcpPage.test`（必须先预览、cluster 作用域端点）；Go MCP 重建/引用/删除测试 | 不自动创建 HTTPRoute/vMCP/Agent 绑定，不提供日志/exec |
 | `/lark` | 应用列表/添加/编辑（多 Agent、默认 Agent、品牌、`app_id`）/测试连接/**发送测试消息**/启用/停用/重启/配置清单 | `GET/POST /api/lark/apps`；`PATCH/DELETE /api/lark/apps/{id}`；`POST /api/lark/apps/{id}/{test,test-message,enable,disable,restart}` | 管理员（`AdminGate`） | `LarkAppDialog.test`（9 例）；`console.spec` 假应用编辑 + 绑定 Agent（PATCH body 含 `app_id`/`agent_ids`/`default_agent_id`）+ `test-message` 502 桩错误提示 | `/agents`、`/agent` 运行时属于飞书消息侧，浏览器 e2e 无法触达，由 `internal/lark` Go handler 测试覆盖；未绑定 `enable` 400 同样由 Go 测试覆盖 |
 | `/credentials` | 创建令牌、一次性展示/复制、撤销、作用域说明 | `GET/POST /api/credentials`；`DELETE /api/credentials/{id}` | 成员（仅自己的令牌） | `TokenRevealDialog.test`（2 例）；`console.spec`（创建/一次性展示/撤销） | — |
 | `/groups` | 用户组列表（成员数/引用 Agent 数/默认徽标）、新建/编辑（名称、描述、默认开关、成员选择）、表格内默认开关、删除（级联提示） | `GET/POST /api/groups`；`GET/PATCH/DELETE /api/groups/{id}`；`GET /api/users?q=` | 管理员（`AdminGate`） | `GroupsPage.test`（6 例：列表/默认徽标、新建含默认与成员、编辑保留成员、默认开关 PATCH、删除级联提示、重名 409）；`console.spec`（建组→加入 Agent 白名单→删除） | 成员选择为搜索式（无分页浏览）；默认组只影响新建用户，不回填 |
@@ -37,7 +38,7 @@
 
 ## 3. 审计动作标签覆盖
 
-后端契约 `internal/audit/contract.go` 共 28 个 action；前端 `web/src/lib/labels.ts` 的 `AUDIT_ACTION_OPTIONS` 已全部覆盖，审计页筛选下拉与列表标签复用同一份映射。
+后端契约 `internal/audit/contract.go` 共 53 个 action；前端 `web/src/lib/labels.ts` 的 `AUDIT_ACTION_OPTIONS` 已全部覆盖，审计页筛选下拉与列表标签复用同一份映射。
 
 | Action | 前端标签 | 触发入口 |
 |---|---|---|
@@ -48,7 +49,13 @@
 | `credential.create` / `credential.revoke` | 创建访问令牌 / 撤销访问令牌 | `/credentials` |
 | `agent.create` / `agent.update` / `agent.delete` | 新增/更新/删除 Agent | `/agents` 与 `/agents/:id` |
 | `agent.refresh` | 刷新 Agent 卡片 | Agents 列表/详情“刷新卡片” |
-| `agent_source.create` / `update` / `delete` / `sync` | 新建/更新/删除/同步 Kagent 关联 | `/kagent` |
+| `agent_source.create` / `update` / `delete` / `sync` | 新建/更新/删除/同步 Kagent 关联 | `/kube`（旧 `/api/kagent` 仅绑定内置集群） |
+| `kube.cluster.create` / `update` / `delete` / `test` | 新建/更新/删除/测试集群连接 | `/kube/clusters` |
+| `kube.association.create` / `update` / `delete` / `sync` | 新建/更新/解除/同步 Kube 关联 | `/kube`、`/kube/associations/:kind/:id` |
+| `kube.resource.preview` / `apply` / `adopt` / `delete` | 校验/写入/接管/删除 Kube 资源 | `/kube/associations/:kind/:id` |
+| `kube.configmap.create` / `update` / `delete` | 新建/更新/删除 ConfigMap | `/kube/config` |
+| `kube.secret.create` / `update` / `delete` | 新建/更新/删除 Secret | `/kube/config` |
+| `kube.mcp.deploy` / `update` / `delete` | 部署/更新/删除 MCP 服务 | `/kube/mcp` |
 | `agent.access.update` | 更新 Agent 访问控制 | `/agents/:id` → 访问控制 tab |
 | `group.create` / `update` / `delete` | 新建/更新/删除用户组 | `/groups` |
 | `user.role.update` / `user.status.update` | 修改用户角色 / 启用或禁用用户 | `/users` |

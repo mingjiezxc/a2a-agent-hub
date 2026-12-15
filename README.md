@@ -21,14 +21,25 @@ MCP clients ──┘        │                  └─ upstream MCP tools
   Path-based endpoints (for example kagent `/agents/<ns>/<name>`) are
   auto-completed with `/.well-known/agent-card.json`; supply the agent's
   Bearer key when the gateway requires one.
-- **Kagent sources** — add a cluster-internal kagent directory once and the hub
-  discovers its Agents through the read-only ServiceAccount: new Agents are
+- **Kube Admin multi-cluster** — admins manage the built-in in-cluster connection
+  plus external clusters added on the `/kube/clusters` page (config.yaml /
+  kubeconfig or API Server + Token; credentials encrypted at rest and
+  write-only). Each cluster has its own discovery/write namespace allowlists,
+  Kagent/Agentgateway associations, ConfigMap/Secret editing and MCP
+  deployments. Workspace APIs are cluster-scoped under
+  `/api/kube/clusters/{clusterId}/...`; unscoped `/api/kube/*` and
+  `/api/kagent/sources*` remain compatibility aliases bound to the built-in
+  cluster.
+- **Kagent sources** — add a kagent directory on a Kube Admin cluster connection
+  (built-in or a page-added external cluster) and the hub discovers its Agents
+  through that connection's read-only Kubernetes access: new Agents are
   registered automatically, existing rows are adopted, and the kagent snapshot
   (template, model, MCP tools, skills, Ready conditions, revisions) is shown on
-  the agent page. The hub talks to `kagent-controller` directly, so no per-agent
-  gateway key is needed; card JSON-RPC interfaces are pinned to the in-cluster
-  endpoint. Deleting an upstream Agent marks the hub row `missing` without
-  deleting its conversations/ACL. Each source has a **default access mode**
+  the agent page. The hub talks to the configured `kagent-controller` URL
+  directly, so no per-agent gateway key is needed; card JSON-RPC interfaces are
+  pinned to that endpoint (external clusters need a Hub-reachable controller
+  URL). Deleting an upstream Agent marks the hub row `missing` without deleting
+  its conversations/ACL. Each source has a **default access mode**
   (`restricted` by default, or `open`) applied to newly discovered agents only;
   existing/adopted agents keep their manual ACL.
 - **Streaming chat** — web SSE chat with status, deltas, artifacts, tool calls,
@@ -167,7 +178,7 @@ hub's MCP gateway. See [docs/otlp-conventions.md](docs/otlp-conventions.md).
 | `APP_ADDR` | `:8788` | listen address |
 | `PUBLIC_BASE_URL` | `http://127.0.0.1:8788` | OAuth redirect + cookie security |
 | `DATABASE_URL` | required | PostgreSQL/TimescaleDB DSN; render from genc |
-| `APP_ENCRYPTION_KEY` | required | 32-byte base64; encrypts app secrets and headers |
+| `APP_ENCRYPTION_KEY` | required | 32-byte base64; encrypts app secrets, headers and Kube Admin cluster credentials |
 | `AUTH_DEV_LOGIN` | `false` | local-only dev admin login |
 | `ADMIN_OPEN_IDS` / `ADMIN_EMAILS` | empty | admin allowlist; first OAuth login bootstraps admin if none |
 | `LARK_BRAND` | `feishu` | `feishu` or `lark` |
@@ -179,12 +190,12 @@ hub's MCP gateway. See [docs/otlp-conventions.md](docs/otlp-conventions.md).
 | `MCP_ALLOW_PRIVATE_HOSTS` | `true` | allow LAN upstream MCP URLs |
 | `MCP_TOOL_TIMEOUT` | `60s` | |
 | `KAGENT_SYNC_ENABLED` | `true` | background discovery loop; manual sync still works when off |
-| `KAGENT_SOURCE_NAME` | empty | when set on an in-cluster instance, create this source on startup |
-| `KAGENT_SOURCE_NAMESPACE` | `kagent` | namespace the source discovers |
-| `KAGENT_SOURCE_CONTROLLER_URL` | `http://kagent-controller.kagent.svc.cluster.local:8083` | A2A endpoint prefix |
+| `KAGENT_SOURCE_NAME` | empty | when set on an in-cluster instance, create this built-in-cluster source on startup |
+| `KAGENT_SOURCE_NAMESPACE` | `kagent` | namespace the built-in bootstrap source discovers |
+| `KAGENT_SOURCE_CONTROLLER_URL` | `http://kagent-controller.kagent.svc.cluster.local:8083` | A2A endpoint prefix for the built-in bootstrap source |
 | `KAGENT_SOURCE_SYNC_INTERVAL` | `5m` | minimum 60s |
-| `KUBE_DISCOVERY_NAMESPACES` | empty | Kube Admin discovery scope; empty follows ServiceAccount permissions |
-| `KUBE_WRITE_NAMESPACES` | empty | namespaces Kube Admin may write and manage ConfigMaps/Secrets in; empty keeps it read-only |
+| `KUBE_DISCOVERY_NAMESPACES` | empty | **deprecated**; seeds the built-in cluster's discovery allowlist once on first startup. Manage per-cluster allowlists on the Kube Admin cluster page |
+| `KUBE_WRITE_NAMESPACES` | empty | **deprecated**; seeds the built-in cluster's write allowlist once on first startup. Manage per-cluster allowlists on the Kube Admin cluster page; empty = read-only |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | empty | empty disables export |
 | `OTEL_METRIC_USER_LABELS` | `true` | disable for high-cardinality metrics |
 | `TRUST_PROXY` | `false` | trust `X-Forwarded-For` from Nginx |

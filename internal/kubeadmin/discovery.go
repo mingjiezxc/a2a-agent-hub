@@ -89,15 +89,46 @@ func parseNames(itemRaw []byte) (name, namespace string, labels map[string]strin
 }
 
 func (s *Service) discoveryAllowed(namespace string) bool {
-	if s.cfg == nil || len(s.cfg.KubeDiscoveryNamespaces) == 0 {
+	if len(s.discoveryNS) == 0 {
 		return true
 	}
-	for _, allowed := range s.cfg.KubeDiscoveryNamespaces {
+	for _, allowed := range s.discoveryNS {
 		if allowed == namespace {
 			return true
 		}
 	}
 	return false
+}
+
+// listDiscovery lists one namespaced resource across the configured discovery
+// scope. With an explicit allowlist it issues namespace-scoped list calls, so
+// a namespace-only credential does not need cluster-wide list permission.
+func (s *Service) listDiscovery(ctx context.Context, r kube.Resource) ([]kube.Item, []string, error) {
+	if len(s.discoveryNS) == 0 {
+		items, err := s.kube.List(ctx, r, "")
+		return items, nil, err
+	}
+	var out []kube.Item
+	var warnings []string
+	var firstErr error
+	for _, ns := range s.discoveryNS {
+		items, err := s.kube.List(ctx, r, ns)
+		if err != nil {
+			if kube.IsForbidden(err) || kube.IsNotFound(err) {
+				warnings = append(warnings, fmt.Sprintf("无法列出 %s（ns/%s）: %v", r.Kind, ns, err))
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
+			}
+			return nil, warnings, err
+		}
+		out = append(out, items...)
+	}
+	if len(out) == 0 && firstErr != nil {
+		return nil, warnings, firstErr
+	}
+	return out, warnings, nil
 }
 
 func findControllerURL(services []serviceSummary, namespace string) (string, string, string) {
@@ -146,14 +177,18 @@ func (s *Service) Discovery(ctx context.Context) (DiscoveryView, error) {
 		return out, err
 	}
 	services := []serviceSummary{}
-	if items, err := s.kube.List(ctx, kube.Services, ""); err == nil {
+	items, warnings, err := s.listDiscovery(ctx, kube.Services)
+	out.Warnings = append(out.Warnings, warnings...)
+	if err == nil {
 		services = parseServices(items)
 	} else if !kube.IsNotFound(err) {
 		out.Warnings = append(out.Warnings, "无法列出 Service: "+err.Error())
 	}
 
 	kagentAgents := map[string]int{}
-	if items, err := s.kube.List(ctx, kube.KagentAgents, ""); err == nil {
+	items, warnings, err = s.listDiscovery(ctx, kube.KagentAgents)
+	out.Warnings = append(out.Warnings, warnings...)
+	if err == nil {
 		for _, item := range items {
 			if _, ns, _, ok := parseNames(item.Raw); ok && s.discoveryAllowed(ns) {
 				kagentAgents[ns]++
@@ -165,7 +200,7 @@ func (s *Service) Discovery(ctx context.Context) (DiscoveryView, error) {
 
 	var existingKagent []string
 	if s.kagent != nil {
-		sources, err := db.ListAgentSources(ctx, s.db)
+		sources, err := db.ListAgentSourcesByCluster(ctx, s.db, s.currentClusterID())
 		if err == nil {
 			for _, src := range sources {
 				existingKagent = append(existingKagent, src.ID+"/"+src.Namespace+"/"+src.ControllerURL)
@@ -259,7 +294,8 @@ func (s *Service) gatewayCandidates(ctx context.Context, view *DiscoveryView) ([
 	if len(classes) == 0 {
 		return []DiscoveryCandidate{}, nil
 	}
-	gatewayItems, err := s.kube.List(ctx, kube.Gateways, "")
+	gatewayItems, warnings, err := s.listDiscovery(ctx, kube.Gateways)
+	view.Warnings = append(view.Warnings, warnings...)
 	if err != nil {
 		if kube.IsNotFound(err) {
 			return []DiscoveryCandidate{}, nil
@@ -268,7 +304,7 @@ func (s *Service) gatewayCandidates(ctx context.Context, view *DiscoveryView) ([
 		return []DiscoveryCandidate{}, nil
 	}
 	existing := map[string]string{}
-	if rows, err := db.ListAgentgatewaySources(ctx, s.db); err == nil {
+	if rows, err := db.ListAgentgatewaySourcesByCluster(ctx, s.db, s.currentClusterID()); err == nil {
 		for _, row := range rows {
 			existing[row.Namespace+"/"+row.GatewayName] = row.ID
 		}
