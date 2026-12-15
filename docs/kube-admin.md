@@ -18,7 +18,7 @@ Kube Admin 是管理员控制台里的 Kubernetes 管理区（`/kube`），把**
 
 - **集群连接**：内置集群（Hub 所在集群的 ServiceAccount）加页面添加的外部集群；支持连接测试、命名空间 allowlist、凭据轮换与删除保护。
 - **自动发现**：按所选集群的发现命名空间列出 Service、kagent `Agent` CR 和 agentgateway `Gateway`，并读取集群级 `GatewayClass`，列出 kagent 与 agentgateway 候选，由管理员逐个确认关联。打开 kagent 关联概览时还会只读读取对应命名空间的 Deployment、HTTPRoute/Ingress 以展示 UI 信息。
-- **Kagent 关联**：关联归属于某个集群；同步使用该集群的 kube 客户端和关联的 `controller_url`。继续沿用现有 Agent 同步（自动创建/接管/缺失标记/ACL 默认权限）；概览只读展示 Kagent UI Service、就绪状态、路由、oauth2-proxy 和 Helm 管理信息。可设置 Hub 侧跳转地址 `console_url`，管理 `ModelConfig`、`RemoteMCPServer`、`EgressPolicy`。
+- **Kagent 关联**：关联归属于某个集群；同步使用该集群的 kube 客户端和关联的 `controller_url`。继续沿用现有 Agent 同步（自动创建/接管/缺失标记/ACL 默认权限）；概览只读展示 Kagent UI Service、就绪状态、路由、oauth2-proxy 和 Helm 管理信息。可设置 Hub 侧跳转地址 `console_url`，管理 `ModelConfig`、`RemoteMCPServer`、`EgressPolicy`；kagent 定时任务（Scheduled runs）为只读标签页（见第 4 节）。
 - **Agentgateway 关联**：以 Gateway 为锚点，管理 Models、Routers（HTTPRoute）、Rules（AgentgatewayPolicy）、vMCP（AgentgatewayBackend 的 `mcp`）。
 - **配置与密钥**：在当前集群的写入命名空间内管理 ConfigMap 和 Secret。Secret 只显示 key 名和类型，值只写不读。
 - **MCP 部署**：在当前集群的写入命名空间部署 Deployment + ClusterIP Service，预览资源后写入；不自动创建 HTTPRoute/vMCP、不修改 kagent Agent 绑定。
@@ -125,7 +125,7 @@ Kube Admin 是管理员控制台里的 Kubernetes 管理区（`/kube`），把**
 2. 等待自动发现完成，在 Kagent/Agentgateway 候选上点击“关联”。
    - **Kagent 关联**：内置集群使用自动发现并与当前 Service 一致的集群内 controller 地址（提交不一致的地址会被拒绝，需刷新发现结果）；**外部集群必须填写 Hub 可访问的 `controller_url`**（页面会预填发现的集群内 Service DNS 地址作为建议并给出警告，需管理员确认/修改）。该地址保存为关联的 `controller_url`，之后可在关联设置中修改。Hub 运行时仍需要网络可达该地址才能同步/对话；**只有 kubeconfig API 权限不等于 Hub 能访问 controller**。
    - **Agentgateway 关联**：选择 Gateway 后创建，服务端会当场校验 Gateway 与 GatewayClass。
-3. 进入关联工作区。kagent 工作区包含概览与 UI、Agents、Models、MCP 工具、Egress 策略；agentgateway 工作区包含 Models、Routers、Rules、vMCP。
+3. 进入关联工作区。kagent 工作区包含概览与 UI、Agents、Models、MCP 工具、Egress 策略、定时任务（只读）；agentgateway 工作区包含 Models、Routers、Rules、vMCP。
 4. 新建资源时填写名称和 **spec JSON**，先点击“校验 spec”让服务端执行 dry-run；校验通过后才允许应用。API 只接受各资源类型声明的 spec 字段，目标 kind/apiVersion、命名空间和 `parentRefs` 由服务端构造。
 5. 集群里已有的外部资源默认只读。编辑时勾选“确认接管”后才能写入；Helm/Argo/Flux 标记的对象拒绝接管。被接管的资源可由 Hub 编辑但不能由 Hub 删除。
 6. 删除关联只解除 Hub 关联，不删除集群资源、Agent、会话或 ACL。关联 ID 只在所属集群内有效：用另一个集群的路径读取/修改会得到 404；不同集群可以使用相同的关联名称和目标。
@@ -143,6 +143,13 @@ Kube Admin 是管理员控制台里的 Kubernetes 管理区（`/kube`），把**
 | `gateway.vmcps` | `AgentgatewayBackend`（`spec.mcp`） | static target 或 selector |
 
 `EgressPolicy` 使用 kagent API，因此由 kagent 关联管理；agentgateway 工作区的 Egress 标签页会跳转到 kagent 工作区。资源写入要求该关联命名空间位于当前集群的写入 allowlist 内。
+
+### kagent 定时任务（只读）
+
+- kagent 1.0 的定时任务（Scheduled runs，`ScheduledRunService`）保存在 kagent 自身的 PostgreSQL 中，不是 Kubernetes CR；Hub 无法通过 kube API 配置，工作区「定时任务（只读）」标签页只展示，不提供新建、编辑、暂停、触发或删除。
+- 读取使用关联的 `controller_url` 在 **kagent controller 同一 gRPC 端口**（通常 8083）调用 `kagent.api.v1.ScheduledRunService/ListScheduledRuns`；不额外要求 kube RBAC，但 Hub 必须能访问该 controller 地址，且关联必须存在（凭据之外再检查同集群作用域）。`controller_url` 必须是 http(s) origin 根地址，带路径/查询/片段的地址无法读取定时任务（400）；gRPC 的 https 校验使用系统根证书。配置与操作请在 Kagent UI 的 Schedules 页面（或 kagent gRPC API）完成。
+- Hub 不发送 `X-User-Id`、不伪造 kagent 用户。kagent 定时任务按创建者隔离：默认 `insecure` 模式下 Hub 读取 `admin@kagent.dev` 的定时任务；controller 开启认证/创建者校验时上游可能返回 401/403，页面显示 Hub 映射后的只读错误提示（不回显上游错误细节；上游细节仅截断后写入服务端 5xx 日志）。当前版本不支持时提示需要 kagent 1.0+。
+- 返回字段：`id, name, creator, agent_namespace, agent_name, schedule, time_zone, prompt, paused, execution_timeout_seconds`（0 表示 controller 未报告时使用其默认值）、`next_execution_time, created_at, updated_at, deleted_at`；列表按已删除最后、已启用优先、下次执行时间升序排序。Prompt 仅管理员可见（响应设 `Cache-Control: no-store`）。最多读取 10 页（每页 100 条），达到上限后返回已读取部分并设 `truncated=true`，页面提示列表已截断。
 
 ## 5. ConfigMap 与 Secret
 
@@ -170,7 +177,7 @@ Kube Admin 是管理员控制台里的 Kubernetes 管理区（`/kube`），把**
 - **浏览器侧**：Token/CA/kubeconfig 输入不会写入浏览器存储；密码框/文本框在提交后清空；页面不展示已保存凭据。
 - **审计**：集群连接的创建/更新/删除/测试（`kube.cluster.*`）、关联操作（`kube.association.*`）、资源预检/应用/接管/删除（`kube.resource.*`）、ConfigMap（`kube.configmap.*`）、Secret（`kube.secret.*`）与 MCP（`kube.mcp.*`）都会写审计；集群作用域内的操作会附带 `cluster_id`/`cluster_name`。集群更新只记录名称与 `credentials_rotated` 布尔值，不记录凭据内容；Secret 审计只记录命名空间、名称、类型与 key 名称（新增/删除的 key 名），不记录值。
 - **权限模型**：所有 Kube Admin 接口要求 `admin`；外部集群凭据本身是目标集群的高权限凭据，应使用最小权限的 ServiceAccount/用户并妥善保护 `APP_ENCRYPTION_KEY` 与数据库访问。
-- **不支持**：通用 Kubernetes 资源 YAML 编辑器（资源编辑使用受控 spec JSON）、Namespace/RBAC 创建、Pod exec/logs、MCP 商城、自动修改 Agent/vMCP 绑定、自动修改 Helm 管理的 Kagent UI Deployment/ConfigMap。仅支持受支持的 CRD 版本和上述受控字段。
+- **不支持**：通用 Kubernetes 资源 YAML 编辑器（资源编辑使用受控 spec JSON）、Namespace/RBAC 创建、Pod exec/logs、MCP 商城、自动修改 Agent/vMCP 绑定、自动修改 Helm 管理的 Kagent UI Deployment/ConfigMap、kagent 定时任务的创建/修改/暂停/触发/删除（只读展示）。仅支持受支持的 CRD 版本和上述受控字段。
 - **关联创建不做 controller 连通性探测**：外部集群的 `controller_url` 在保存时只校验 http(s) 绝对地址；是否可达由后续同步/对话体现（Controller 不可达通常表现为 Agent 卡片刷新失败、同步 `errors`/Agent `status=error`）。Kubeconfig API 可达不代表 kagent Controller 可达。
 - **旧接口兼容**：除连接管理路由 `/api/kube/clusters*` 外，未带集群作用域的工作区 `/api/kube/*` 与 `/api/kagent/sources*` 仅作为兼容别名，固定绑定内置 `incluster` 连接；外部集群的工作区操作必须使用 `/api/kube/clusters/{clusterId}/...`（`/api/kagent/config` 只返回内置引导默认值）。
 
@@ -189,6 +196,7 @@ Kube Admin 是管理员控制台里的 Kubernetes 管理区（`/kube`），把**
 | 修改 `KUBE_*` 环境变量后内置集群命名空间没变化 | 预期行为：变量只在首次启动时一次性导入；请在 `/kube/clusters` 编辑内置集群 |
 | 资源保存 409 | 对象已被其他操作修改（`resourceVersion` 不匹配）、不由 Hub 管理需确认接管、或由 Helm/Argo/Flux 管理拒绝接管；刷新后重试 |
 | 同步或资源请求 502 | Hub 到集群 API 或 kagent Controller 的上游请求失败；查看 `status_detail`、集群可达性与网络策略 |
+| 定时任务标签页报 502 / 不支持 / 拒绝访问 | Hub 到 controller 的 gRPC 接口（与 A2A 同端口）不可达、kagent 版本低于 1.0，或 controller 开启认证/创建者校验；确认 `controller_url` 为 Hub 可达地址，且 Hub 网络可访问该端口的 h2c/TLS gRPC。定时任务只读，配置请到 Kagent UI 的 Schedules 页面 |
 | 旧 `/api/kube/*`、`/api/kagent/*` 看不到外部集群的数据 | 兼容接口固定绑定内置集群；改用 `/api/kube/clusters/{clusterId}/...` 或 Kube Admin 页面 |
 
 ## 9. 接口总览
@@ -208,7 +216,7 @@ Kube Admin 是管理员控制台里的 Kubernetes 管理区（`/kube`），把**
 集群作用域接口（`/api/kube/clusters/{clusterId}` + 后缀；兼容别名 `/api/kube` + 后缀绑定内置集群）：
 
 - `GET /overview`（返回 `cluster_id,cluster_name,auth_type,built_in,available,availability_error,can_write,write_namespaces,discovery_namespaces`；兼容旧客户端的 `in_cluster` 字段保留，当前与 `available` 同值）、`GET /discovery`
-- `GET/POST /associations`、`GET/PATCH/DELETE /associations/{kind}/{id}`、`POST /associations/{kind}/{id}/sync`
+- `GET/POST /associations`、`GET/PATCH/DELETE /associations/{kind}/{id}`、`POST /associations/{kind}/{id}/sync`、`GET /associations/{kind}/{id}/scheduled-runs`（仅 kagent，只读）
 - `GET /catalog/{type}`、`GET /resources/{type}?association=`、`GET|PUT|DELETE /resources/{type}/{namespace}/{name}`、`POST /resources/{type}/preview`
 - `GET/POST /configmaps`、`GET/PUT/DELETE /configmaps/{namespace}/{name}`、`POST /configmaps/preview`
 - `GET/POST /secrets`、`GET /secrets/{namespace}/{name}/keys`、`PATCH|DELETE /secrets/{namespace}/{name}`

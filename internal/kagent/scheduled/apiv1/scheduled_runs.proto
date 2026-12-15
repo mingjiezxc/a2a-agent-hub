@@ -1,0 +1,74 @@
+// Client-side wire definitions for kagent's ScheduledRunService.
+//
+// kagent 1.0 stores scheduled runs in its own database (not as Kubernetes
+// resources) and serves them over the controller's gRPC API. The hub only
+// reads schedules for the read-only Kube Admin view, so this file contains
+// just the ListScheduledRuns RPC and the fields it returns. Field numbers
+// follow upstream proto/kagent/api/v1/scheduled_runs.proto; keep them in
+// sync when regenerating.
+//
+// Regenerate from the repository root with:
+//   protoc -I . --go_out=. --go_opt=module=github.com/mingjiezxc/a2a-agent-hub \
+//     --go-grpc_out=. --go-grpc_opt=module=github.com/mingjiezxc/a2a-agent-hub \
+//     internal/kagent/scheduled/apiv1/scheduled_runs.proto
+
+syntax = "proto3";
+
+package kagent.api.v1;
+
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/mingjiezxc/a2a-agent-hub/internal/kagent/scheduled/apiv1;apiv1";
+
+message ResourceReference {
+  string namespace = 1;
+  string name = 2;
+}
+
+message PageRequest {
+  int32 limit = 1;
+  string page_token = 2;
+}
+
+message PageResponse {
+  string next_page_token = 1;
+}
+
+message ScheduledRunConfig {
+  string name = 1;
+  string schedule = 2;
+  string time_zone = 3;
+  string prompt = 4;
+  bool paused = 5;
+  google.protobuf.Duration execution_timeout = 6;
+}
+
+message ScheduledRun {
+  string id = 1;
+  string creator = 2;
+  // Fields 3 and 4 belonged to the legacy harness/agent_template API and are
+  // reserved upstream; never reuse them in this mirror.
+  reserved 3, 4;
+  reserved "harness", "agent_template";
+  ResourceReference agent = 11;
+  ScheduledRunConfig config = 5;
+  string etag = 6;
+  google.protobuf.Timestamp next_execution_time = 7;
+  google.protobuf.Timestamp created_at = 8;
+  google.protobuf.Timestamp updated_at = 9;
+  google.protobuf.Timestamp deleted_at = 10;
+}
+
+message ListScheduledRunsRequest {
+  PageRequest page = 1;
+}
+
+message ListScheduledRunsResponse {
+  repeated ScheduledRun scheduled_runs = 1;
+  PageResponse page = 2;
+}
+
+service ScheduledRunService {
+  rpc ListScheduledRuns(ListScheduledRunsRequest) returns (ListScheduledRunsResponse);
+}

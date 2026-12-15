@@ -994,3 +994,25 @@ ConfigMap 与 key-only Secret 管理、按 allowlist 命名空间部署 MCP Depl
 | 公网/内网入口 | `http://10.82.57.49:30094/api/auth/config` → `ff41913`；`/healthz`、`/readyz` 200；`/kube/clusters` 200 且前端含“集群连接/添加集群/API + Token”；`/api/kube/overview`、`/api/kube/clusters` 未登录 401 |
 | 页面化命名空间 | 生产 ConfigMap 未设置 `KUBE_*` 变量；内置集群命名空间为空（默认只读），发现/写入范围在 `/kube/clusters` 页面配置后即时生效 |
 | 回滚 | 上一镜像 `25d24f0` 仍在 ops registry；迁移 0007/0008 为新增表/列/索引变更，回滚镜像前按备份评估（0008 会改变旧关联唯一索引） |
+
+## Kagent 定时任务只读视图 (2026-12-15)
+
+结论：kagent 1.0 的定时任务（Scheduled runs）保存在 kagent 自身 PostgreSQL 中，只通过
+controller gRPC `kagent.api.v1.ScheduledRunService` 暴露，不是 Kubernetes CR；Hub 无法通过
+Kube Admin 的 kube API 配置。按要求在 kagent 关联工作区新增「定时任务（只读）」标签页：
+新增最小 proto/gRPC 客户端 `internal/kagent/scheduled`（只调用 `ListScheduledRuns`）与
+`GET /api/kube/clusters/{clusterId}/associations/{kind}/{id}/scheduled-runs`（仅 kagent，
+admin + 集群作用域，`Cache-Control: no-store`，`controller_url` 必须是 http(s) origin，最多
+10 页 × 100 条并返回 `truncated`），不创建/修改/暂停/触发/删除，不发送 `X-User-Id`；前端展示
+名称/Agent/cron/时区/状态/下次执行/创建者/可展开 Prompt，并含空态、错误态与截断提示。配置仍在
+Kagent UI 的 Schedules 页面完成。
+
+| check | evidence |
+|---|---|
+| 实测协议 | .102 `kagent-controller` 1.0.1（`ghcr.io/kagent-dev/kagent/controller:1.0.1`，端口 8083）经 ssh 本地转发运行新客户端 `List`：`runs=0` 成功；`kagent.scheduled_run` 当前 0 行，未写入数据 |
+| Go | `go test -race -count=1 ./...` 全包通过；`go build ./cmd/server` 通过；`make lint`（gofmt + go vet）干净 |
+| 前端 | `pnpm lint`、`pnpm typecheck`、`pnpm build` 通过；Vitest **25 files / 115 tests passed**（新增定时任务只读/错误/空态/状态测试） |
+| 隔离与安全 | 测试覆盖 admin 鉴权、跨集群 404 且不触达 controller、非 kagent kind/缺失关联 404、无效或缺失 controller_url 400、上游 502 映射且不回显原始错误、no-store、不发送 X-User-Id、分页截断 `truncated`；Prompt 仅管理员可见并用原生 details 展开 |
+| 评审 | 独立子代理只读审查无阻塞问题；已处理 findings：响应 no-store、拒绝带路径/查询/片段的 controller_url、分页超限返回 partial+truncated、上游错误清洗截断、Prompt 可展开、补齐测试与文档；每请求短连接为有意选择（避免缓存 controller 目标/集群删除后的连接，已注释） |
+| OCR | 最终 `ocr review` session `950d6211-4387-4d06-bdd6-e3045d54cc89`：9 files reviewed，0 comments，exit 0；工具告警 `file_read failed: internal/apperr/error.go` 是 OCR 猜测的路径（实际文件为 `internal/apperr/apperr.go`），非代码 finding。前一轮 session `4de4a5c8-969e-43d9-a30a-f759f8605c44` 的 3 条 low（空 namespace 拼接、execution_timeout 合成默认值、连接复用）已修复或说明；更早的 nested ternary 与 proto 3/4 reserved 也已修复 |
+| 未部署 / 未重跑 | 本次未构建或发布镜像，未改 .102/.49 运行实例；浏览器 E2E 未重跑（新增标签页由 Vitest 与 Go 端点测试覆盖） |

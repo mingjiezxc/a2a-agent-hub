@@ -3,7 +3,7 @@
 > Kube Admin 将多集群连接、kagent 与 agentgateway 关联、ConfigMap/Secret 和 MCP 部署统一在 `/kube`。kagent 自动发现、关联设置与资源管理见 [kube-admin.md](kube-admin.md)；旧的 `/api/kagent` 接口和 `/kagent` 路径继续兼容（页面重定向到 `/kube`）。
 
 控制台可以在 **Kube Admin** 中为所选集群自动发现并关联一个 **kagent 目录**：Hub 通过该集群连接解析出的 kube 客户端只读发现 `Agent` /
-`AgentTemplate` / `ModelConfig` / `RemoteMCPServer`，自动注册或接管对应 Agent，并把 kagent 侧信息展示在 Agent 详情页。内置集群使用 Hub Pod 的 ServiceAccount；外部集群使用页面保存的加密 kubeconfig / API Token 凭据。Kube Admin 还提供 kagent 的 UI 只读信息、console_url、Models/Tools/Egress 配置；旧 `/api/kagent/sources*` 管理接口仅作为兼容别名绑定内置集群（`/api/kagent/config` 仍返回内置引导默认值）。
+`AgentTemplate` / `ModelConfig` / `RemoteMCPServer`，自动注册或接管对应 Agent，并把 kagent 侧信息展示在 Agent 详情页。内置集群使用 Hub Pod 的 ServiceAccount；外部集群使用页面保存的加密 kubeconfig / API Token 凭据。Kube Admin 还提供 kagent 的 UI 只读信息、console_url、Models/Tools/Egress 配置和定时任务（Scheduled runs）只读视图；旧 `/api/kagent/sources*` 管理接口仅作为兼容别名绑定内置集群（`/api/kagent/config` 仍返回内置引导默认值）。
 
 ## 1. 关联属于集群，Controller 必须 Hub 可达
 
@@ -106,7 +106,9 @@ Agent 保留自己的 ACL，重新同步不会覆盖人工策略。默认受限�
   用量与 OTLP 前 Hub 会按同一任务的前序轮次做差，避免重复计数。
 - 管理员「Kube Admin」关联工作区：Ready 条件、期望/成功 revision、workload image、模型、
   MCP Server（URL/协议/Accepted/已发现工具数/工具选择/审批）、子 Agent、
-  技能（OCI/Git）、Harness、controller warnings。
+  技能（OCI/Git）、Harness、controller warnings；「定时任务（只读）」通过 controller gRPC
+  `ScheduledRunService/ListScheduledRuns` 展示 kagent 1.0 保存在数据库中的定时任务
+  （名字、Agent、cron/时区、启用/暂停/已删除、下次执行、创建者、Prompt），不提供写操作。
 - **不展示**：systemPrompt、环境变量、headers、Secret 引用、输出 schema。
 
 ## 6. 安全边界
@@ -147,6 +149,7 @@ Agent 保留自己的 ACL，重新同步不会覆盖人工策略。默认受限�
 
 - 一个来源对应一个 namespace 和一个集群；多集群通过添加多个集群连接并分别创建关联实现，不会自动跨集群汇总发现；单个来源内的多 namespace 需要后续扩展。
 - 只读：创建/更新/停用 kagent Agent 不在本功能内。
+- 只读：kagent 定时任务（Scheduled runs）由 kagent 数据库承载，不属于 Kubernetes 资源；Kube Admin 只通过 controller gRPC 读取，创建/修改/暂停/触发/删除请在 Kagent UI 的 Schedules 页面完成。Hub 不转发或伪造 kagent 用户身份（`X-User-Id`），默认 `insecure` 模式下读取 `admin@kagent.dev` 的定时任务；controller 开启认证或创建者权限时可能拒绝读取。
 - 上游删除不会级联删除 Hub Agent（为了保留会话/审计）。
 - 内置集群只支持 in-cluster ServiceAccount；外部集群通过 Kube Admin 集群连接支持 kubeconfig（静态 Token 或客户端证书）与 API Server + Token。
 - Controller 的连通性由 Hub 与目标集群网络决定；关联创建不探测、不自动修复网络策略。

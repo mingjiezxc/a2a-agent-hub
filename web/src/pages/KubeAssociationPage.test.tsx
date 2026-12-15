@@ -8,7 +8,12 @@ import {
   renderKubePage,
 } from '../test/kube-harness'
 
-function stubAssociationApi(options: { onPatch?: (body: Record<string, unknown>) => Response } = {}) {
+function stubAssociationApi(
+  options: {
+    onPatch?: (body: Record<string, unknown>) => Response
+    scheduledRuns?: () => Response
+  } = {},
+) {
   const cluster = makeExternalCluster({
     id: 'kcl_ext',
     name: '生产集群',
@@ -28,6 +33,67 @@ function stubAssociationApi(options: { onPatch?: (body: Record<string, unknown>)
     if (method === 'GET' && url.endsWith('/api/kube/clusters')) return jsonResponse([cluster])
     if (method === 'GET' && url.includes('/api/kube/clusters/kcl_ext/overview')) {
       return jsonResponse(makeOverview(cluster))
+    }
+    if (
+      method === 'GET' &&
+      url.includes('/api/kube/clusters/kcl_ext/associations/kagent/src_1/scheduled-runs')
+    ) {
+      if (options.scheduledRuns) return options.scheduledRuns()
+      return jsonResponse({
+        runs: [
+          {
+            id: 'run_1',
+            name: 'Daily check',
+            creator: 'admin@kagent.dev',
+            agent_namespace: 'kagent',
+            agent_name: 'alpha',
+            schedule: '0 9 * * *',
+            time_zone: 'Asia/Shanghai',
+            prompt: 'check pods',
+            paused: false,
+            execution_timeout_seconds: 900,
+            next_execution_time: '2026-12-16T01:00:00.000Z',
+            created_at: '2026-12-15T00:00:00.000Z',
+            updated_at: '2026-12-15T00:00:00.000Z',
+            deleted_at: null,
+          },
+          {
+            id: 'run_2',
+            name: 'Paused check',
+            creator: 'admin@kagent.dev',
+            agent_namespace: 'kagent',
+            agent_name: 'beta',
+            schedule: '0 8 * * *',
+            time_zone: 'UTC',
+            prompt: 'second prompt',
+            paused: true,
+            execution_timeout_seconds: 900,
+            next_execution_time: null,
+            created_at: '2026-12-15T00:00:00.000Z',
+            updated_at: '2026-12-15T00:00:00.000Z',
+            deleted_at: null,
+          },
+          {
+            id: 'run_3',
+            name: 'Deleted check',
+            creator: 'admin@kagent.dev',
+            agent_namespace: 'kagent',
+            agent_name: 'gamma',
+            schedule: '0 7 * * *',
+            time_zone: 'UTC',
+            prompt: 'removed prompt',
+            paused: false,
+            execution_timeout_seconds: 900,
+            next_execution_time: null,
+            created_at: '2026-12-15T00:00:00.000Z',
+            updated_at: '2026-12-15T00:00:00.000Z',
+            deleted_at: '2026-12-14T00:00:00.000Z',
+          },
+        ],
+        read_only: true,
+        truncated: false,
+        note: 'kagent 定时任务仅只读展示，请在 Kagent UI 的 Schedules 页面配置。',
+      })
     }
     if (
       method === 'GET' &&
@@ -134,5 +200,78 @@ describe('KubeAssociationPage', () => {
     expect(
       mock.mock.calls.some(([input]) => urlOf(input) === '/api/kube/catalog/kagent.models'),
     ).toBe(false)
+  })
+
+  it('shows kagent scheduled runs as a read-only, cluster-scoped list', async () => {
+    const mock = stubAssociationApi()
+    renderKubePage('/kube/associations/kagent/src_1?cluster=kcl_ext')
+
+    await screen.findByRole('heading', { name: /kagent-kagent/ })
+    fireEvent.click(screen.getByRole('button', { name: '定时任务（只读）' }))
+
+    expect(await screen.findByText('Daily check')).toBeDefined()
+    expect(screen.getByText('kagent/alpha')).toBeDefined()
+    expect(screen.getByText('0 9 * * *')).toBeDefined()
+    expect(screen.getByText('已启用')).toBeDefined()
+    expect(screen.getByText('已暂停')).toBeDefined()
+    expect(screen.getByText('已删除')).toBeDefined()
+    expect(screen.getByText('Paused check')).toBeDefined()
+    expect(
+      screen.getByText('kagent 定时任务仅只读展示，请在 Kagent UI 的 Schedules 页面配置。'),
+    ).toBeDefined()
+    expect(screen.queryByRole('button', { name: /新建|编辑|删除|暂停|触发|运行/ })).toBeNull()
+    await waitFor(() => {
+      const scheduledCalls = mock.mock.calls.filter(([input]) =>
+        urlOf(input).includes(
+          '/api/kube/clusters/kcl_ext/associations/kagent/src_1/scheduled-runs',
+        ),
+      )
+      expect(scheduledCalls.length).toBeGreaterThan(0)
+      expect(
+        scheduledCalls.every(([, init]) => (init?.method ?? 'GET') === 'GET'),
+      ).toBe(true)
+    })
+    expect(
+      mock.mock.calls.some(([input]) =>
+        urlOf(input).includes('/api/kube/associations/kagent/src_1/scheduled-runs'),
+      ),
+    ).toBe(false)
+  })
+
+  it('explains when the kagent controller cannot list schedules', async () => {
+    stubAssociationApi({
+      scheduledRuns: () =>
+        jsonResponse(null, 502, {
+          code: 1006,
+          message: '当前 kagent 版本不支持读取定时任务（需要 kagent 1.0+）',
+        }),
+    })
+    renderKubePage('/kube/associations/kagent/src_1?cluster=kcl_ext')
+
+    await screen.findByRole('heading', { name: /kagent-kagent/ })
+    fireEvent.click(screen.getByRole('button', { name: '定时任务（只读）' }))
+
+    expect(
+      await screen.findByText('当前 kagent 版本不支持读取定时任务（需要 kagent 1.0+）'),
+    ).toBeDefined()
+    expect(screen.getByText('只读')).toBeDefined()
+  })
+
+  it('shows an empty state when kagent has no schedules', async () => {
+    stubAssociationApi({
+      scheduledRuns: () =>
+        jsonResponse({
+          runs: [],
+          read_only: true,
+          truncated: false,
+          note: 'kagent 定时任务仅只读展示，请在 Kagent UI 的 Schedules 页面配置。',
+        }),
+    })
+    renderKubePage('/kube/associations/kagent/src_1?cluster=kcl_ext')
+
+    await screen.findByRole('heading', { name: /kagent-kagent/ })
+    fireEvent.click(screen.getByRole('button', { name: '定时任务（只读）' }))
+
+    expect(await screen.findByText('暂无定时任务')).toBeDefined()
   })
 })

@@ -11,6 +11,8 @@ export const queryKeys = {
   kubeAssociations: (clusterId: string) => ['kube', clusterId, 'associations'] as const,
   kubeAssociation: (clusterId: string, kind: string, id: string) =>
     ['kube', clusterId, 'associations', kind, id] as const,
+  kubeScheduledRuns: (clusterId: string, associationId: string) =>
+    ['kube', clusterId, 'associations', 'kagent', associationId, 'scheduled-runs'] as const,
   kubeCatalog: (clusterId: string, type: string) => ['kube', clusterId, 'catalog', type] as const,
   kubeResources: (clusterId: string, type: string, association: string) =>
     ['kube', clusterId, 'resources', type, association] as const,

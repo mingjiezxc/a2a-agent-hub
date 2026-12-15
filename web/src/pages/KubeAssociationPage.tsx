@@ -26,6 +26,7 @@ import { KeyValue, TableWrap } from '../components/ui/Surface'
 import { SwitchField } from '../components/ui/Switch'
 import { useToast } from '../components/ui/Toast'
 import { ResourceTab } from '../components/kube/ResourceTab'
+import { ScheduledRunsTab } from '../components/kube/ScheduledRunsTab'
 import { useKubeClusterPage } from '../components/kube/KubeClusterContext'
 
 export default function KubeAssociationPage() {
@@ -125,6 +126,7 @@ function AssociationWorkspace({ kind, id }: { kind: string; id: string }) {
           { key: 'models', label: 'Models' },
           { key: 'tools', label: 'MCP 工具' },
           { key: 'egress', label: 'Egress 策略' },
+          { key: 'scheduled-runs', label: '定时任务（只读）' },
           { key: 'settings', label: '设置' },
         ]
       : [
@@ -283,6 +285,14 @@ function AssociationWorkspace({ kind, id }: { kind: string; id: string }) {
           canWrite={canWriteNamespace}
         />
       ) : null}
+      {tab === 'scheduled-runs' && kind === 'kagent' ? (
+        <ScheduledRunsTab
+          clusterId={clusterId}
+          associationId={assoc.id}
+          consoleUrl={assoc.console_url || detail.kagent_ui?.external_url || ''}
+        />
+      ) : null}
+
       {tab === 'egress' && kind === 'kagent' ? (
         <ResourceTab
           clusterId={clusterId}

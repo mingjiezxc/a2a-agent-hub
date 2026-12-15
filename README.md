@@ -41,7 +41,9 @@ MCP clients ──┘        │                  └─ upstream MCP tools
   URL). Deleting an upstream Agent marks the hub row `missing` without deleting
   its conversations/ACL. Each source has a **default access mode**
   (`restricted` by default, or `open`) applied to newly discovered agents only;
-  existing/adopted agents keep their manual ACL.
+  existing/adopted agents keep their manual ACL. kagent 1.0 scheduled runs are
+  shown read-only in the association workspace via the controller gRPC API;
+  create/edit/pause/trigger/delete stay in the kagent UI.
 - **Streaming chat** — web SSE chat with status, deltas, artifacts, tool calls,
   token usage, cancellation, history, and `INPUT_REQUIRED` continuation.
 - **Per-agent access control** — each agent is `open` (everyone, deny list

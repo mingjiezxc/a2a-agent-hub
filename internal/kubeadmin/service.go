@@ -21,6 +21,7 @@ import (
 	"github.com/mingjiezxc/a2a-agent-hub/internal/domain"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/httpx"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/kagent"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/kagent/scheduled"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/kube"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/kubecluster"
 )
@@ -44,6 +45,7 @@ type Service struct {
 	cfg      *config.Config
 	log      *slog.Logger
 	now      func() time.Time
+	sched    *scheduled.Client
 
 	// The fields below describe the cluster scope of one Service value. The
 	// root Service used for cluster CRUD has no scope; handler wrappers clone it
@@ -74,6 +76,7 @@ func NewService(d Deps) *Service {
 		cfg:      d.Config,
 		log:      log,
 		now:      time.Now,
+		sched:    scheduled.NewClient(),
 		writeNS:  map[string]bool{},
 	}
 	return s

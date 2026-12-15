@@ -36,6 +36,7 @@ func (s *Service) Register(mux *http.ServeMux) {
 		{"PATCH", "/associations/{kind}/{id}", (*Service).handleAssociationUpdate, false},
 		{"DELETE", "/associations/{kind}/{id}", (*Service).handleAssociationDelete, false},
 		{"POST", "/associations/{kind}/{id}/sync", (*Service).handleAssociationSync, false},
+		{"GET", "/associations/{kind}/{id}/scheduled-runs", (*Service).handleKagentScheduledRuns, true},
 		{"GET", "/resources/{type}", (*Service).handleResourceList, false},
 		{"GET", "/catalog/{type}", (*Service).handleCatalog, false},
 		{"POST", "/resources/{type}/preview", (*Service).handleResourcePreview, false},

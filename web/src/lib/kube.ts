@@ -161,6 +161,32 @@ export type AssociationDetail = z.infer<typeof associationDetailSchema>
 
 export const associationListSchema = z.array(associationSchema)
 
+export const kagentScheduledRunSchema = z.object({
+  id: text,
+  name: text,
+  creator: optionalText,
+  agent_namespace: text,
+  agent_name: text,
+  schedule: text,
+  time_zone: text,
+  prompt: text,
+  paused: bool,
+  execution_timeout_seconds: num,
+  next_execution_time: nullableTimestamp,
+  created_at: nullableTimestamp,
+  updated_at: nullableTimestamp,
+  deleted_at: nullableTimestamp,
+})
+export type KagentScheduledRun = z.infer<typeof kagentScheduledRunSchema>
+
+export const kagentScheduledRunsSchema = z.object({
+  runs: z.array(kagentScheduledRunSchema).default([]),
+  read_only: bool,
+  note: text,
+  truncated: bool,
+})
+export type KagentScheduledRuns = z.infer<typeof kagentScheduledRunsSchema>
+
 export const catalogEntrySchema = z.object({
   type: text,
   label: text,
