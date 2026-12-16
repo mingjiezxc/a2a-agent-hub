@@ -25,6 +25,16 @@ import { EmptyState, ErrorState, InlineAlert, Skeleton } from '../components/ui/
 import { TableWrap } from '../components/ui/Surface'
 import { useToast } from '../components/ui/Toast'
 import { useKubeClusterPage } from '../components/kube/KubeClusterContext'
+import {
+  MCPReferenceKeyCombobox,
+  MCPReferenceNameCombobox,
+  MCPSecretNamesInput,
+} from '../components/kube/McpReferencePicker'
+import {
+  useMCPReferenceCatalog,
+  type MCPReferenceCatalog,
+  type MCPReferenceKind,
+} from '../components/kube/useMcpReferenceCatalog'
 
 export default function KubeMcpPage() {
   const queryClient = useQueryClient()
@@ -299,11 +309,9 @@ function MCPEditorForm({
   const queryClient = useQueryClient()
   const { notify } = useToast()
   const [input, setInput] = useState<MCPInput>(() => detail?.spec ?? emptyInput(namespace))
-  const [pullSecretsText, setPullSecretsText] = useState(() =>
-    (detail?.spec.image_pull_secrets ?? []).join(', '),
-  )
   const [preview, setPreview] = useState<unknown[] | null>(null)
   const [error, setError] = useState('')
+  const references = useMCPReferenceCatalog(clusterId, input.namespace)
 
   const templatesQuery = useQuery({
     queryKey: queryKeys.kubeMcpTemplates,
@@ -386,6 +394,11 @@ function MCPEditorForm({
       size="xl"
       footer={
         <>
+          {preview ? (
+            <span role="status" className="mr-auto">
+              <Badge variant="success">预览通过</Badge>
+            </span>
+          ) : null}
           <Button variant="ghost" disabled={saveMutation.isPending} onClick={onClose}>取消</Button>
           <Button variant="secondary" loading={previewMutation.isPending} onClick={() => previewMutation.mutate()}>
             预览资源
@@ -484,20 +497,18 @@ function MCPEditorForm({
               onChange={(event) => update({ replicas: Number(event.target.value) || 1 })}
             />
           </Field>
-          <Field label="imagePullSecrets" htmlFor="mcp-pull-secrets" hint="逗号分隔已有 Secret 名称；只引用，不读取值。">
-            <Input
+          <Field
+            label="imagePullSecrets"
+            htmlFor="mcp-pull-secrets"
+            hint="候选来自当前命名空间的 Secret；可选择或输入名称后添加。只引用，不读取值。"
+          >
+            <MCPSecretNamesInput
               id="mcp-pull-secrets"
-              value={pullSecretsText}
-              onChange={(event) => {
-                const nextText = event.target.value
-                setPullSecretsText(nextText)
-                update({
-                  image_pull_secrets: nextText
-                    .split(',')
-                    .map((item) => item.trim())
-                    .filter(Boolean),
-                })
-              }}
+              ariaLabel="imagePullSecrets"
+              placeholder="输入或选择 Secret 名称"
+              value={input.image_pull_secrets}
+              onChange={(image_pull_secrets) => update({ image_pull_secrets })}
+              catalog={references}
             />
           </Field>
         </div>
@@ -522,7 +533,7 @@ function MCPEditorForm({
         </div>
 
         <p className="text-xs text-muted">
-          需要新的 ConfigMap 或 Secret？先到{' '}
+          引用字段会给出当前命名空间中的 ConfigMap/Secret 候选，也可以直接输入尚未列出的名称和 key。需要新的资源？可先到{' '}
           <Link
             to={{
               pathname: '/kube/config',
@@ -533,11 +544,12 @@ function MCPEditorForm({
           >
             配置与密钥
           </Link>{' '}
-          创建，再回来填写引用；Secret 值不会回显。
+          创建；Secret 只显示名称和 key，值不会回显。
         </p>
 
         <ResourceList
           title="环境变量"
+          addLabel="添加环境变量"
           onAdd={() =>
             update({
               env: [
@@ -552,6 +564,9 @@ function MCPEditorForm({
               key={index}
               index={index}
               entry={entry}
+              clusterId={clusterId}
+              namespace={input.namespace}
+              catalog={references}
               onChange={(next) => update({ env: input.env.map((item, i) => (i === index ? next : item)) })}
               onRemove={() => update({ env: input.env.filter((_, i) => i !== index) })}
             />
@@ -560,6 +575,7 @@ function MCPEditorForm({
 
         <ResourceList
           title="只读文件挂载"
+          addLabel="添加只读文件挂载"
           onAdd={() => update({ file_mounts: [...input.file_mounts, { kind: 'configmap', name: '', key: '', mount_path: '' }] })}
         >
           {input.file_mounts.map((mount, index) => (
@@ -567,6 +583,9 @@ function MCPEditorForm({
               key={index}
               index={index}
               mount={mount}
+              clusterId={clusterId}
+              namespace={input.namespace}
+              catalog={references}
               onChange={(next) => update({ file_mounts: input.file_mounts.map((item, i) => (i === index ? next : item)) })}
               onRemove={() => update({ file_mounts: input.file_mounts.filter((_, i) => i !== index) })}
             />
@@ -574,7 +593,7 @@ function MCPEditorForm({
         </ResourceList>
 
         {preview ? (
-          <details open className="rounded-lg border border-line bg-surface-muted/40 px-3 py-2">
+          <details className="rounded-lg border border-line bg-surface-muted/40 px-3 py-2">
             <summary className="cursor-pointer text-xs font-semibold text-ink">预览资源（服务端 dry-run 通过）</summary>
             <pre className="scroll-elegant mt-2 max-h-72 overflow-auto whitespace-pre-wrap break-all font-mono text-[11px] text-muted">
               {JSON.stringify(preview, null, 2)}
@@ -588,10 +607,12 @@ function MCPEditorForm({
 
 function ResourceList({
   title,
+  addLabel,
   onAdd,
   children,
 }: {
   title: string
+  addLabel: string
   onAdd: () => void
   children: ReactNode
 }) {
@@ -599,7 +620,7 @@ function ResourceList({
     <div className="space-y-2 rounded-lg border border-line p-3">
       <div className="flex items-center justify-between">
         <p className="text-xs font-semibold text-ink">{title}</p>
-        <Button size="sm" variant="ghost" onClick={onAdd}>
+        <Button size="sm" variant="ghost" aria-label={addLabel} onClick={onAdd}>
           <Plus aria-hidden className="h-3.5 w-3.5" />
           添加
         </Button>
@@ -618,17 +639,23 @@ function envKind(entry: MCPEnv): 'literal' | 'configmap' | 'secret' {
 function EnvRow({
   index,
   entry,
+  clusterId,
+  namespace,
+  catalog,
   onChange,
   onRemove,
 }: {
   index: number
   entry: MCPEnv
+  clusterId: string
+  namespace: string
+  catalog: MCPReferenceCatalog
   onChange: (next: MCPEnv) => void
   onRemove: () => void
 }) {
   const kind = (entry.kind || envKind(entry)) as 'literal' | 'configmap' | 'secret'
   return (
-    <div className="grid gap-2 rounded-lg border border-line p-2 sm:grid-cols-[minmax(0,150px)_minmax(0,130px)_minmax(0,1fr)_auto]">
+    <div className="grid items-start gap-2 rounded-lg border border-line p-2 sm:grid-cols-[minmax(0,150px)_minmax(0,130px)_minmax(0,1fr)_auto]">
       <Input
         aria-label={`环境变量名 ${index + 1}`}
         placeholder="ENV_NAME"
@@ -652,8 +679,8 @@ function EnvRow({
         }}
         options={[
           { value: 'literal', label: '字面量' },
-          { value: 'configmap', label: 'ConfigMap key' },
-          { value: 'secret', label: 'Secret key' },
+          { value: 'configmap', label: 'ConfigMap' },
+          { value: 'secret', label: 'Secret' },
         ]}
       />
       {kind === 'literal' ? (
@@ -665,32 +692,59 @@ function EnvRow({
         />
       ) : kind === 'configmap' ? (
         <div className="grid grid-cols-2 gap-2">
-          <Input
-            aria-label={`ConfigMap 名称 ${index + 1}`}
+          <MCPReferenceNameCombobox
+            ariaLabel={`ConfigMap 名称 ${index + 1}`}
+            kind="configmap"
             placeholder="ConfigMap"
             value={entry.config_map_name}
-            onChange={(event) => onChange({ ...entry, config_map_name: event.target.value })}
+            onChange={(config_map_name) =>
+              onChange({
+                ...entry,
+                kind: 'configmap',
+                config_map_name,
+                config_map_key:
+                  config_map_name === entry.config_map_name ? entry.config_map_key : '',
+              })
+            }
+            catalog={catalog}
           />
-          <Input
-            aria-label={`ConfigMap key ${index + 1}`}
+          <MCPReferenceKeyCombobox
+            ariaLabel={`ConfigMap key ${index + 1}`}
+            clusterId={clusterId}
+            namespace={namespace}
+            kind="configmap"
+            name={entry.config_map_name}
             placeholder="key"
             value={entry.config_map_key}
-            onChange={(event) => onChange({ ...entry, config_map_key: event.target.value })}
+            onChange={(config_map_key) => onChange({ ...entry, config_map_key })}
           />
         </div>
       ) : (
         <div className="grid grid-cols-2 gap-2">
-          <Input
-            aria-label={`Secret 名称 ${index + 1}`}
+          <MCPReferenceNameCombobox
+            ariaLabel={`Secret 名称 ${index + 1}`}
+            kind="secret"
             placeholder="Secret"
             value={entry.secret_name}
-            onChange={(event) => onChange({ ...entry, secret_name: event.target.value })}
+            onChange={(secret_name) =>
+              onChange({
+                ...entry,
+                kind: 'secret',
+                secret_name,
+                secret_key: secret_name === entry.secret_name ? entry.secret_key : '',
+              })
+            }
+            catalog={catalog}
           />
-          <Input
-            aria-label={`Secret key ${index + 1}`}
+          <MCPReferenceKeyCombobox
+            ariaLabel={`Secret key ${index + 1}`}
+            clusterId={clusterId}
+            namespace={namespace}
+            kind="secret"
+            name={entry.secret_name}
             placeholder="key"
             value={entry.secret_key}
-            onChange={(event) => onChange({ ...entry, secret_key: event.target.value })}
+            onChange={(secret_key) => onChange({ ...entry, secret_key })}
           />
         </div>
       )}
@@ -704,36 +758,55 @@ function EnvRow({
 function MountRow({
   index,
   mount,
+  clusterId,
+  namespace,
+  catalog,
   onChange,
   onRemove,
 }: {
   index: number
   mount: MCPFileMount
+  clusterId: string
+  namespace: string
+  catalog: MCPReferenceCatalog
   onChange: (next: MCPFileMount) => void
   onRemove: () => void
 }) {
+  const kind: MCPReferenceKind = mount.kind === 'secret' ? 'secret' : 'configmap'
+  const kindLabel = kind === 'secret' ? 'Secret' : 'ConfigMap'
   return (
-    <div className="grid gap-2 rounded-lg border border-line p-2 sm:grid-cols-[120px_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto]">
+    <div className="grid items-start gap-2 rounded-lg border border-line p-2 sm:grid-cols-[120px_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto]">
       <Select
         aria-label={`挂载类型 ${index + 1}`}
         value={mount.kind}
-        onChange={(event) => onChange({ ...mount, kind: event.target.value })}
+        onChange={(event) => {
+          if (event.target.value === mount.kind) return
+          onChange({ ...mount, kind: event.target.value, key: '' })
+        }}
         options={[
           { value: 'configmap', label: 'ConfigMap' },
           { value: 'secret', label: 'Secret' },
         ]}
       />
-      <Input
-        aria-label={`挂载资源名称 ${index + 1}`}
+      <MCPReferenceNameCombobox
+        ariaLabel={`${kindLabel} 名称 ${index + 1}`}
+        kind={kind}
         placeholder="名称"
         value={mount.name}
-        onChange={(event) => onChange({ ...mount, name: event.target.value })}
+        onChange={(name) =>
+          onChange({ ...mount, name, key: name === mount.name ? mount.key : '' })
+        }
+        catalog={catalog}
       />
-      <Input
-        aria-label={`挂载 key ${index + 1}`}
+      <MCPReferenceKeyCombobox
+        ariaLabel={`${kindLabel} key ${index + 1}`}
+        clusterId={clusterId}
+        namespace={namespace}
+        kind={kind}
+        name={mount.name}
         placeholder="key"
         value={mount.key}
-        onChange={(event) => onChange({ ...mount, key: event.target.value })}
+        onChange={(key) => onChange({ ...mount, key })}
       />
       <Input
         aria-label={`挂载路径 ${index + 1}`}

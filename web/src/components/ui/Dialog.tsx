@@ -3,6 +3,7 @@ import * as DialogPrimitive from '@radix-ui/react-dialog'
 import { X } from 'lucide-react'
 import { cn } from '../../lib/utils'
 import { Button } from './Button'
+import { hasOpenCombobox } from './comboboxState'
 
 export interface ModalProps {
   open: boolean
@@ -46,7 +47,9 @@ export function Modal({
             className,
           )}
           onInteractOutside={preventClose ? (event) => event.preventDefault() : undefined}
-          onEscapeKeyDown={preventClose ? (event) => event.preventDefault() : undefined}
+          onEscapeKeyDown={(event) => {
+            if (preventClose || hasOpenCombobox()) event.preventDefault()
+          }}
         >
           <div className="flex items-start justify-between gap-4 border-b border-line px-6 py-4">
             <div className="min-w-0">

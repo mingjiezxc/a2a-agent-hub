@@ -258,6 +258,16 @@ export const configMapDetailSchema = configMapSummarySchema.extend({
 export type ConfigMapDetail = z.infer<typeof configMapDetailSchema>
 export const configMapListSchema = z.array(configMapSummarySchema)
 export type ConfigMapSummary = z.infer<typeof configMapSummarySchema>
+export const configMapKeysSchema = z.object({
+  name: text,
+  namespace: text,
+  keys: z
+    .array(z.string())
+    .nullish()
+    .transform((value) => value ?? [])
+    .default([]),
+})
+export type ConfigMapKeys = z.infer<typeof configMapKeysSchema>
 
 export const secretSummarySchema = z.object({
   name: text,

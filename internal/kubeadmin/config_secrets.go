@@ -39,6 +39,14 @@ type ConfigMapDetail struct {
 	ExternalManager bool              `json:"external_manager"`
 }
 
+// ConfigMapKeys exposes only the data key names that MCP references can
+// select. ConfigMap values and binaryData are never part of this response.
+type ConfigMapKeys struct {
+	Name      string   `json:"name"`
+	Namespace string   `json:"namespace"`
+	Keys      []string `json:"keys"`
+}
+
 // ConfigMapInput is a ConfigMap create/update payload.
 type ConfigMapInput struct {
 	Namespace       string            `json:"namespace"`
@@ -188,7 +196,7 @@ func (s *Service) getConfigMap(ctx context.Context, namespace, name string) (Con
 	if err := s.requireWriteNamespace(namespace); err != nil {
 		return ConfigMapDetail{}, err
 	}
-	if !validDNSName(name) {
+	if !validDNSSubdomain(name) {
 		return ConfigMapDetail{}, apperr.Invalid("非法的 ConfigMap 名称")
 	}
 	raw, err := s.kube.Get(ctx, kube.ConfigMaps, namespace, name)
@@ -212,6 +220,26 @@ func (s *Service) getConfigMap(ctx context.Context, namespace, name string) (Con
 		ResourceVersion: obj.Metadata.ResourceVersion, Managed: own.Managed, Origin: own.Origin,
 		ExternalManager: own.ExternalManager,
 	}, nil
+}
+
+func (s *Service) getConfigMapKeys(ctx context.Context, namespace, name string) (ConfigMapKeys, error) {
+	if err := s.requireWriteNamespace(namespace); err != nil {
+		return ConfigMapKeys{}, err
+	}
+	if !validDNSSubdomain(name) {
+		return ConfigMapKeys{}, apperr.Invalid("非法的 ConfigMap 名称")
+	}
+	raw, err := s.kube.Get(ctx, kube.ConfigMaps, namespace, name)
+	if err != nil {
+		return ConfigMapKeys{}, writeError(err, "ConfigMap 不存在", "ConfigMap 冲突", "无权读取 ConfigMap", "读取 ConfigMap 失败")
+	}
+	var obj struct {
+		Data map[string]string `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		return ConfigMapKeys{}, apperr.Wrap(apperr.CodeUpstream, 502, "解析 ConfigMap 失败", err)
+	}
+	return ConfigMapKeys{Name: name, Namespace: namespace, Keys: sortedKeys(obj.Data)}, nil
 }
 
 func configMapObject(namespace, name string, data map[string]string, meta kube.ObjectMeta, origin string) map[string]any {
@@ -241,7 +269,7 @@ func (s *Service) createConfigMap(ctx context.Context, actor agents.Actor, in Co
 	if err := s.requireWriteNamespace(in.Namespace); err != nil {
 		return ConfigMapDetail{}, err
 	}
-	if !validDNSName(in.Name) {
+	if !validDNSSubdomain(in.Name) {
 		return ConfigMapDetail{}, apperr.Invalid("非法的 ConfigMap 名称")
 	}
 	if err := normalizeConfigMapInput(&in); err != nil {
@@ -270,7 +298,7 @@ func (s *Service) updateConfigMap(ctx context.Context, actor agents.Actor, names
 	if err := s.requireWriteNamespace(namespace); err != nil {
 		return ConfigMapDetail{}, err
 	}
-	if !validDNSName(name) {
+	if !validDNSSubdomain(name) {
 		return ConfigMapDetail{}, apperr.Invalid("非法的 ConfigMap 名称")
 	}
 	if err := normalizeConfigMapInput(&in); err != nil {
@@ -359,7 +387,7 @@ func (s *Service) deleteConfigMap(ctx context.Context, actor agents.Actor, names
 	if err := s.requireWriteNamespace(namespace); err != nil {
 		return err
 	}
-	if !validDNSName(name) {
+	if !validDNSSubdomain(name) {
 		return apperr.Invalid("非法的 ConfigMap 名称")
 	}
 	metaRaw, err := s.kube.GetMetadata(ctx, kube.ConfigMaps, namespace, name)
@@ -414,7 +442,7 @@ func (s *Service) getSecretKeys(ctx context.Context, namespace, name string) (Se
 	if err := s.requireWriteNamespace(namespace); err != nil {
 		return SecretDetail{}, err
 	}
-	if !validDNSName(name) {
+	if !validDNSSubdomain(name) {
 		return SecretDetail{}, apperr.Invalid("非法的 Secret 名称")
 	}
 	raw, err := s.kube.Get(ctx, kube.Secrets, namespace, name)
@@ -437,7 +465,7 @@ func (s *Service) createSecret(ctx context.Context, actor agents.Actor, in Secre
 	if err := s.requireWriteNamespace(in.Namespace); err != nil {
 		return SecretDetail{}, err
 	}
-	if !validDNSName(in.Name) {
+	if !validDNSSubdomain(in.Name) {
 		return SecretDetail{}, apperr.Invalid("非法的 Secret 名称")
 	}
 	if err := normalizeSecretInput(&in); err != nil {
@@ -483,7 +511,7 @@ func (s *Service) updateSecret(ctx context.Context, actor agents.Actor, namespac
 	if err := s.requireWriteNamespace(namespace); err != nil {
 		return SecretDetail{}, err
 	}
-	if !validDNSName(name) {
+	if !validDNSSubdomain(name) {
 		return SecretDetail{}, apperr.Invalid("非法的 Secret 名称")
 	}
 	if err := validateSecretPatch(&in); err != nil {
@@ -592,7 +620,7 @@ func (s *Service) deleteSecret(ctx context.Context, actor agents.Actor, namespac
 	if err := s.requireWriteNamespace(namespace); err != nil {
 		return err
 	}
-	if !validDNSName(name) {
+	if !validDNSSubdomain(name) {
 		return apperr.Invalid("非法的 Secret 名称")
 	}
 	metaRaw, err := s.kube.GetMetadata(ctx, kube.Secrets, namespace, name)
@@ -623,7 +651,7 @@ func (s *Service) previewConfigMap(ctx context.Context, namespace, name string, 
 	if err := s.requireWriteNamespace(namespace); err != nil {
 		return err
 	}
-	if !validDNSName(name) {
+	if !validDNSSubdomain(name) {
 		return apperr.Invalid("非法的 ConfigMap 名称")
 	}
 	if err := validateKeyMap(data); err != nil {

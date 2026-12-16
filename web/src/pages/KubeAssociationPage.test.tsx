@@ -12,6 +12,7 @@ function stubAssociationApi(
   options: {
     onPatch?: (body: Record<string, unknown>) => Response
     scheduledRuns?: () => Response
+    kagentUi?: Record<string, unknown>
   } = {},
 ) {
   const cluster = makeExternalCluster({
@@ -99,7 +100,7 @@ function stubAssociationApi(
       method === 'GET' &&
       url.includes('/api/kube/clusters/kcl_ext/associations/kagent/src_1')
     ) {
-      return jsonResponse({ association, items: [], kagent_ui: null })
+      return jsonResponse({ association, items: [], kagent_ui: options.kagentUi ?? null })
     }
     if (method === 'PATCH' && url.includes('/api/kube/clusters/kcl_ext/associations/kagent/src_1')) {
       const body = JSON.parse(String(init?.body)) as Record<string, unknown>
@@ -174,6 +175,30 @@ describe('KubeAssociationPage', () => {
       enabled: true,
       sync: false,
     })
+  })
+
+  it('links the Kagent UI as an independent entry and states that Hub does not proxy it', async () => {
+    stubAssociationApi({
+      kagentUi: {
+        service_name: 'kagent-ui',
+        cluster_url: 'http://kagent-ui.kagent.svc.cluster.local:8080',
+        external_url: 'https://kagent.example.com',
+        ready: true,
+        auth_proxy: false,
+        helm_managed: true,
+        read_only_note:
+          'Kagent UI 的 basePath、externalUrl 等运行参数由 Helm 管理；Hub 只读展示并提供独立入口跳转，不代理或内嵌 Kagent UI。',
+      },
+    })
+    renderKubePage('/kube/associations/kagent/src_1?cluster=kcl_ext')
+
+    await screen.findByRole('heading', { name: /kagent-kagent/ })
+    expect(
+      await screen.findByText(/Hub 只读展示并提供独立入口跳转，不代理或内嵌 Kagent UI/),
+    ).toBeDefined()
+    const link = screen.getByRole('link', { name: '打开 Kagent UI' })
+    expect(link.getAttribute('href')).toBe('https://kagent.example.com')
+    expect(link.getAttribute('target')).toBe('_blank')
   })
 
   it('uses cluster-scoped resource endpoints and explains per-namespace read-only state', async () => {

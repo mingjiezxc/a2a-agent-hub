@@ -375,6 +375,7 @@ id from another cluster returns 404.
 | PUT/DELETE | `/resources/{type}/{namespace}/{name}` | PUT: `{ association, spec, resource_version?, adopt? }`; DELETE query `association=` | only Hub-created resources are deletable; external resources require explicit adopt; namespace must be in `write_namespaces` |
 | GET | `/configmaps?namespace=` | — | metadata-only ConfigMap list in a writable namespace |
 | GET | `/configmaps/{namespace}/{name}` | — | data + binaryData key names + resourceVersion |
+| GET | `/configmaps/{namespace}/{name}/keys` | — | `data` key names only (never values or `binaryData`); used for MCP reference suggestions |
 | POST | `/configmaps` | `{ namespace, name, data }` | create Hub-owned ConfigMap |
 | PUT/DELETE | `/configmaps/{namespace}/{name}` | PUT: `{ data, resource_version, adopt? }` | merge-patches only changed/removed keys |
 | POST | `/configmaps/preview` | `{ namespace, name, data }` | dry-run validation |

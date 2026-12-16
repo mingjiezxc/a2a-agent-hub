@@ -97,7 +97,7 @@ Agent 保留自己的 ACL，重新同步不会覆盖人工策略。默认受限�
 
 - Agent 列表：`kagent` 来源徽标（tooltip 显示 `ref`；`missing` 用 warning）。
 - Agent 详情「信息」卡：来源名称、`kagent/<ns>/<name>`、源端就绪/缺失；来源链接带 `cluster_id`，会打开所属集群的关联工作区。
-- 关联列表/详情显示 `cluster_id` / `cluster_name`，工作区显示当前集群；Kagent 概览只读展示 controller 地址、UI Service、外部入口、就绪状态与 Helm 管理信息。
+- 关联列表/详情显示 `cluster_id` / `cluster_name`，工作区显示当前集群；Kagent 概览只读展示 controller 地址、UI Service、外部入口、就绪状态与 Helm 管理信息。Hub 只读展示 UI 信息并用 `console_url` 提供独立入口跳转，不代理或内嵌 Kagent UI；Kagent UI 应由自己的 hostname/入口提供，`ui.basePath` 等 Helm 参数由 Kagent 部署自行管理（见 [kube-admin.md](kube-admin.md) 第 4 节）。
 - 用量：Hub 读取 kagent 的 token-usage 扩展
   （`https://kagent.dev/extensions/usage/v1`，结束任务的状态更新 metadata）
   并在卡片声明该扩展时于 A2A 请求中激活它；聊天页与观测页因此能显示

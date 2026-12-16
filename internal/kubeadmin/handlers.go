@@ -47,6 +47,7 @@ func (s *Service) Register(mux *http.ServeMux) {
 		{"POST", "/configmaps", (*Service).handleConfigMapCreate, false},
 		{"POST", "/configmaps/preview", (*Service).handleConfigMapPreview, false},
 		{"GET", "/configmaps/{namespace}/{name}", (*Service).handleConfigMapGet, false},
+		{"GET", "/configmaps/{namespace}/{name}/keys", (*Service).handleConfigMapKeys, false},
 		{"PUT", "/configmaps/{namespace}/{name}", (*Service).handleConfigMapUpdate, false},
 		{"DELETE", "/configmaps/{namespace}/{name}", (*Service).handleConfigMapDelete, false},
 		{"GET", "/secrets", (*Service).handleSecretList, true},
@@ -322,6 +323,15 @@ func (s *Service) handleConfigMapList(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) handleConfigMapGet(w http.ResponseWriter, r *http.Request) {
 	out, err := s.getConfigMap(r.Context(), r.PathValue("namespace"), r.PathValue("name"))
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	s.ok(w, r, out, "ok")
+}
+
+func (s *Service) handleConfigMapKeys(w http.ResponseWriter, r *http.Request) {
+	out, err := s.getConfigMapKeys(r.Context(), r.PathValue("namespace"), r.PathValue("name"))
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return

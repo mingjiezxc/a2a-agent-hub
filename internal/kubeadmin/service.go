@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/mingjiezxc/a2a-agent-hub/internal/agents"
@@ -289,6 +290,21 @@ func validDNSName(name string) bool {
 			continue
 		}
 		return false
+	}
+	return true
+}
+
+// validDNSSubdomain accepts Kubernetes DNS subdomain names, which are used by
+// ConfigMaps and Secrets (e.g. kube-root-ca.crt). Each label still follows the
+// stricter DNS label rules.
+func validDNSSubdomain(name string) bool {
+	if len(name) == 0 || len(name) > 253 {
+		return false
+	}
+	for _, label := range strings.Split(name, ".") {
+		if !validDNSName(label) {
+			return false
+		}
 	}
 	return true
 }

@@ -22,6 +22,8 @@ export const queryKeys = {
     ['kube', clusterId, 'configmaps', namespace] as const,
   kubeConfigMap: (clusterId: string, namespace: string, name: string) =>
     ['kube', clusterId, 'configmaps', namespace, name] as const,
+  kubeConfigMapKeys: (clusterId: string, namespace: string, name: string) =>
+    ['kube', clusterId, 'configmaps', namespace, name, 'keys'] as const,
   kubeSecrets: (clusterId: string, namespace: string) =>
     ['kube', clusterId, 'secrets', namespace] as const,
   kubeSecretKeys: (clusterId: string, namespace: string, name: string) =>

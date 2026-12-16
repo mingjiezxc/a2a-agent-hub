@@ -105,7 +105,7 @@ Kube Admin 是管理员控制台里的 Kubernetes 管理区（`/kube`），把**
 
 ### 3.3 RBAC 与部署
 
-- **内置集群（Hub 所在集群）**：给 Hub 的 ServiceAccount 授予只读发现权限（[`deploy/k8s-test/30-rbac.yaml`](../deploy/k8s-test/30-rbac.yaml) 中的 `a2a-agent-hub-kube-reader`）；需要写入的命名空间，逐个复制并修改 [`deploy/kube-admin/write-role-example.yaml`](../deploy/kube-admin/write-role-example.yaml) 后 apply，再把命名空间加入 `/kube/clusters` 中内置集群的写入 allowlist。
+- **内置集群（Hub 所在集群）**：给 Hub 的 ServiceAccount 授予只读发现权限（[`deploy/k8s-test/30-rbac.yaml`](../deploy/k8s-test/30-rbac.yaml) 中的 `a2a-agent-hub-kube-reader`）；需要写入的命名空间，逐个复制并修改 [`deploy/kube-admin/write-role-example.yaml`](../deploy/kube-admin/write-role-example.yaml) 后 apply，再把命名空间加入 `/kube/clusters` 中内置集群的写入 allowlist。`.102` 的内置集群写入 allowlist 为 `agentgateway-system`、`default`，对应权限由 [`deploy/k8s-test/31-kube-admin-write-roles.yaml`](../deploy/k8s-test/31-kube-admin-write-roles.yaml) 提供（共享 ClusterRole 仅通过这两个 RoleBinding 生效）；删除这两个 RoleBinding 即撤销写入权限。
 - **外部集群**：权限来自该连接保存的凭据（ServiceAccount Token 或客户端证书对应的用户）。在该集群中为这个身份授予等价的只读/命名空间写权限，并在 Kube Admin 中配置对应的发现/写入 allowlist。`write-role-example.yaml` 的 Role 规则可复用到外部集群，但其中的 ServiceAccount subject 需要换成目标集群里实际使用的身份。
 - 写 Role 包含 ConfigMap/Secret、Service、Deployment、agentgateway CR、kagent ModelConfig/RemoteMCPServer/EgressPolicy 以及 HTTPRoute。**不包含 cluster-wide Secret 权限、Secret watch、Pod exec/logs 或 RBAC 写权限**。
 - Hub 不会创建 Namespace 或 RBAC，不自动补权限。
@@ -127,8 +127,9 @@ Kube Admin 是管理员控制台里的 Kubernetes 管理区（`/kube`），把**
    - **Agentgateway 关联**：选择 Gateway 后创建，服务端会当场校验 Gateway 与 GatewayClass。
 3. 进入关联工作区。kagent 工作区包含概览与 UI、Agents、Models、MCP 工具、Egress 策略、定时任务（只读）；agentgateway 工作区包含 Models、Routers、Rules、vMCP。
 4. 新建资源时填写名称和 **spec JSON**，先点击“校验 spec”让服务端执行 dry-run；校验通过后才允许应用。API 只接受各资源类型声明的 spec 字段，目标 kind/apiVersion、命名空间和 `parentRefs` 由服务端构造。
-5. 集群里已有的外部资源默认只读。编辑时勾选“确认接管”后才能写入；Helm/Argo/Flux 标记的对象拒绝接管。被接管的资源可由 Hub 编辑但不能由 Hub 删除。
-6. 删除关联只解除 Hub 关联，不删除集群资源、Agent、会话或 ACL。关联 ID 只在所属集群内有效：用另一个集群的路径读取/修改会得到 404；不同集群可以使用相同的关联名称和目标。
+5. **Kagent UI 的访问边界**：Hub 不代理、不在 Hub 同源路径下提供、也不内嵌 Kagent UI；`console_url` 只用于“打开 Kagent UI”的新标签跳转。Kagent UI 应由自己的 hostname/入口提供。Kagent 1.0 的 `ui.basePath` 属于 Kagent 自身反向代理配置，若使用路径前缀需同步调整其 OAuth 回调；Hub 不修改这些 Helm 参数，也不为自己的代理路径放宽 CSP / `X-Frame-Options`。
+6. 集群里已有的外部资源默认只读。编辑时勾选“确认接管”后才能写入；Helm/Argo/Flux 标记的对象拒绝接管。被接管的资源可由 Hub 编辑但不能由 Hub 删除。
+7. 删除关联只解除 Hub 关联，不删除集群资源、Agent、会话或 ACL。关联 ID 只在所属集群内有效：用另一个集群的路径读取/修改会得到 404；不同集群可以使用相同的关联名称和目标。
 
 支持的资源类型：
 
@@ -165,6 +166,7 @@ Kube Admin 是管理员控制台里的 Kubernetes 管理区（`/kube`），把**
 
 - 在 `/kube/mcp` 选择当前集群写入 allowlist 内已存在的命名空间、模板/镜像、端口/路径/协议、副本数和资源配置。
 - 支持 env 字面量、ConfigMapKeyRef、SecretKeyRef，以及 ConfigMap/Secret 文件的只读挂载。引用不存在或 key 不存在时预览阶段直接报错。
+- env、文件挂载和 `imagePullSecrets` 的 ConfigMap/Secret 引用提供当前集群、当前命名空间的名称候选和 key 候选，同时始终允许直接输入。候选读取失败、为空或只有部分权限时不阻塞手输，最终仍由预览阶段的服务端校验兜底。ConfigMap/Secret 引用名称遵循 Kubernetes DNS subdomain 规则（允许点号，例如 `kube-root-ca.crt`，最长 253 字符）；MCP 服务名本身仍必须是 63 字符内的小写 DNS 标签。Secret 只读取名称和 key，不读取值；ConfigMap key 候选通过只返回 key 名的 `/configmaps/{namespace}/{name}/keys` 获取，响应不包含 ConfigMap 值，前端也不会为候选拉取 ConfigMap 详情。
 - 生成 Deployment + ClusterIP Service；Service 端口带 `agentgateway.dev/mcp` 或 `agentgateway.dev/mcp-sse` appProtocol，便于 vMCP selector 发现。
 - 安全约束：`runAsNonRoot`、seccomp `RuntimeDefault`、禁止提权、drop ALL；禁止 hostPath/hostNetwork/hostPID/privileged；只允许受限镜像、端口、路径和资源数量。
 - 必须先“预览资源”（服务端 dry-run）才能部署。创建 MCP 时若 Deployment 创建失败，会补偿删除本次新建的 Service；更新按对象报告失败，修复后可重试。

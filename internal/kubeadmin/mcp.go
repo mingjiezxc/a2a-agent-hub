@@ -190,13 +190,13 @@ func normalizeMCPInput(in *MCPDeployInput) (MCPTemplate, error) {
 		}
 		if e.ConfigMapName != "" || e.ConfigMapKey != "" {
 			sources++
-			if !validDNSName(e.ConfigMapName) || !dataKeyPattern.MatchString(e.ConfigMapKey) {
+			if !validDNSSubdomain(e.ConfigMapName) || !dataKeyPattern.MatchString(e.ConfigMapKey) {
 				return MCPTemplate{}, apperr.Invalid("环境变量 " + e.Name + " 的 ConfigMap 引用不完整")
 			}
 		}
 		if e.SecretName != "" || e.SecretKey != "" {
 			sources++
-			if !validDNSName(e.SecretName) || !dataKeyPattern.MatchString(e.SecretKey) {
+			if !validDNSSubdomain(e.SecretName) || !dataKeyPattern.MatchString(e.SecretKey) {
 				return MCPTemplate{}, apperr.Invalid("环境变量 " + e.Name + " 的 Secret 引用不完整")
 			}
 		}
@@ -210,7 +210,7 @@ func normalizeMCPInput(in *MCPDeployInput) (MCPTemplate, error) {
 		if m.Kind != "configmap" && m.Kind != "secret" {
 			return MCPTemplate{}, apperr.Invalid("文件挂载类型必须是 configmap 或 secret")
 		}
-		if !validDNSName(m.Name) || !dataKeyPattern.MatchString(m.Key) {
+		if !validDNSSubdomain(m.Name) || !dataKeyPattern.MatchString(m.Key) {
 			return MCPTemplate{}, apperr.Invalid("文件挂载引用不完整")
 		}
 		clean := path.Clean(m.MountPath)
@@ -230,7 +230,7 @@ func normalizeMCPInput(in *MCPDeployInput) (MCPTemplate, error) {
 	pulls := make([]string, 0, len(in.ImagePullSecrets))
 	for _, raw := range in.ImagePullSecrets {
 		name := strings.TrimSpace(raw)
-		if !validDNSName(name) {
+		if !validDNSSubdomain(name) {
 			return MCPTemplate{}, apperr.Invalid("imagePullSecrets 名称非法")
 		}
 		if seenPulls[name] {

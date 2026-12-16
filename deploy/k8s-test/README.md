@@ -108,6 +108,9 @@ kubectl -n a2a-agent-hub exec a2a-hub-postgres-0 -- \
 export KUBECONFIG=/opt/stacks/headlamp/kube/k3s.yaml
 kubectl apply -f deploy/k8s-test/20-configmap.yaml
 kubectl apply -f deploy/k8s-test/30-rbac.yaml
+# Built-in cluster write allowlist (agentgateway-system/default) requires these
+# per-namespace Roles; remove them to revoke Kube Admin writes again.
+kubectl apply -f deploy/k8s-test/31-kube-admin-write-roles.yaml
 kubectl apply -f deploy/k8s-test/40-deployment.yaml
 kubectl apply -f deploy/k8s-test/50-service.yaml
 kubectl apply -f deploy/k8s-test/55-httproute.yaml

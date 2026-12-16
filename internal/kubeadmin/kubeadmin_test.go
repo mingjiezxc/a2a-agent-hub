@@ -196,6 +196,102 @@ func TestConfigMapCRUDAdoptAndDeleteProtection(t *testing.T) {
 	}
 }
 
+func TestConfigMapKeysAPIExposesOnlyDataKeyNames(t *testing.T) {
+	fake, apiServer, caPEM := newFakeKube(t)
+	env := newKubeTestEnv(t, apiServer, caPEM, nil, []string{"team"})
+	mux := http.NewServeMux()
+	env.svc.Register(mux)
+	admin := domain.User{ID: "u_admin", Name: "Admin", Role: domain.RoleAdmin, Status: "active"}
+	h := testutil.WithPrincipal(mux, testutil.Principal(admin))
+
+	fake.seed("/api/v1/namespaces/team/configmaps/mcp-cfg", object("v1", "ConfigMap", "team", "mcp-cfg", map[string]any{
+		"metadata":   map[string]any{"resourceVersion": "4"},
+		"data":       map[string]any{"Z_KEY": "unit-test-only-config-value", "A_KEY": "unit-test-only-other"},
+		"binaryData": map[string]any{"BLOB": "AA=="},
+	}))
+
+	rec := testutil.DoJSON(t, h, http.MethodGet, env.base+"/configmaps/team/mcp-cfg/keys", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("configmap keys status = %d: %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "unit-test-only-config-value") ||
+		strings.Contains(rec.Body.String(), "unit-test-only-other") ||
+		strings.Contains(rec.Body.String(), "BLOB") {
+		t.Fatal("configmap keys response leaked a value or binary key")
+	}
+	var out struct {
+		Data struct {
+			Name      string   `json:"name"`
+			Namespace string   `json:"namespace"`
+			Keys      []string `json:"keys"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode configmap keys response: %v", err)
+	}
+	if out.Data.Name != "mcp-cfg" || out.Data.Namespace != "team" {
+		t.Fatalf("configmap keys identity = %+v", out.Data)
+	}
+	if len(out.Data.Keys) != 2 || out.Data.Keys[0] != "A_KEY" || out.Data.Keys[1] != "Z_KEY" {
+		t.Fatalf("configmap keys = %#v, want sorted data-only keys", out.Data.Keys)
+	}
+
+	rec = testutil.DoJSON(t, h, http.MethodGet, env.base+"/configmaps/team/missing/keys", nil, nil)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("missing configmap keys status = %d, want 404: %s", rec.Code, rec.Body.String())
+	}
+	rec = testutil.DoJSON(t, h, http.MethodGet, env.base+"/configmaps/other/mcp-cfg/keys", nil, nil)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("non-write namespace configmap keys status = %d, want 403: %s", rec.Code, rec.Body.String())
+	}
+
+	fake.seed("/api/v1/namespaces/team/configmaps/kube-root-ca.crt", object("v1", "ConfigMap", "team", "kube-root-ca.crt", map[string]any{
+		"data": map[string]any{"ca.crt": "unit-test-ca"},
+	}))
+	rec = testutil.DoJSON(t, h, http.MethodGet, env.base+"/configmaps/team/kube-root-ca.crt/keys", nil, nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "ca.crt") {
+		t.Fatalf("dotted configmap keys status = %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestMCPAllowsDNSSubdomainReferenceNames(t *testing.T) {
+	fake, apiServer, caPEM := newFakeKube(t)
+	env := newKubeTestEnv(t, apiServer, caPEM, nil, []string{"team"})
+	svc := env.scoped(t)
+	ctx := context.Background()
+
+	fake.seed("/api/v1/namespaces/team/configmaps/kube-root-ca.crt", object("v1", "ConfigMap", "team", "kube-root-ca.crt", map[string]any{
+		"data": map[string]any{"ca.crt": "unit-test-ca"},
+	}))
+	fake.seed("/api/v1/namespaces/team/secrets/app.config", secretObject("team", "app.config", "Opaque",
+		map[string]string{"API_KEY": "unit-test-only-token"}, map[string]any{"resourceVersion": "1"}))
+
+	input := MCPDeployInput{
+		Namespace: "team", Name: "demo-mcp", Template: "streamable-http",
+		Image: "registry.example.com/mcp:1.0.0", Replicas: 1,
+		Env: []MCPEnvVar{
+			{Name: "CA", ConfigMapName: "kube-root-ca.crt", ConfigMapKey: "ca.crt"},
+			{Name: "API", SecretName: "app.config", SecretKey: "API_KEY"},
+		},
+		FileMounts: []MCPFileMount{
+			{Kind: "secret", Name: "app.config", Key: "API_KEY", MountPath: "/etc/app/key"},
+		},
+		ImagePullSecrets: []string{"app.config"},
+	}
+	if _, err := svc.previewMCPDeployment(ctx, input); err != nil {
+		t.Fatalf("preview dotted MCP references: %v", err)
+	}
+	if _, err := svc.createMCPDeployment(ctx, agents.Actor{User: domain.User{ID: "u_admin", Name: "Admin", Role: domain.RoleAdmin}, ActorType: "user"}, input); err != nil {
+		t.Fatalf("create MCP with dotted references: %v", err)
+	}
+
+	badName := input
+	badName.Name = "demo.mcp"
+	if _, err := svc.previewMCPDeployment(ctx, badName); err == nil {
+		t.Fatal("MCP service name with a dot must remain rejected")
+	}
+}
+
 func TestMCPPreviewAndDeployBuildRestrictedWorkload(t *testing.T) {
 	fake, apiServer, caPEM := newFakeKube(t)
 	env := newKubeTestEnv(t, apiServer, caPEM, nil, []string{"team"})

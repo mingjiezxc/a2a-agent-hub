@@ -24,7 +24,7 @@ type KagentUIInfo struct {
 
 func (s *Service) kagentUIInfo(ctx context.Context, src kagent.SourceDTO) *KagentUIInfo {
 	info := &KagentUIInfo{
-		ReadOnlyNote: "Kagent UI 的 basePath、externalUrl 等运行参数由 Helm 管理，Hub 只读展示，不修改其 Deployment/ConfigMap。",
+		ReadOnlyNote: "Kagent UI 的 basePath、externalUrl 等运行参数由 Helm 管理；Hub 只读展示并提供独立入口跳转，不代理或内嵌 Kagent UI。",
 	}
 	services, err := s.servicesInNamespace(ctx, src.Namespace)
 	if err != nil {
