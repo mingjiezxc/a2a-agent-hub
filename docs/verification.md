@@ -1081,3 +1081,16 @@ Kagent UI 的 Schedules 页面完成。
 | 入口与页面 | `http://10.82.57.49:30094/healthz`、`/readyz` 200；未带令牌请求 Card 返回 401 + `WWW-Authenticate: Bearer`；未登录 `GET /api/agents/{id}/a2a-cli` 返回 401；生产前端 bundle `index-BkOY_PmN.js` 含 `A2A CLI` |
 | 验收脚本 | `bash agent-deploy/a2a-agent-hub/90-verify-a2a-hub.sh`（`EXPECTED_IMAGE_TAG=ad1ccea`）**PASS=42 FAIL=1**；唯一 FAIL 为既有 Lark 应用绑定 Agent 数 4≠7（17:35 已记录的漂移，非本次发布引入）；7 个 active Agent 均 online/controller 直连 |
 | 回滚 | 上一镜像 `10.82.64.172/ops/a2a-agent-hub:b2d4539` 仍在生产镜像仓；回滚把 `40-workloads.yaml` tag 改回并 `kubectl apply`（并保留备份），迁移 0009 为新增列/表，回滚前按备份评估 |
+
+## MCP ConfigMap/Secret 引用与 DNS 子域支持发布（.102 验证 / .49 生产，2026-12-16）
+
+源码提交 `ab2cc4f`。MCP 部署表单的 ConfigMap/Secret 引用（env、文件挂载、imagePullSecrets）支持当前命名空间名称/key 候选并允许手输；ConfigMap/Secret 引用支持 Kubernetes DNS subdomain（含点号，如 `kube-root-ca.crt`），MCP 服务名仍为 63 字符 DNS label。附带修复模态框内组合框的可见性、Escape、预览反馈、IME/hover 与校验问题。无数据库迁移。
+
+| check | evidence |
+|---|---|
+| .102 验证 | 镜像 `a2a-agent-hub:test-20261216-a88a2a4-subdomain2`（与 `ab2cc4f` 同一源码）部署 `.102`；Chrome 实测 ConfigMap/Secret 候选、点号 ConfigMap key、预览、部署列表/编辑/删除与 Escape/下拉布局；`deploy/k8s-test/31-kube-admin-write-roles.yaml` 已在 `agentgateway-system`、`default` 生效（ClusterRole + 两个 RoleBinding），配置页与 MCP 表单不再 403；测试资源、临时会话已清理 |
+| .49 备份 | `/root/backup/a2a-hub-prod-pre-mcp-refs-20261216-091255/`：`pre.dump` 131644 bytes、旧 `deployment.yaml`、`configmap.yaml`、旧 `40-workloads.yaml`、旧 `90-verify-a2a-hub.sh`、旧 `AGENT.md`；发布前镜像 `ad1ccea`、Pod `a2a-agent-hub-5bbdc49c4-t8944` `1/1 Running`、`restarts=0` |
+| .49 发布 | `10.82.64.172/ops/a2a-agent-hub:ab2cc4f` 推送（digest `sha256:596ed317dd5970e41b54be1a8e71bbcd0668031a6750da210d87a0c39b3efcaa`）；清单与验收脚本更新 tag；`kubectl diff` 仅镜像 tag（及 generation/last-applied 元数据）变化；`kubectl apply` 后 rollout `1/1`，Pod `a2a-agent-hub-58d7dfc4bf-84x47` `Running`、`restarts=0`；`/api/auth/config` 返回 `ab2cc4f` |
+| 数据与入口 | `schema_migrations=9`、`users=1`、`agents=7`、`agent_sources=1`、`conversations=1` 保持；`/healthz`、`/readyz` 200；未登录 `/api/kube/...` 与新 ConfigMap keys 接口返回 401；生产 bundle `index-Cbefdp-K.js` 加载 `KubeMcpPage-vB70_kJU.js`，含“ConfigMap 名称/Secret 名称/imagePullSecrets/预览通过” |
+| 验收脚本 | `EXPECTED_IMAGE_TAG=ab2cc4f bash agent-deploy/a2a-agent-hub/90-verify-a2a-hub.sh` **PASS=42 FAIL=1**；唯一 FAIL 仍为既有 Lark 绑定 4≠7（非本次引入） |
+| 回滚 | 上一镜像 `10.82.64.172/ops/a2a-agent-hub:ad1ccea` 仍在镜像仓；清单备份在 `/root/backup/a2a-hub-prod-pre-mcp-refs-20261216-091255/40-workloads.yaml`；回滚把 tag 改回并按清单 apply，无迁移 |
