@@ -96,16 +96,22 @@ as a normal message — the bot parses text commands.
   `当前` tag; clicking the card or its button switches the chat binding and
   updates the card in place.
 - **Human-in-the-loop cards**: after a turn pauses on a kagent HITL request,
-  the bot sends a separate Card 2.0 form card (a `form` with `select_static` /
+  the confirmation form is inserted **into the original streaming card**, below
+  the answer and above the footer (a `form` with `select_static` /
   `multi_select_static` / `input` and a submit button). Tool approvals show the
   tool name and complete arguments with approve/reject selects; `ask_user`
-  questions render single/multi select or a text field. The card also has a
-  cancel button. Only the user who started the turn can submit; in group chats
-  other members get a "only the initiator" toast. Submission is claimed once
-  and the card is replaced with a processed card while the resumed turn streams
-  into a new card. If the full request does not fit the 30 KB card limit, the
-  card has **no** approval controls and links to the Web console instead.
-  `/cancel` also closes an open confirmation request.
+  questions render single/multi select or a text field. Only the user who
+  started the turn can submit; in group chats other members get a "only the
+  initiator" toast. Submission is claimed once and the original card is updated
+  in place (form replaced by a short result, controls removed), while the
+  resumed turn streams into a new card. If the request cannot be embedded, a
+  compact standalone card without repeated prose is used as fallback; if the
+  full request does not fit the 30 KB card limit, the fallback has **no**
+  approval controls and links to the Web console instead.
+- Every turn card has a top action bar: **停止** (same effect as `/cancel`, also
+  cancels a waiting confirmation) and **在网页中查看** (`open_url`). The footer
+  shows only state/duration, tokens and Trace; tool counts live in the
+  collapsed activity panel and the web link is not repeated at the bottom.
 - Agents that mark reasoning with `kagent.dev/a2a/thought` and tool data parts
   with `kagent.dev/a2a/part-type` get the clean split; unmarked intermediate
   narration still streams as part of the answer.

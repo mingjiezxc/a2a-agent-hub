@@ -50,6 +50,7 @@ type fakeCard struct {
 	createErr    error
 	sendErr      error
 	updateErr    error
+	batchErr     error
 	elementErr   error
 	settingsErr  error
 	textErr      error
@@ -113,6 +114,14 @@ func (f *fakeCard) UpdateCardElement(_ context.Context, cardID, elementID, eleme
 	f.record(cardCall{Op: "update_card_element", CardID: cardID, ElementID: elementID, Content: elementJSON, Seq: seq})
 	if f.elementErr != nil {
 		return f.elementErr
+	}
+	return nil
+}
+
+func (f *fakeCard) BatchUpdateCard(_ context.Context, cardID, actionsJSON string, seq int) error {
+	f.record(cardCall{Op: "batch_update", CardID: cardID, Content: actionsJSON, Seq: seq})
+	if f.batchErr != nil {
+		return f.batchErr
 	}
 	return nil
 }

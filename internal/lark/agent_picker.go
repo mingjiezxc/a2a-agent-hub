@@ -27,15 +27,21 @@ type AgentPickerSpec struct {
 
 type cardButton struct {
 	Tag       string         `json:"tag"`
+	ElementID string         `json:"element_id,omitempty"`
 	Text      cardText       `json:"text"`
 	Type      string         `json:"type,omitempty"`
 	Size      string         `json:"size,omitempty"`
+	Disabled  bool           `json:"disabled,omitempty"`
 	Behaviors []cardBehavior `json:"behaviors,omitempty"`
 }
 
 type cardBehavior struct {
-	Type  string         `json:"type"`
-	Value map[string]any `json:"value"`
+	Type       string         `json:"type"`
+	Value      map[string]any `json:"value,omitempty"`
+	DefaultURL string         `json:"default_url,omitempty"`
+	PCURL      string         `json:"pc_url,omitempty"`
+	IOSURL     string         `json:"ios_url,omitempty"`
+	AndroidURL string         `json:"android_url,omitempty"`
 }
 
 type cardColumn struct {
@@ -49,6 +55,7 @@ type cardColumn struct {
 
 type cardColumnSet struct {
 	Tag               string       `json:"tag"`
+	ElementID         string       `json:"element_id,omitempty"`
 	FlexMode          string       `json:"flex_mode,omitempty"`
 	HorizontalSpacing string       `json:"horizontal_spacing,omitempty"`
 	HorizontalAlign   string       `json:"horizontal_align,omitempty"`
@@ -132,6 +139,19 @@ func escapeCardMarkdown(s string) string {
 		s = strings.ReplaceAll(s, pair[0], pair[1])
 	}
 	return s
+}
+
+// escapeCardMarkdownLines is escapeCardMarkdown for text that should keep its
+// paragraph/line structure (questions, hints). Each line is escaped
+// independently so markdown cannot be injected, while line breaks survive.
+func escapeCardMarkdownLines(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "\n")
+	lines := strings.Split(strings.TrimSpace(s), "\n")
+	for i, line := range lines {
+		lines[i] = escapeCardMarkdown(line)
+	}
+	return strings.TrimSpace(strings.Join(lines, "\n"))
 }
 
 func selectPickerAgents(agents []domain.Agent, currentID string, limit int) ([]domain.Agent, int) {

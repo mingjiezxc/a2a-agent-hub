@@ -123,9 +123,12 @@ Hub 现在实现 kagent 1.0.x 的 A2A HITL 扩展
 - Agent 暂停时，状态消息的 `metadata[URI]` 里带
   `tool_approval_request`（工具 id/名称/参数）或 `ask_user_request`
   （问题/选项/单选多选），消息的 `extensions` 也列出该 URI。Hub 在 Web 显示
-  表单、在 Lark 发送 Card 2.0 表单卡片（`form` + `select_static`/
-  `multi_select_static`/`input` + `form_action_type: submit`）；未知类型只
-  允许取消。1.1 的 `url_elicitation_request` / `AUTH_REQUIRED` 暂不启用。
+  表单、在 Lark 把 Card 2.0 表单（`form` + `select_static`/
+  `multi_select_static`/`input` + `form_action_type: submit`）直接插入原流式
+  卡片（不再另发第二张确认卡）；表单下方不再重复 Agent 正文，页脚精简为
+  状态/耗时、Tokens 与 Trace。Lark 卡片顶部有“停止”（等价 `/cancel`）和
+  “在网页中查看”。未知类型只允许取消。1.1 的 `url_elicitation_request` /
+  `AUTH_REQUIRED` 暂不启用。
 - 用户提交后，Hub 以同一 `taskId/contextId` 发送 user 消息，消息 `extensions`
   声明 HITL URI、`metadata[URI]` 放 `tool_approval_response` 或
   `ask_user_response`，并附可读摘要；工具审批必须对每个工具恰好给出一个

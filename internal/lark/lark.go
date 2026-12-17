@@ -168,7 +168,7 @@ type CardActionHandler interface {
 type InputService interface {
 	PendingInputByLarkMessage(ctx context.Context, appID, chatID, messageID string) (*turn.InputRecord, error)
 	ClaimInputRequest(ctx context.Context, userID string, source turn.Source, recordID string, decision turn.InputDecision) (turn.Input, error)
-	AttachLarkMessage(ctx context.Context, recordID, appID, chatID, threadID, messageID string) error
+	AttachLarkCard(ctx context.Context, recordID, appID, chatID, threadID, messageID, cardID string, seq int64) error
 	CancelInputRequest(ctx context.Context, userID, recordID string) error
 	OpenInputForConversation(ctx context.Context, conversationID string) (*turn.InputRecord, error)
 }
@@ -205,6 +205,9 @@ type CardAPI interface {
 	// UpdateCardElement replaces a whole element (for example a collapsible
 	// panel) with new JSON.
 	UpdateCardElement(ctx context.Context, cardID, elementID, elementJSON string, seq int) error
+	// BatchUpdateCard applies component add/delete/update actions to one card
+	// entity in a single sequenced request.
+	BatchUpdateCard(ctx context.Context, cardID, actionsJSON string, seq int) error
 	// UpdateSettings patches card settings (streaming_mode, summary) with a new
 	// sequence.
 	UpdateSettings(ctx context.Context, cardID, settings string, seq int) error

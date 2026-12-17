@@ -135,7 +135,13 @@ func TestWebhookEncryptedMessageRunsTurn(t *testing.T) {
 		t.Errorf("card settings = %+v", settings)
 	}
 	elements := f.server.elements()
-	if len(elements) != 1 || !strings.Contains(elements[0], "collapsible_panel") || !strings.Contains(elements[0], "activity") {
+	var sawPanel bool
+	for _, element := range elements {
+		if strings.Contains(element, "collapsible_panel") && strings.Contains(element, "activity") {
+			sawPanel = true
+		}
+	}
+	if !sawPanel {
 		t.Errorf("card element updates = %+v", elements)
 	}
 

@@ -89,6 +89,10 @@ type InputRecord struct {
 	LarkChatID     string
 	LarkThreadID   string
 	LarkMessageID  string
+	// LarkCardID/LarkCardSeq locate the CardKit card entity and its last used
+	// sequence so a callback can update the original streaming card in place.
+	LarkCardID     string
+	LarkCardSeq    int64
 	AnsweredTurnID string
 	Decision       *InputDecision
 	CreatedAt      time.Time

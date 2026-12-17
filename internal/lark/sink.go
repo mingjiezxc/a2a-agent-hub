@@ -2,6 +2,7 @@ package lark
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -100,6 +101,10 @@ func (s *Sink) Open(ctx context.Context) error {
 		Title:     s.opts.Title,
 		Subtitle:  s.opts.Subtitle,
 		Streaming: true,
+		Actions: &ActionBarSpec{
+			Stop:   true,
+			WebURL: s.opts.WebURL,
+		},
 		Activity: &ActivitySpec{
 			Summary: activityRunningSummary,
 			Body:    activityPlaceholder,
@@ -278,6 +283,58 @@ func (s *Sink) Seq() int {
 	return s.seq
 }
 
+// CardID returns the CardKit card entity id (diagnostics/HITL embedding).
+func (s *Sink) CardID() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.cardID
+}
+
+// MessageID returns the sent Lark message id (diagnostics/HITL embedding).
+func (s *Sink) MessageID() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.msgID
+}
+
+// ShowInputForm inserts the HITL confirmation form into the already-finished
+// card, before the status footer. It is called after Finish, so it does not
+// check s.closed; a card without an entity (degraded) returns an error and
+// lets the caller use the standalone fallback.
+func (s *Sink) ShowInputForm(ctx context.Context, req *turn.InputRequest) error {
+	if req == nil {
+		return fmt.Errorf("lark input form: nil request")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.degraded || s.cardID == "" || s.opts.API == nil {
+		return fmt.Errorf("lark input form: card unavailable")
+	}
+	form, err := buildInputForm(req)
+	if err != nil {
+		return err
+	}
+	actions, err := json.Marshal([]any{map[string]any{
+		"action": "add_elements",
+		"params": map[string]any{
+			"type":              "insert_before",
+			"target_element_id": CardElementStatus,
+			"elements":          []any{form},
+		},
+	}})
+	if err != nil {
+		return fmt.Errorf("lark input form: build actions: %w", err)
+	}
+	s.seq++
+	if err := s.opts.API.BatchUpdateCard(ctx, s.cardID, string(actions), s.seq); err != nil {
+		if s.opts.Logger != nil {
+			s.opts.Logger.Warn("lark input form embed failed", "err", err)
+		}
+		return err
+	}
+	return nil
+}
+
 // Text returns the accumulated answer text (diagnostics/tests).
 func (s *Sink) Text() string {
 	s.mu.Lock()
@@ -409,7 +466,7 @@ func (s *Sink) pushFinalLocked(ctx context.Context) error {
 
 	s.pushActivityLocked(ctx)
 
-	status := StatusMarkdown(s.state, s.detail, s.usage, s.tools, s.traceID, s.opts.WebURL, s.elapsed)
+	status := StatusMarkdown(s.state, s.detail, s.usage, s.traceID, s.elapsed)
 	// The platform counts the whole card, so the footer is kept compact.
 	status = TruncateText(status, 2000)
 	s.seq++
@@ -417,6 +474,7 @@ func (s *Sink) pushFinalLocked(ctx context.Context) error {
 		s.degradeLocked("status", err)
 		return s.sendPlainLocked(ctx)
 	}
+	s.pushActionBarLocked(ctx)
 
 	settings, err := CardSettings(false, s.summary())
 	if err != nil {
@@ -429,6 +487,30 @@ func (s *Sink) pushFinalLocked(ctx context.Context) error {
 		return s.sendPlainLocked(ctx)
 	}
 	return nil
+}
+
+// pushActionBarLocked removes the stop button once a turn is terminal. The
+// initial card already carries stop + web link; input_required keeps both so
+// the user can cancel the paused request from the same place.
+func (s *Sink) pushActionBarLocked(ctx context.Context) {
+	if s.state == turn.StateInputRequired || s.cardID == "" || s.opts.API == nil {
+		return
+	}
+	action, err := StopDeactivateAction(s.opts.WebURL)
+	if err != nil {
+		if s.opts.Logger != nil {
+			s.opts.Logger.Warn("lark action bar build failed", "err", err)
+		}
+		return
+	}
+	s.seq++
+	actions, err := json.Marshal([]any{action})
+	if err != nil {
+		return
+	}
+	if err := s.opts.API.BatchUpdateCard(ctx, s.cardID, string(actions), s.seq); err != nil && s.opts.Logger != nil {
+		s.opts.Logger.Warn("lark action bar update failed", "err", err)
+	}
 }
 
 // pushActivityLocked renders the final "thinking and tools" panel. Failures

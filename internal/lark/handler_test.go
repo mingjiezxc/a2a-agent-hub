@@ -649,7 +649,12 @@ func TestHandlerTurnRendersThoughtsInActivityPanel(t *testing.T) {
 	if err := f.h.HandleMessage(context.Background(), f.rt, p2pMessage("查一下服务")); err != nil {
 		t.Fatalf("HandleMessage: %v", err)
 	}
-	panels := f.card.callsOf("update_card_element")
+	var panels []cardCall
+	for _, call := range f.card.callsOf("update_card_element") {
+		if call.ElementID == CardElementActivity {
+			panels = append(panels, call)
+		}
+	}
 	if len(panels) != 1 {
 		t.Fatalf("panel updates = %+v", panels)
 	}

@@ -52,6 +52,10 @@ func (r *recordingCardAPI) UpdateCardElement(_ context.Context, _, elementID, el
 	return nil
 }
 
+func (r *recordingCardAPI) BatchUpdateCard(_ context.Context, _, _ string, _ int) error {
+	return nil
+}
+
 func (r *recordingCardAPI) UpdateSettings(_ context.Context, _, settings string, _ int) error {
 	r.mu.Lock()
 	r.settings = append(r.settings, settings)

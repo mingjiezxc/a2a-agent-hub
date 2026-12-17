@@ -222,6 +222,30 @@ func (o *OpenAPI) UpdateCardElement(ctx context.Context, cardID, elementID, elem
 	return nil
 }
 
+// BatchUpdateCard applies add/delete/update component actions in one call.
+func (o *OpenAPI) BatchUpdateCard(ctx context.Context, cardID, actionsJSON string, seq int) error {
+	if o == nil || o.client == nil {
+		return fmt.Errorf("lark cardkit.batch_update: no client")
+	}
+	req := larkcardkit.NewBatchUpdateCardReqBuilder().
+		CardId(cardID).
+		Body(&larkcardkit.BatchUpdateCardReqBody{
+			Actions:  larkcore.StringPtr(actionsJSON),
+			Sequence: larkcore.IntPtr(seq),
+		}).Build()
+	resp, err := o.client.Cardkit.V1.Card.BatchUpdate(ctx, req)
+	if err != nil {
+		return fmt.Errorf("lark cardkit.batch_update: %w", err)
+	}
+	if resp == nil || !resp.Success() {
+		if resp == nil {
+			return fmt.Errorf("lark cardkit.batch_update: empty response")
+		}
+		return larkAPIError("cardkit.batch_update", resp.Code, resp.Msg, "")
+	}
+	return nil
+}
+
 // UpdateSettings patches card settings such as streaming_mode and summary.
 func (o *OpenAPI) UpdateSettings(ctx context.Context, cardID, settings string, seq int) error {
 	if o == nil || o.client == nil {

@@ -43,6 +43,11 @@ func TestSinkStreamsCardAndFinalizes(t *testing.T) {
 	if !strings.Contains(creates[0].Content, `"streaming_mode":true`) {
 		t.Errorf("initial card must enable streaming: %s", creates[0].Content)
 	}
+	for _, want := range []string{"停止", "在网页中查看", CardActionCancelTurn} {
+		if !strings.Contains(creates[0].Content, want) {
+			t.Errorf("initial card missing top action %q: %s", want, creates[0].Content)
+		}
+	}
 	sends := card.callsOf("send_card")
 	if len(sends) != 1 || sends[0].ChatID != "oc_chat_1" || sends[0].ReplyTo != "om_question_1" || sends[0].CardID != "card_42" {
 		t.Fatalf("send_card calls = %+v", sends)
@@ -86,10 +91,13 @@ func TestSinkStreamsCardAndFinalizes(t *testing.T) {
 	}
 	if !strings.Contains(last.Content, "**已完成**") ||
 		!strings.Contains(last.Content, "Tokens 10 / 20 / 30") ||
-		!strings.Contains(last.Content, "工具 1 次") ||
-		!strings.Contains(last.Content, "trace-final") ||
-		!strings.Contains(last.Content, "https://hub.example.com/?conversation=cv_1") {
+		!strings.Contains(last.Content, "trace-final") {
 		t.Errorf("status footer = %q", last.Content)
+	}
+	for _, unwanted := range []string{"工具 1 次", "https://hub.example.com/?conversation=cv_1", "在网页中查看"} {
+		if strings.Contains(last.Content, unwanted) {
+			t.Errorf("status footer repeats %q: %q", unwanted, last.Content)
+		}
 	}
 
 	finalAnswer := ""
@@ -102,12 +110,26 @@ func TestSinkStreamsCardAndFinalizes(t *testing.T) {
 		t.Errorf("final answer = %q", finalAnswer)
 	}
 
-	panels := card.callsOf("update_card_element")
-	if len(panels) != 1 || panels[0].ElementID != CardElementActivity {
+	var panels []cardCall
+	for _, call := range card.callsOf("update_card_element") {
+		if call.ElementID == CardElementActivity {
+			panels = append(panels, call)
+		}
+	}
+	if len(panels) != 1 {
 		t.Fatalf("activity panel updates = %+v", panels)
 	}
 	if !strings.Contains(panels[0].Content, "工具 1 次") || !strings.Contains(panels[0].Content, "web_search") {
 		t.Errorf("activity panel = %q", panels[0].Content)
+	}
+	batches := card.callsOf("batch_update")
+	if len(batches) != 1 ||
+		!strings.Contains(batches[0].Content, `"delete_elements"`) ||
+		!strings.Contains(batches[0].Content, `"stop"`) {
+		t.Fatalf("stop button was not removed after completion: %+v", batches)
+	}
+	if strings.Contains(batches[0].Content, `"web"`) {
+		t.Errorf("web link must stay on the completed card: %s", batches[0].Content)
 	}
 
 	settings := card.callsOf("update_settings")
@@ -335,7 +357,12 @@ func TestSinkActivityPanelContainsThoughtsProgressAndTools(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	panels := card.callsOf("update_card_element")
+	var panels []cardCall
+	for _, call := range card.callsOf("update_card_element") {
+		if call.ElementID == CardElementActivity {
+			panels = append(panels, call)
+		}
+	}
 	if len(panels) != 1 {
 		t.Fatalf("panel updates = %+v", panels)
 	}

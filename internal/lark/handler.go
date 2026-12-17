@@ -325,6 +325,9 @@ func (h *Handler) HandleCardAction(ctx context.Context, rt *AppRuntime, action C
 	if rt == nil {
 		return nil, fmt.Errorf("lark: nil app runtime")
 	}
+	if action.Action == CardActionCancelTurn {
+		return h.handleCancelTurnCardAction(ctx, rt, action)
+	}
 	if h.isHitlCardAction(action) {
 		return h.handleHitlCardAction(ctx, rt, action)
 	}
@@ -682,9 +685,25 @@ func (h *Handler) runInputTurn(ctx context.Context, rt *AppRuntime, target larkT
 	}
 	h.recordTurn(ctx, rt, auditMsg, user, agent, convID, res, runErr)
 	if res.Pending != nil && res.Pending.RecordID != "" {
-		if err := h.sendInputRequestCard(finalCtx, rt, target, res.Pending, displayAgentName(agent), webURL); err != nil {
-			h.opts.Logger.Warn("lark hitl card failed, falling back to web",
-				"chat_id", target.ChatID, "record_id", res.Pending.RecordID, "err", err)
+		embedded := false
+		inserted := false
+		if h.opts.Inputs != nil {
+			if err := sink.ShowInputForm(finalCtx, res.Pending); err == nil {
+				inserted = true
+				if err := h.opts.Inputs.AttachLarkCard(finalCtx, res.Pending.RecordID, rt.App.ID, target.ChatID, target.ThreadID, sink.MessageID(), sink.CardID(), int64(sink.Seq())); err == nil {
+					embedded = true
+				} else {
+					h.opts.Logger.Warn("lark hitl embed attach failed",
+						"chat_id", target.ChatID, "record_id", res.Pending.RecordID, "err", err)
+					h.sendInputFallback(finalCtx, rt, target, res.Pending, webURL)
+				}
+			}
+		}
+		if !embedded && !inserted {
+			if err := h.sendInputRequestCard(finalCtx, rt, target, res.Pending, displayAgentName(agent), webURL); err != nil {
+				h.opts.Logger.Warn("lark hitl card failed, falling back to web",
+					"chat_id", target.ChatID, "record_id", res.Pending.RecordID, "err", err)
+			}
 		}
 	}
 	return nil

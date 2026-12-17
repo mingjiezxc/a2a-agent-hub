@@ -13,6 +13,7 @@ const (
 	hitlCardActionSubmit = "hitl_submit"
 	hitlCardActionCancel = "hitl_cancel"
 	hitlFormName         = "hitl_form"
+	hitlFormElementID    = "hitl_form"
 )
 
 // InputCardSpec renders one structured pause request as an interactive card.
@@ -23,9 +24,10 @@ type InputCardSpec struct {
 }
 
 type cardForm struct {
-	Tag      string `json:"tag"`
-	Name     string `json:"name"`
-	Elements []any  `json:"elements"`
+	Tag       string `json:"tag"`
+	ElementID string `json:"element_id,omitempty"`
+	Name      string `json:"name"`
+	Elements  []any  `json:"elements"`
 }
 
 type cardSelectOption struct {
@@ -105,9 +107,6 @@ func marshalInputCard(spec InputCardSpec, form *cardForm, fallback bool) (string
 			intro.WriteString("**确认内容较长，未在卡片中展示完整参数。**")
 			intro.WriteString("\n为避免在看不到完整内容的情况下批准，请到网页控制台查看并提交决定。")
 		}
-		if request.Hint != "" {
-			intro.WriteString("\n\n> " + TruncateText(escapeCardMarkdown(request.Hint), 600))
-		}
 		if request.AskedBy != "" {
 			intro.WriteString("\n\n来自子 Agent：" + escapeCardMarkdown(request.AskedBy))
 		}
@@ -118,26 +117,20 @@ func marshalInputCard(spec InputCardSpec, form *cardForm, fallback bool) (string
 	} else if request.Kind == turn.InputRequestToolApproval {
 		title = "需要你确认后执行"
 		summary = "工具执行需要你的批准"
-		intro.WriteString("**以下工具操作尚未执行，提交前不会运行。**")
-		if request.Hint != "" {
-			intro.WriteString("\n\n" + escapeCardMarkdown(request.Hint))
-		}
 		if request.AskedBy != "" {
-			intro.WriteString("\n\n来自子 Agent：" + escapeCardMarkdown(request.AskedBy))
+			intro.WriteString("来自子 Agent：" + escapeCardMarkdown(request.AskedBy))
 		}
 	} else {
 		title = "Agent 需要你的补充信息"
 		summary = "请回答 Agent 的问题"
 		if request.AskedBy != "" {
-			intro.WriteString("来自子 Agent：" + escapeCardMarkdown(request.AskedBy) + "\n\n")
+			intro.WriteString("来自子 Agent：" + escapeCardMarkdown(request.AskedBy))
 		}
-		if request.Hint != "" {
-			intro.WriteString(escapeCardMarkdown(request.Hint) + "\n\n")
-		}
-		intro.WriteString("请回答下面的问题后提交。")
 	}
 	elements := make([]any, 0, 3)
-	elements = append(elements, cardMarkdown{Tag: "markdown", Content: intro.String()})
+	if strings.TrimSpace(intro.String()) != "" {
+		elements = append(elements, cardMarkdown{Tag: "markdown", Content: intro.String()})
+	}
 	if form != nil {
 		elements = append(elements, *form)
 	}
@@ -187,12 +180,16 @@ func marshalInputCard(spec InputCardSpec, form *cardForm, fallback bool) (string
 }
 
 func buildInputForm(request *turn.InputRequest) (*cardForm, error) {
-	form := &cardForm{Tag: "form", Name: hitlFormName}
+	form := &cardForm{Tag: "form", ElementID: hitlFormElementID, Name: hitlFormName}
 	switch request.Kind {
 	case turn.InputRequestToolApproval:
 		if len(request.Tools) == 0 {
 			return nil, fmt.Errorf("no tools")
 		}
+		form.Elements = append(form.Elements, cardMarkdown{
+			Tag:     "markdown",
+			Content: "**以下操作尚未执行，请批准或拒绝：**",
+		})
 		for i, tool := range request.Tools {
 			name := tool.Name
 			if name == "" {
@@ -235,6 +232,10 @@ func buildInputForm(request *turn.InputRequest) (*cardForm, error) {
 		if len(request.Questions) == 0 {
 			return nil, fmt.Errorf("no questions")
 		}
+		form.Elements = append(form.Elements, cardMarkdown{
+			Tag:     "markdown",
+			Content: "**请回答问题：**",
+		})
 		for i, question := range request.Questions {
 			text := question.Question
 			if strings.TrimSpace(text) == "" {
@@ -242,7 +243,7 @@ func buildInputForm(request *turn.InputRequest) (*cardForm, error) {
 			}
 			form.Elements = append(form.Elements, cardMarkdown{
 				Tag:     "markdown",
-				Content: "**" + escapeCardMarkdown(text) + "**",
+				Content: "**" + escapeCardMarkdownLines(text) + "**",
 			})
 			if len(question.Choices) == 0 {
 				form.Elements = append(form.Elements, cardInputField{

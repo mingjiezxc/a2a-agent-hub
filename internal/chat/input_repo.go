@@ -15,7 +15,8 @@ import (
 
 const inputRequestColumns = `id, turn_id, conversation_id, user_id, agent_id, task_id,
 	context_id, kind, request_id, payload_json, status, lark_app_id, lark_chat_id,
-	lark_thread_id, lark_message_id, answered_turn_id, decision_json, created_at, answered_at`
+	lark_thread_id, lark_message_id, lark_card_id, lark_card_seq, answered_turn_id,
+	decision_json, created_at, answered_at`
 
 func scanInputRequest(sc interface{ Scan(...any) error }) (*turn.InputRecord, error) {
 	var (
@@ -30,8 +31,9 @@ func scanInputRequest(sc interface{ Scan(...any) error }) (*turn.InputRecord, er
 	if err := sc.Scan(
 		&rec.ID, &rec.TurnID, &rec.ConversationID, &rec.UserID, &rec.AgentID,
 		&rec.TaskID, &rec.ContextID, &kind, &requestID, &payloadJSON, &rec.Status,
-		&rec.LarkAppID, &rec.LarkChatID, &rec.LarkThreadID, &rec.LarkMessageID, &rec.AnsweredTurnID,
-		&decisionJSON, &createdAt, &answeredAt,
+		&rec.LarkAppID, &rec.LarkChatID, &rec.LarkThreadID, &rec.LarkMessageID,
+		&rec.LarkCardID, &rec.LarkCardSeq, &rec.AnsweredTurnID, &decisionJSON,
+		&createdAt, &answeredAt,
 	); err != nil {
 		return nil, err
 	}
@@ -97,12 +99,14 @@ func (r *repo) createInputRequest(ctx context.Context, rec turn.InputRecord) err
 	_, err = tx.ExecContext(ctx, `INSERT INTO turn_input_requests
 		(id, turn_id, conversation_id, user_id, agent_id, task_id, context_id,
 		 kind, request_id, payload_json, status, lark_app_id, lark_chat_id,
-		 lark_thread_id, lark_message_id, answered_turn_id, decision_json, created_at, answered_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		 lark_thread_id, lark_message_id, lark_card_id, lark_card_seq, answered_turn_id,
+		 decision_json, created_at, answered_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		rec.ID, rec.TurnID, rec.ConversationID, rec.UserID, rec.AgentID,
 		rec.TaskID, rec.ContextID, string(rec.Request.Kind), rec.Request.ID,
-		string(payload), rec.Status, rec.LarkAppID, rec.LarkChatID, rec.LarkThreadID, rec.LarkMessageID,
-		rec.AnsweredTurnID, decisionJSON, domain.MS(rec.CreatedAt), nullableTime(rec.AnsweredAt))
+		string(payload), rec.Status, rec.LarkAppID, rec.LarkChatID, rec.LarkThreadID,
+		rec.LarkMessageID, rec.LarkCardID, rec.LarkCardSeq, rec.AnsweredTurnID,
+		decisionJSON, domain.MS(rec.CreatedAt), nullableTime(rec.AnsweredAt))
 	if err != nil {
 		return fmt.Errorf("insert input request: %w", err)
 	}
@@ -169,11 +173,13 @@ func (r *repo) claimInputRequest(ctx context.Context, id, status, decisionJSON, 
 	return n > 0, nil
 }
 
-func (r *repo) attachLarkMessage(ctx context.Context, id, appID, chatID, threadID, messageID string) error {
+func (r *repo) attachLarkCard(ctx context.Context, id, appID, chatID, threadID, messageID, cardID string, seq int64) error {
 	if _, err := r.db.ExecContext(ctx, `UPDATE turn_input_requests
-		SET lark_app_id = ?, lark_chat_id = ?, lark_thread_id = ?, lark_message_id = ? WHERE id = ?`,
-		appID, chatID, threadID, messageID, id); err != nil {
-		return fmt.Errorf("attach lark message to input request: %w", err)
+		SET lark_app_id = ?, lark_chat_id = ?, lark_thread_id = ?, lark_message_id = ?,
+			lark_card_id = ?, lark_card_seq = ?
+		WHERE id = ?`,
+		appID, chatID, threadID, messageID, cardID, seq, id); err != nil {
+		return fmt.Errorf("attach lark card to input request: %w", err)
 	}
 	return nil
 }

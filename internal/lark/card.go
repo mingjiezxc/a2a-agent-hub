@@ -19,6 +19,15 @@ const (
 	// CardElementActivity is the element_id of the collapsed "thinking and
 	// tools" panel above the answer.
 	CardElementActivity = "activity"
+	// CardElementStop and CardElementWeb are the element_ids of the top action
+	// bar buttons. column_set itself does not document element_id support, so
+	// the individual buttons are addressable for removal.
+	CardElementStop = "stop"
+	CardElementWeb  = "web"
+
+	// CardActionCancelTurn is the callback value of the top stop button. It
+	// has the same effect as the /cancel chat command.
+	CardActionCancelTurn = "cancel_turn"
 
 	// MaxCardJSONBytes keeps the card entity below the platform's 30 KB limit
 	// for card messages.
@@ -75,6 +84,16 @@ type CardSpec struct {
 	Template string
 	// Activity renders a collapsed process panel above the answer when set.
 	Activity *ActivitySpec
+	// Actions renders the top action bar when set.
+	Actions *ActionBarSpec
+}
+
+// ActionBarSpec describes the buttons above the card body.
+type ActionBarSpec struct {
+	// Stop keeps the stop (/cancel) button available.
+	Stop bool
+	// WebURL renders an open-in-web button when non-empty.
+	WebURL string
 }
 
 // ActivitySpec is the collapsed "thinking and tools" panel content.
@@ -168,9 +187,9 @@ type cardDoc struct {
 }
 
 // BuildCard renders the initial Card JSON 2.0 document. The body order is:
-// collapsed activity panel (optional), streamed answer, status footer. The
-// status element is emitted for streaming cards even when empty so later
-// updates have a target.
+// top action bar (optional), collapsed activity panel (optional), streamed
+// answer, status footer. The status element is emitted for streaming cards
+// even when empty so later updates have a target.
 func BuildCard(spec CardSpec) (string, error) {
 	template := spec.Template
 	if template == "" {
@@ -185,7 +204,12 @@ func BuildCard(spec CardSpec) (string, error) {
 		status = " "
 	}
 
-	elements := make([]any, 0, 3)
+	elements := make([]any, 0, 4)
+	if spec.Actions != nil {
+		if bar, ok := buildActionBar(spec.Actions.Stop, spec.Actions.WebURL); ok {
+			elements = append(elements, bar)
+		}
+	}
 	if spec.Activity != nil {
 		panel := buildActivityPanel(*spec.Activity)
 		elements = append(elements, panel)
@@ -253,6 +277,91 @@ func BuildCard(spec CardSpec) (string, error) {
 		return "", fmt.Errorf("build card: %d bytes exceeds limit %d", len(raw), MaxCardJSONBytes)
 	}
 	return string(raw), nil
+}
+
+func buildActionBar(stop bool, webURL string) (cardColumnSet, bool) {
+	columns := make([]cardColumn, 0, 2)
+	align := "right"
+	if stop {
+		columns = append(columns, cardColumn{
+			Tag:           "column",
+			Width:         "auto",
+			VerticalAlign: "center",
+			Elements: []any{cardButton{
+				Tag:       "button",
+				ElementID: CardElementStop,
+				Text:      cardText{Tag: "plain_text", Content: "停止"},
+				Type:      "default",
+				Size:      "small",
+				Behaviors: []cardBehavior{{
+					Type:  "callback",
+					Value: map[string]any{"action": CardActionCancelTurn},
+				}},
+			}},
+		})
+	}
+	if strings.TrimSpace(webURL) != "" {
+		columns = append(columns, cardColumn{
+			Tag:           "column",
+			Width:         "auto",
+			VerticalAlign: "center",
+			Elements: []any{cardButton{
+				Tag:       "button",
+				ElementID: CardElementWeb,
+				Text:      cardText{Tag: "plain_text", Content: "在网页中查看"},
+				Type:      "default",
+				Size:      "small",
+				Behaviors: []cardBehavior{{
+					Type:       "open_url",
+					DefaultURL: webURL,
+				}},
+			}},
+		})
+	}
+	if len(columns) == 0 {
+		return cardColumnSet{}, false
+	}
+	return cardColumnSet{
+		Tag:             "column_set",
+		FlexMode:        "none",
+		HorizontalAlign: align,
+		Columns:         columns,
+	}, true
+}
+
+// StopDeactivateAction returns the batch_update action that removes the stop
+// button from a finished card. When the card has no web link the bar would be
+// empty, so the stop button is disabled instead of deleting the whole column.
+func StopDeactivateAction(webURL string) (map[string]any, error) {
+	if strings.TrimSpace(webURL) != "" {
+		return map[string]any{
+			"action": "delete_elements",
+			"params": map[string]any{"element_ids": []string{CardElementStop}},
+		}, nil
+	}
+	button := cardButton{
+		Tag:       "button",
+		ElementID: CardElementStop,
+		Text:      cardText{Tag: "plain_text", Content: "停止"},
+		Type:      "default",
+		Size:      "small",
+		Behaviors: []cardBehavior{{
+			Type:  "callback",
+			Value: map[string]any{"action": CardActionCancelTurn},
+		}},
+		Disabled: true,
+	}
+	raw, err := json.Marshal(button)
+	if err != nil {
+		return nil, fmt.Errorf("build disabled stop button: %w", err)
+	}
+	return map[string]any{
+		"action": "update_element",
+		"params": map[string]any{
+			"element_id": CardElementStop,
+			"element":    json.RawMessage(raw),
+		},
+	}, nil
 }
 
 func marshalCard(doc cardDoc) ([]byte, error) {
@@ -510,9 +619,11 @@ func trimToRuneBoundary(s string, maxBytes int) string {
 	})
 }
 
-// StatusMarkdown renders the footer: state, duration, usage, tool count, a
-// detail line for problem states, trace id and a link back to the web console.
-func StatusMarkdown(state turn.State, detail string, usage turn.Usage, tools []turn.ToolCall, traceID, webURL string, elapsed time.Duration) string {
+// StatusMarkdown renders the compact footer: state, duration, token usage, a
+// short failure reason (failed turns only) and the trace id. The tool count
+// lives in the activity panel and the web link lives in the top action bar, so
+// neither is repeated here.
+func StatusMarkdown(state turn.State, detail string, usage turn.Usage, traceID string, elapsed time.Duration) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "**%s**", stateLabel(state))
 	if elapsed > 0 {
@@ -523,16 +634,8 @@ func StatusMarkdown(state turn.State, detail string, usage turn.Usage, tools []t
 	if usage.TotalTokens > 0 || usage.InputTokens > 0 || usage.OutputTokens > 0 {
 		parts = append(parts, fmt.Sprintf("Tokens %d / %d / %d", usage.InputTokens, usage.OutputTokens, usage.TotalTokens))
 	}
-	if n := countTools(tools); n > 0 {
-		parts = append(parts, fmt.Sprintf("工具 %d 次", n))
-	}
-	switch state {
-	case turn.StateFailed, turn.StateCanceled, turn.StateInputRequired:
-		// Progress details live in the activity panel; only problems are
-		// repeated in the always-visible footer.
-		if strings.TrimSpace(detail) != "" {
-			parts = append(parts, oneLine(detail))
-		}
+	if state == turn.StateFailed && strings.TrimSpace(detail) != "" {
+		parts = append(parts, oneLine(detail))
 	}
 	if len(parts) > 0 {
 		b.WriteString("\n")
@@ -542,9 +645,6 @@ func StatusMarkdown(state turn.State, detail string, usage turn.Usage, tools []t
 	var tail []string
 	if traceID != "" {
 		tail = append(tail, fmt.Sprintf("Trace `%s`", traceID))
-	}
-	if webURL != "" {
-		tail = append(tail, fmt.Sprintf("[在网页中查看](%s)", webURL))
 	}
 	if len(tail) > 0 {
 		b.WriteString("\n")

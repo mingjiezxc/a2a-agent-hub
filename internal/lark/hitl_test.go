@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -106,8 +107,11 @@ func TestBuildInputRequestCardToolApproval(t *testing.T) {
 	if !strings.Contains(raw, "namespace") || !strings.Contains(raw, "mystore") {
 		t.Fatalf("tool args missing from card: %s", raw)
 	}
-	if !strings.Contains(raw, "需要批准集群变更") {
-		t.Fatalf("hint missing from card: %s", raw)
+	if strings.Contains(raw, "需要批准集群变更") {
+		t.Fatalf("card must not repeat the agent hint: %s", raw)
+	}
+	if form["element_id"] != hitlFormElementID {
+		t.Fatalf("form element_id = %v, want %s", form["element_id"], hitlFormElementID)
 	}
 }
 
@@ -174,6 +178,96 @@ func TestBuildInputRequestCardFallsBackWhenOversize(t *testing.T) {
 	}
 	if !strings.Contains(raw, "hub.example.com") || !strings.Contains(raw, "内容较长") {
 		t.Fatalf("fallback card missing web link/warning: %s", raw)
+	}
+}
+
+func TestBuildInputRequestCardPreservesQuestionNewlines(t *testing.T) {
+	raw, err := BuildInputRequestCard(InputCardSpec{
+		Request: &turn.InputRequest{
+			Kind: turn.InputRequestAskUser,
+			ID:   "q-1",
+			Questions: []turn.AskUserQuestion{{
+				Question: "第一行\n第二行 *强调*",
+			}},
+		},
+		AgentName: "Agent",
+	})
+	if err != nil {
+		t.Fatalf("BuildInputRequestCard: %v", err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
+		t.Fatalf("decode card: %v", err)
+	}
+	var markdowns []string
+	var walk func(any)
+	walk = func(v any) {
+		switch typed := v.(type) {
+		case map[string]any:
+			if typed["tag"] == "markdown" {
+				if content, ok := typed["content"].(string); ok {
+					markdowns = append(markdowns, content)
+				}
+			}
+			for _, child := range typed {
+				walk(child)
+			}
+		case []any:
+			for _, child := range typed {
+				walk(child)
+			}
+		}
+	}
+	walk(doc)
+	joined := strings.Join(markdowns, "\n---\n")
+	if !strings.Contains(joined, "第一行\n第二行") {
+		t.Fatalf("question newlines were collapsed: %s", joined)
+	}
+	if strings.Contains(joined, "*强调*") {
+		t.Fatalf("question markdown was not escaped: %s", joined)
+	}
+}
+
+func TestSinkShowInputFormInsertsIntoOriginalCard(t *testing.T) {
+	card := &fakeCard{cardID: "card_orig"}
+	sink := newTestSink(card)
+	ctx := context.Background()
+	if err := sink.Open(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := sink.Delta(ctx, "需要确认"); err != nil {
+		t.Fatal(err)
+	}
+	req := &turn.InputRequest{
+		RecordID: "ir_1",
+		Kind:     turn.InputRequestToolApproval,
+		Hint:     "不应重复的长提示",
+		Tools:    []turn.ToolApprovalRequest{{ID: "tool-1", Name: "kubectl_apply"}},
+	}
+	if err := sink.Finish(ctx, turn.Result{Text: "需要确认", State: turn.StateInputRequired, Pending: req}); err != nil {
+		t.Fatal(err)
+	}
+	if err := sink.ShowInputForm(ctx, req); err != nil {
+		t.Fatalf("ShowInputForm: %v", err)
+	}
+	batches := card.callsOf("batch_update")
+	if len(batches) != 1 {
+		t.Fatalf("batch updates = %+v", batches)
+	}
+	call := batches[0]
+	if call.CardID != "card_orig" {
+		t.Fatalf("batch card = %q", call.CardID)
+	}
+	for _, want := range []string{`"action":"add_elements"`, `"insert_before"`, `"target_element_id":"status"`, `"hitl_form"`, `"hitl_submit"`} {
+		if !strings.Contains(call.Content, want) {
+			t.Errorf("batch actions missing %q: %s", want, call.Content)
+		}
+	}
+	if strings.Contains(call.Content, "不应重复的长提示") {
+		t.Errorf("embedded form repeated the hint: %s", call.Content)
+	}
+	if sink.Seq() <= 0 {
+		t.Fatal("sequence not advanced")
 	}
 }
 
@@ -275,10 +369,10 @@ func (f *fakeInputs) ClaimInputRequest(_ context.Context, userID string, source 
 	}, nil
 }
 
-func (f *fakeInputs) AttachLarkMessage(_ context.Context, recordID, appID, chatID, threadID, messageID string) error {
+func (f *fakeInputs) AttachLarkCard(_ context.Context, recordID, appID, chatID, threadID, messageID, cardID string, seq int64) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.attached = append(f.attached, recordID+"|"+appID+"|"+chatID+"|"+threadID+"|"+messageID)
+	f.attached = append(f.attached, recordID+"|"+appID+"|"+chatID+"|"+threadID+"|"+messageID+"|"+cardID+"|"+strconv.FormatInt(seq, 10))
 	return nil
 }
 
@@ -390,6 +484,121 @@ func TestHandlerHitlCardActionClaimsAndContinues(t *testing.T) {
 	}
 }
 
+func TestHandlerHitlEmbeddedSubmitUpdatesCardInPlace(t *testing.T) {
+	inputs := &fakeInputs{}
+	f := newHandlerFixture(t, func(opts *HandlerOptions) { opts.Inputs = inputs })
+	ctx := context.Background()
+	inputs.record = &turn.InputRecord{
+		ID: "ir_1", ConversationID: "cv_1", UserID: "u_ou_user_1", AgentID: "ag_1",
+		TaskID: "task-1", ContextID: "ctx-1", Status: turn.InputStatusOpen,
+		LarkAppID: "la_1", LarkChatID: "oc_p2p_1", LarkMessageID: "om_req_1",
+		LarkCardID: "card_orig", LarkCardSeq: 7,
+		Request: turn.InputRequest{Kind: turn.InputRequestToolApproval, TaskID: "task-1", ContextID: "ctx-1",
+			Tools: []turn.ToolApprovalRequest{{ID: "tool-1", Name: "kubectl_apply"}}},
+	}
+	done := make(chan struct{})
+	f.runner.emit = func(context.Context, turn.Sink) {
+		select {
+		case <-done:
+		default:
+			close(done)
+		}
+	}
+	resp, err := f.h.HandleCardAction(ctx, f.rt, CardAction{
+		OpenID: "ou_user_1", ChatID: "oc_p2p_1", MessageID: "om_req_1",
+		Name: hitlCardActionSubmit, FormValue: map[string]any{"t0": "approve"},
+	})
+	if err != nil {
+		t.Fatalf("HandleCardAction: %v", err)
+	}
+	if resp == nil || resp.ToastType != "success" {
+		t.Fatalf("response = %+v", resp)
+	}
+	if resp.CardJSON != "" {
+		t.Fatalf("embedded submit must not replace the whole card: %s", resp.CardJSON)
+	}
+	batches := f.card.callsOf("batch_update")
+	if len(batches) != 1 || batches[0].CardID != "card_orig" || batches[0].Seq != 8 {
+		t.Fatalf("batch updates = %+v", batches)
+	}
+	for _, want := range []string{`"element_id":"hitl_form"`, "已提交你的决定", `"element_id":"status"`} {
+		if !strings.Contains(batches[0].Content, want) {
+			t.Errorf("batch update missing %q: %s", want, batches[0].Content)
+		}
+	}
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("continuation did not start")
+	}
+}
+
+func TestHandlerCancelTurnEmbeddedCard(t *testing.T) {
+	inputs := &fakeInputs{}
+	f := newHandlerFixture(t, func(opts *HandlerOptions) { opts.Inputs = inputs })
+	ctx := context.Background()
+	inputs.record = &turn.InputRecord{
+		ID: "ir_1", ConversationID: "cv_1", UserID: "u_ou_user_1", AgentID: "ag_1",
+		TaskID: "task-1", Status: turn.InputStatusOpen,
+		LarkAppID: "la_1", LarkChatID: "oc_p2p_1", LarkMessageID: "om_req_1",
+		LarkCardID: "card_orig", LarkCardSeq: 3,
+		Request: turn.InputRequest{Kind: turn.InputRequestToolApproval, TaskID: "task-1"},
+	}
+	resp, err := f.h.HandleCardAction(ctx, f.rt, CardAction{
+		OpenID: "ou_user_1", ChatID: "oc_p2p_1", MessageID: "om_req_1",
+		Action: CardActionCancelTurn,
+	})
+	if err != nil {
+		t.Fatalf("HandleCardAction: %v", err)
+	}
+	if resp == nil || resp.ToastType != "success" || resp.CardJSON != "" {
+		t.Fatalf("response = %+v", resp)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		batches := f.card.callsOf("batch_update")
+		if len(batches) == 1 {
+			if batches[0].CardID != "card_orig" || batches[0].Seq != 4 ||
+				!strings.Contains(batches[0].Content, "已取消等待") {
+				t.Fatalf("batch = %+v", batches[0])
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("embedded cancel did not update the card: %+v", batches)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	inputs.mu.Lock()
+	canceled := append([]string(nil), inputs.canceled...)
+	inputs.mu.Unlock()
+	if len(canceled) != 1 {
+		t.Fatalf("canceled = %+v", canceled)
+	}
+}
+
+func TestHandlerCancelTurnStopsRunningTurn(t *testing.T) {
+	f := newHandlerFixture(t, nil)
+	canceled := make(chan struct{})
+	f.h.mu.Lock()
+	f.h.running["la_1:oc_p2p_1"] = runningTurn{cancel: func() { close(canceled) }}
+	f.h.mu.Unlock()
+	resp, err := f.h.HandleCardAction(context.Background(), f.rt, CardAction{
+		OpenID: "ou_user_1", ChatID: "oc_p2p_1", Action: CardActionCancelTurn,
+	})
+	if err != nil {
+		t.Fatalf("HandleCardAction: %v", err)
+	}
+	if resp == nil || resp.ToastType != "success" {
+		t.Fatalf("response = %+v", resp)
+	}
+	select {
+	case <-canceled:
+	case <-time.After(time.Second):
+		t.Fatal("running turn was not canceled")
+	}
+}
+
 func TestHandlerPausedTurnSendsInteractiveCard(t *testing.T) {
 	inputs := &fakeInputs{}
 	f := newHandlerFixture(t, func(opts *HandlerOptions) { opts.Inputs = inputs })
@@ -421,17 +630,18 @@ func TestHandlerPausedTurnSendsInteractiveCard(t *testing.T) {
 	inputs.mu.Lock()
 	attached := append([]string(nil), inputs.attached...)
 	inputs.mu.Unlock()
-	if len(attached) != 1 || !strings.Contains(attached[0], "ir_1|la_1|") {
+	if len(attached) != 1 || !strings.Contains(attached[0], "ir_1|la_1|") ||
+		!strings.Contains(attached[0], "|card_1|") {
 		t.Fatalf("attached = %+v", attached)
 	}
 	var sawForm bool
 	for _, call := range f.card.snapshot() {
-		if call.Op == "create" && strings.Contains(call.Content, `"tag":"form"`) && strings.Contains(call.Content, hitlCardActionSubmit) {
+		if call.Op == "batch_update" && strings.Contains(call.Content, `"tag":"form"`) && strings.Contains(call.Content, hitlCardActionSubmit) {
 			sawForm = true
 		}
 	}
 	if !sawForm {
-		t.Fatal("paused turn did not send an interactive form card")
+		t.Fatal("paused turn did not embed the form into the original card")
 	}
 }
 

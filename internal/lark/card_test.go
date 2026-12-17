@@ -299,27 +299,35 @@ func TestCardSettings(t *testing.T) {
 
 func TestStatusMarkdown(t *testing.T) {
 	got := StatusMarkdown(turn.StateCompleted, "过程细节", turn.Usage{InputTokens: 128, OutputTokens: 64, TotalTokens: 192},
-		[]turn.ToolCall{{Name: "web_search", Status: "ok"}, {Name: "fetch"}},
-		"trace-abc", "https://hub.example.com/?conversation=cv_1", 3200*time.Millisecond)
+		"trace-abc", 3200*time.Millisecond)
 	for _, want := range []string{
-		"**已完成**", "3.2s", "Tokens 128 / 64 / 192", "工具 2 次",
-		"Trace `trace-abc`", "[在网页中查看](https://hub.example.com/?conversation=cv_1)",
+		"**已完成**", "3.2s", "Tokens 128 / 64 / 192",
+		"Trace `trace-abc`",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("status markdown missing %q in:\n%s", want, got)
 		}
 	}
-	if strings.Contains(got, "过程细节") {
-		t.Errorf("completed turns keep progress details in the panel: %s", got)
+	for _, unwanted := range []string{"过程细节", "工具 2 次", "在网页中查看"} {
+		if strings.Contains(got, unwanted) {
+			t.Errorf("footer repeats %q: %s", unwanted, got)
+		}
 	}
 
-	failed := StatusMarkdown(turn.StateFailed, "上游超时", turn.Usage{}, nil, "", "", 0)
+	failed := StatusMarkdown(turn.StateFailed, "上游超时", turn.Usage{}, "", 0)
 	if !strings.Contains(failed, "**失败**") || !strings.Contains(failed, "上游超时") {
 		t.Errorf("failed status = %q", failed)
 	}
-	canceled := StatusMarkdown(turn.StateCanceled, "", turn.Usage{}, nil, "", "", 0)
+	canceled := StatusMarkdown(turn.StateCanceled, "取消原因", turn.Usage{}, "", 0)
 	if !strings.Contains(canceled, "**已取消**") {
 		t.Errorf("canceled status = %q", canceled)
+	}
+	if strings.Contains(canceled, "取消原因") {
+		t.Errorf("canceled footer repeats detail: %q", canceled)
+	}
+	waiting := StatusMarkdown(turn.StateInputRequired, "我无法直接重启 uat-middleware/redis：很长的重复说明", turn.Usage{TotalTokens: 321131}, "trace-1", 83500*time.Millisecond)
+	if strings.Contains(waiting, "我无法直接重启") {
+		t.Errorf("input_required footer repeats the agent message: %q", waiting)
 	}
 }
 

@@ -44,14 +44,15 @@ func (s *Service) PendingInputByLarkMessage(ctx context.Context, appID, chatID, 
 	return rec, nil
 }
 
-// AttachLarkMessage records the confirmation card's message id after it was
-// sent. The id is the only thing a later card callback needs to find the
-// request; no request id supplied by the client is trusted.
-func (s *Service) AttachLarkMessage(ctx context.Context, recordID, appID, chatID, threadID, messageID string) error {
+// AttachLarkCard records the Lark message and CardKit card ids after the
+// confirmation UI is in place. The message id finds the request on a later
+// callback; the card id and sequence let that callback update the original
+// card in place. No request id supplied by the client is trusted.
+func (s *Service) AttachLarkCard(ctx context.Context, recordID, appID, chatID, threadID, messageID, cardID string, seq int64) error {
 	if strings.TrimSpace(recordID) == "" || strings.TrimSpace(messageID) == "" {
 		return apperr.Invalid("确认请求或卡片消息为空")
 	}
-	if err := s.repo.attachLarkMessage(ctx, recordID, strings.TrimSpace(appID), strings.TrimSpace(chatID), strings.TrimSpace(threadID), strings.TrimSpace(messageID)); err != nil {
+	if err := s.repo.attachLarkCard(ctx, recordID, strings.TrimSpace(appID), strings.TrimSpace(chatID), strings.TrimSpace(threadID), strings.TrimSpace(messageID), strings.TrimSpace(cardID), seq); err != nil {
 		return apperr.Internal(err)
 	}
 	return nil
