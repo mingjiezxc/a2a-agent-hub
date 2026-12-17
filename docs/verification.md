@@ -1122,3 +1122,38 @@ Hub 新增 kagent HITL v1 客户端支持：只在 Agent Card 声明
 | sre-dev-agent | 卡片原本已声明 HITL 扩展；AgentTemplate `sre-dev-agent` 的 systemPrompt 追加“写操作/关键变更确认时调用内置 `ask_user` 发起结构化选项”的约束（备份见上，模板 generation 17），Agent 条件 `Ready=True`；该 Agent 的 kubectl 写入走内建技能而非 MCP 审批面，故未加 `requireApproval`（仅 lark 上传工具已有审批） |
 | 待人工验证 | 未用真实 sre-dev-agent 发起一次新的镜像升级来实点卡片；旧 `input-required` 任务没有 HITL payload 无法补答，需重新发起任务后验证；浏览器 E2E 未重跑 |
 | 回滚 | `.102` 用 `kubectl set image deploy/a2a-agent-hub hub=a2a-agent-hub:test-20261216-a88a2a4-subdomain2` 并等待 rollout；`.49` 将 `40-workloads.yaml` tag 改为 `ab2cc4f` 后 apply；`0010_input_requests.sql` 为纯新增表/索引，旧版本可忽略；DB 可回滚备份 dump；sre-dev-agent 提示词用备份文件 `sre-dev-agent-prompt.txt` 还原 |
+
+## Lark 卡片内嵌确认表单与精简页脚（.102，2026-12-17）
+
+代码 `9f14d1d`：HITL 表单不再另发第二张卡，改为通过 CardKit `batch_update`/`add_elements` 插入原流式卡片
+（在 `status` footer 前，`hitl_form` 元素）；提交/取消通过 `update_element` 原地替换表单并移除控件。
+卡片顶部新增 `停止`（`cancel_turn`，等价 `/cancel`，含取消等待中的 HITL）与 `在网页中查看`
+（`open_url`）按钮；footer 只保留状态/耗时、Tokens、Trace，不再重复工具次数、`input_required` 长 detail
+和网页链接。旧独立卡与内嵌失败降级路径保留兼容。
+
+| check | evidence |
+|---|---|
+| 测试 | `go test ./...` 通过；`pnpm lint`、`pnpm typecheck`、`pnpm test`（29 files / 141 tests）通过；新增 `ShowInputForm`、`cancel_turn`、embed 提交/取消原地更新、换行保留等单测 |
+| 迁移 | `0011_input_request_lark_card.sql` 增加 `turn_input_requests.lark_card_id` / `lark_card_seq`；`.102` `schema_migrations=11`、两列存在 |
+| .102 备份 | `/root/backup/a2a-hub-102-pre-lark-card-20261217-155428/`：`pre.dump` 175K、旧 `deployment.yaml`、`schema.txt=10` |
+| .102 发布 | 镜像 `a2a-agent-hub:test-20261217-9f14d1d`（commit `9f14d1d`）导入并 apply；`kubectl diff` 仅镜像 tag/generation；rollout `1/1`，Pod `a2a-agent-hub-f4f969d75-7mfbf` `Running`、`restarts=0`；`https://a2a.majorc.eu.org/api/auth/config` 返回 `version=9f14d1d`，`/healthz`、`/readyz` 200 |
+| .49 Hub | 按约定生产 Hub 需明确确认后发布；本次**未更新** `.49` Hub（仍为 `8ac0b78`），`.49` 的 sre-dev-agent RBAC 变更已按用户新要求生效（见下） |
+| 回滚 | `.102` 回退镜像 `a2a-agent-hub:test-20261217-8ac0b78`；`0011` 为纯新增列，旧版本可忽略；DB 备份见上 |
+| 待验收 | 尚未在真实 Lark 会话中实点一次内嵌卡片；需在 `.102` 测试会话或发布 `.49` 后确认 CardKit `add_elements`/`update_element` 实际渲染与按钮回调 |
+
+## sre-dev-agent 全 namespace StatefulSet 重启权限（.49，2026-12-17）
+
+按用户追加要求“所有名称空间的 重启 权限”，在 `agent-deploy/kagent/95-sre-dev-agent.yaml` 的
+ClusterRole `sre-dev-agent-kubectl` 增加规则：
+`apiGroups: ["apps"] / resources: ["statefulsets"] / verbs: ["get","list","watch","patch"]`。
+只改映射清单与 `.49` ClusterRole；不授予 delete/update、delete pods、pods/exec、pods/eviction、scale
+或其他资源权限。
+
+| check | evidence |
+|---|---|
+| 备份 | `/root/backup/a2a-hub-prod-rbac-20261217-154219/`：旧 `95-sre-dev-agent.yaml`、旧 `clusterrole-sre-dev-agent-kubectl.yaml` |
+| 变更 | `kubectl diff` 仅新增 `apps/statefulsets` 规则；`kubectl apply` 成功（`clusterrole.rbac.authorization.k8s.io/sre-dev-agent-kubectl configured`） |
+| 授权验证 | SA `system:serviceaccount:kagent:sre-dev-agent-kubectl`：`get/list/patch statefulsets` 在 `uat-middleware`、`prd-middleware`、`default` 均为 yes；`delete statefulsets`、`update statefulsets`、`delete pods`、`create pods/exec`、`create pods/eviction` 均为 no |
+| 精确对象验证 | 以该 SA 对 `uat-middleware/statefulset redis` 做 server dry-run merge patch（`kubectl.kubernetes.io/restartedAt` 注解）成功返回 `statefulset.apps/redis`（未产生真实变更） |
+| 后续 | sre-dev-agent 可重试 `kubectl -n uat-middleware rollout restart statefulset/redis`，随后只读验收 Pod/AOF/PING；实际重启未由本次代执行 |
+| 回滚 | 将 `95-sre-dev-agent.yaml` 恢复旧备份后 apply，或对 ClusterRole 删除该规则；不影响其他既有权限 |

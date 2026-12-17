@@ -32,7 +32,7 @@ spec:
       containers:
         - name: hub
           # Imported into .102 containerd via `docker save | k3s ctr images import`.
-          image: a2a-agent-hub:test-20261217-8ac0b78
+          image: a2a-agent-hub:test-20261217-9f14d1d
           imagePullPolicy: Never
           envFrom:
             - configMapRef:
