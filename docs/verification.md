@@ -1095,7 +1095,7 @@ Kagent UI 的 Schedules 页面完成。
 | 验收脚本 | `EXPECTED_IMAGE_TAG=ab2cc4f bash agent-deploy/a2a-agent-hub/90-verify-a2a-hub.sh` **PASS=42 FAIL=1**；唯一 FAIL 仍为既有 Lark 绑定 4≠7（非本次引入） |
 | 回滚 | 上一镜像 `10.82.64.172/ops/a2a-agent-hub:ad1ccea` 仍在镜像仓；清单备份在 `/root/backup/a2a-hub-prod-pre-mcp-refs-20261216-091255/40-workloads.yaml`；回滚把 tag 改回并按清单 apply，无迁移 |
 
-## A2A 人工确认（HITL）与交互卡片（本地验证，尚未部署）
+## A2A 人工确认（HITL）与交互卡片（.102 验证 / .49 生产，2026-12-17）
 
 Hub 新增 kagent HITL v1 客户端支持：只在 Agent Card 声明
 `https://kagent.dev/extensions/hitl/v1` 且回合来自 Web/Lark 时激活扩展；
@@ -1112,6 +1112,13 @@ Hub 新增 kagent HITL v1 客户端支持：只在 Agent Card 声明
 | Web | `InputRequestCard.test.tsx` 覆盖工具批准/拒绝原因、ask_user 单选/多选/自由填写、unknown 仅取消；`ChatPage.hitl.test.tsx` 覆盖刷新后表单、输入框禁用与 answer 请求体；`cd web && pnpm test` **29 files / 141 tests passed**，`pnpm lint`、`pnpm typecheck`、`pnpm build` 通过 |
 | Lark | `internal/lark/hitl_test.go` 覆盖 Card 2.0 form 结构、Card 表单解析、发起人校验、过期/重复处理、取消、暂停后发送交互卡与 AttachMessageID、超大内容无盲批按钮降级；`manager_card_action_test.go` 覆盖 `form_value`/`open_message_id` 回调字段 |
 | Go | `go test ./...` 全包通过（测试库 `TEST_DATABASE_URL`）；`go test -race ./internal/a2a ./internal/chat ./internal/lark ./cmd/dev-agent` 通过；`go vet ./...` 干净；`gofmt -l` 无输出 |
-| 文档 | `README.md`、`docs/api-contract.md`、`docs/kagent-integration.md`、`docs/lark-setup.md`、`docs/a2a-cli.md` 已更新 |
-| 未部署 | 本次未构建/发布镜像、未改 `.102`/`.49` 运行实例，也未执行 sre-dev-agent 的集群镜像 apply；浏览器 E2E 未重跑 |
-| 部署后需做 | 发布 Hub 后核对 sre-dev-agent 卡片声明 HITL，并在其 AgentTemplate 对写集群 MCP 工具设置 `requireApproval: true`（或提示词改用 `ask_user`）；重新发起镜像升级，在 Web/Lark 卡片中确认。旧暂停任务没有 HITL payload，无法补答，必须重新发起 |
+| 文档 | `README.md`、`docs/api-contract.md`、`docs/kagent-integration.md`、`docs/lark-setup.md`、`docs/a2a-cli.md` 已更新；仓库新增 `AGENTS.md`，记录开发完成后默认自动部署 `.102` 的约定 |
+| 镜像 | 源码 `8ac0b78`；`10.82.64.172:5000/ops/a2a-agent-hub:8ac0b78` 推送成功，manifest digest `sha256:fba3d951f31673ddbeb9e3de916ae6b34e433f33c1babf4c4f16548430b94aae`；同一构建的 `.102` 本地镜像 `a2a-agent-hub:test-20261217-8ac0b78` 导入 `.102` containerd |
+| .102 备份 | `/root/backup/a2a-hub-102-pre-hitl-20261217-151454/`：`pre.dump` 169K、`deployment.yaml`、`configmap.yaml`、`schema_migrations.txt`、`counts.txt`；发布前镜像 `a2a-agent-hub:test-20261216-a88a2a4-subdomain2`、`schema_migrations=9`、`users=1 agents=2 conversations=0 messages=0` |
+| .102 发布 | `kubectl diff` 仅镜像 tag（及 generation/last-applied）变化；`kubectl apply -f deploy/k8s-test/40-deployment.yaml` 后 rollout `1/1`，Pod `a2a-agent-hub-66857cfd5-tz2f2` `Running`、`restarts=0`；`https://a2a.majorc.eu.org/api/auth/config` 返回 `version=8ac0b78`，`/healthz`、`/readyz` 200；DB `schema_migrations` 9→10、`turn_input_requests` 已建、计数 `1|2|0|0` 保持 |
+| .49 备份 | `/root/backup/a2a-hub-prod-pre-hitl-20261217-151454/`：`pre.dump` 192K、`deployment.yaml`、`configmap.yaml`、`40-workloads.yaml`、`90-verify-a2a-hub.sh`、`agenttemplate-sre-dev-agent.yaml`、`sre-dev-agent-prompt.txt`；发布前镜像 `...:ab2cc4f`、`schema_migrations=9`、`users=2 agents=9 agent_sources=1 conversations=5 messages=26 usage_events=13` |
+| .49 发布 | `kubectl diff -f agent-deploy/a2a-agent-hub/40-workloads.yaml` 仅镜像 tag（及 generation/last-applied）变化；apply 后 rollout `1/1`，Pod `a2a-agent-hub-5ffd7f87-s4mfw` `Running`、`restarts=0`；`http://10.82.57.49:30094/api/auth/config` 返回 `version=8ac0b78`，`/healthz`、`/readyz` 200；DB `schema_migrations` 9→10、`turn_input_requests` 已建、计数 `2|9|1|5|26|13` 保持；未登录新路由返回 403 CSRF（路由存在） |
+| .49 验收 | 更新 `90-verify-a2a-hub.sh` 的 active Agent 期望为当前 9 个（含 `n8n-dev`/`n8n-ops`）后，`EXPECTED_IMAGE_TAG=8ac0b78` 运行结果 **PASS=42 FAIL=1**；唯一 FAIL 为既有 Lark 绑定 4≠7（非本次引入；README 已记录） |
+| sre-dev-agent | 卡片原本已声明 HITL 扩展；AgentTemplate `sre-dev-agent` 的 systemPrompt 追加“写操作/关键变更确认时调用内置 `ask_user` 发起结构化选项”的约束（备份见上，模板 generation 17），Agent 条件 `Ready=True`；该 Agent 的 kubectl 写入走内建技能而非 MCP 审批面，故未加 `requireApproval`（仅 lark 上传工具已有审批） |
+| 待人工验证 | 未用真实 sre-dev-agent 发起一次新的镜像升级来实点卡片；旧 `input-required` 任务没有 HITL payload 无法补答，需重新发起任务后验证；浏览器 E2E 未重跑 |
+| 回滚 | `.102` 用 `kubectl set image deploy/a2a-agent-hub hub=a2a-agent-hub:test-20261216-a88a2a4-subdomain2` 并等待 rollout；`.49` 将 `40-workloads.yaml` tag 改为 `ab2cc4f` 后 apply；`0010_input_requests.sql` 为纯新增表/索引，旧版本可忽略；DB 可回滚备份 dump；sre-dev-agent 提示词用备份文件 `sre-dev-agent-prompt.txt` 还原 |
