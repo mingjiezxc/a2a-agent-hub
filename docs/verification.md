@@ -1137,9 +1137,10 @@ Hub 新增 kagent HITL v1 客户端支持：只在 Agent Card 声明
 | 迁移 | `0011_input_request_lark_card.sql` 增加 `turn_input_requests.lark_card_id` / `lark_card_seq`；`.102` `schema_migrations=11`、两列存在 |
 | .102 备份 | `/root/backup/a2a-hub-102-pre-lark-card-20261217-155428/`：`pre.dump` 175K、旧 `deployment.yaml`、`schema.txt=10` |
 | .102 发布 | 镜像 `a2a-agent-hub:test-20261217-9f14d1d`（commit `9f14d1d`）导入并 apply；`kubectl diff` 仅镜像 tag/generation；rollout `1/1`，Pod `a2a-agent-hub-f4f969d75-7mfbf` `Running`、`restarts=0`；`https://a2a.majorc.eu.org/api/auth/config` 返回 `version=9f14d1d`，`/healthz`、`/readyz` 200 |
-| .49 Hub | 按约定生产 Hub 需明确确认后发布；本次**未更新** `.49` Hub（仍为 `8ac0b78`），`.49` 的 sre-dev-agent RBAC 变更已按用户新要求生效（见下） |
-| 回滚 | `.102` 回退镜像 `a2a-agent-hub:test-20261217-8ac0b78`；`0011` 为纯新增列，旧版本可忽略；DB 备份见上 |
-| 待验收 | 尚未在真实 Lark 会话中实点一次内嵌卡片；需在 `.102` 测试会话或发布 `.49` 后确认 CardKit `add_elements`/`update_element` 实际渲染与按钮回调 |
+| .49 备份 | `/root/backup/a2a-hub-prod-pre-lark-card-20261217-155952/`：`pre.dump` 203K、旧 `deployment.yaml`、旧 `40-workloads.yaml`、旧 `90-verify-a2a-hub.sh`；发布前 `schema_migrations=10`、`users=2 agents=9 conversations=6 messages=32` |
+| .49 发布 | 用户确认“发布 .49”后，将 `40-workloads.yaml` 镜像改为 `10.82.64.172/ops/a2a-agent-hub:9f14d1d`（已推送 digest `sha256:64e046ff…`）；`kubectl diff` 仅镜像 tag/generation；apply 后 rollout `1/1`，Pod `a2a-agent-hub-d5bd74bf7-hwsd4` `Running`、`restarts=0`；`http://10.82.57.49:30094/api/auth/config` 返回 `version=9f14d1d`，`/healthz`、`/readyz` 200；DB `schema_migrations=11`、`lark_card_id`/`lark_card_seq` 两列存在、计数 `2|9|6|32` 保持；`90-verify-a2a-hub.sh`（`EXPECTED_IMAGE_TAG=9f14d1d`）**PASS=42 FAIL=1**，唯一 FAIL 仍为既有 Lark 绑定 4≠7 |
+| 回滚 | `.102` 回退镜像 `a2a-agent-hub:test-20261217-8ac0b78`；`.49` 回退镜像 `10.82.64.172/ops/a2a-agent-hub:8ac0b78` 并按清单 apply；`0011` 为纯新增列，旧版本可忽略；DB 备份见上 |
+| 待验收 | 尚未在真实 Lark 会话中实点内嵌卡片；`.49` 发布后需在真实 sre-dev-agent 会话确认 CardKit `add_elements`/`update_element` 实际渲染、顶部停止/网页按钮与按钮回调 |
 
 ## sre-dev-agent 全 namespace StatefulSet 重启权限（.49，2026-12-17）
 
