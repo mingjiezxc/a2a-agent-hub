@@ -1158,3 +1158,20 @@ ClusterRole `sre-dev-agent-kubectl` 增加规则：
 | 精确对象验证 | 以该 SA 对 `uat-middleware/statefulset redis` 做 server dry-run merge patch（`kubectl.kubernetes.io/restartedAt` 注解）成功返回 `statefulset.apps/redis`（未产生真实变更） |
 | 后续 | sre-dev-agent 可重试 `kubectl -n uat-middleware rollout restart statefulset/redis`，随后只读验收 Pod/AOF/PING；实际重启未由本次代执行 |
 | 回滚 | 将 `95-sre-dev-agent.yaml` 恢复旧备份后 apply，或对 ClusterRole 删除该规则；不影响其他既有权限 |
+
+## Lark 卡片运行态动画与网页链接对话 ID（.102，2026-12-17）
+
+代码 `3c3214e`：回合运行时折叠面板标题以 `进行中.` → `进行中..` → `进行中...` 循环，
+通过 CardKit `partial_update_element` 只更新 `activity` 的 `header`（不提交 `expanded`/`elements`/`border`），
+回合结束/失败/取消前先停止动画再写最终统计；动画失败只记录告警、不降级卡片。
+「在网页中查看」与 HITL 网页链接统一改为 `/?c=<conversation id>`，不再使用 `?conversation=`。
+
+| check | evidence |
+|---|---|
+| 测试 | `TEST_DATABASE_URL=... go test -race ./...` 全包通过；`make lint` 无输出；`make web-check` 通过（29 files / 141 tests）；新增 `activity_animation_test.go`、`conversation_link_test.go` |
+| CardKit 探针 | lark-cli bot 应用创建未发送的 Card 2.0 实体 `7720188108091984860`，对 `activity` 执行仅含完整 `header` 的 `partial_update_element` 两次均成功（返回无错误），验证 payload 结构被平台接受 |
+| .102 备份 | `/root/backup/a2a-hub-102-pre-anim-20261217-163535/deployment.yaml`（旧部署清单，回滚镜像 `a2a-agent-hub:test-20261217-9f14d1d`） |
+| .102 发布 | 镜像 `a2a-agent-hub:test-20261217-3c3214e`（commit `3c3214e`）导入并 apply；`kubectl diff` 仅镜像 tag/generation；rollout `1/1`，Pod `a2a-agent-hub-69d867648f-7p57x` Running、restarts=0；`/api/auth/config` version `3c3214e`、`/healthz`、`/readyz` 200；Lark bot `cli_a8d2473d27b0d00c` 启动；无数据库迁移 |
+| 链接修复 | `TestConversationWebLinkUsesConversationIDParam` 断言卡片 `open_url` 为 `https://hub.example.com/?c=cv_01a28306766d7e59a4eb4a22baa4264c` 且不含 `?conversation=`；HITL 续跑与卡片回调路径统一走 `cardConversationURL` |
+| 待验收 | 尚未在真实飞书会话中目视确认运行态圆点动画、展开面板不被重置及点击「在网页中查看」进入 .102 对应会话 |
+| 回滚 | `.102` 回退 `a2a-agent-hub:test-20261217-9f14d1d` 并等待 rollout；无数据库迁移需回滚 |
