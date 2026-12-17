@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mingjiezxc/a2a-agent-hub/internal/apperr"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/audit"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/db"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/domain"
@@ -37,6 +38,8 @@ type HandlerOptions struct {
 	Events EventStore
 	// Runner executes the turn.
 	Runner turn.Runner
+	// Inputs persists and claims structured HITL pauses (optional).
+	Inputs InputService
 	// Audit records lark.bot.message / lark.card.error.
 	Audit audit.Recorder
 	// Logger is used for diagnostics (default: slog.Default()).
@@ -150,7 +153,7 @@ func (h *Handler) HandleMessage(ctx context.Context, rt *AppRuntime, msg Inbound
 	case CommandNew:
 		return h.handleNew(ctx, rt, msg)
 	case CommandCancel:
-		return h.handleCancel(ctx, rt, msg)
+		return h.handleCancel(ctx, rt, msg, user)
 	case CommandUnknown:
 		return h.reply(ctx, rt, msg, fmt.Sprintf("未知命令：/%s\n\n%s", cmd.Arg, helpText))
 	}
@@ -322,6 +325,9 @@ func (h *Handler) HandleCardAction(ctx context.Context, rt *AppRuntime, action C
 	if rt == nil {
 		return nil, fmt.Errorf("lark: nil app runtime")
 	}
+	if h.isHitlCardAction(action) {
+		return h.handleHitlCardAction(ctx, rt, action)
+	}
 	actionKind := strings.TrimSpace(action.Action)
 	if actionKind != CardActionSwitchAgent && actionKind != CardActionRefreshAgents {
 		return nil, fmt.Errorf("lark: unsupported card action %q", action.Action)
@@ -484,16 +490,31 @@ func (h *Handler) handleNew(ctx context.Context, rt *AppRuntime, msg InboundMess
 	return h.reply(ctx, rt, msg, "已开始新对话，之前的上下文已清空。")
 }
 
-func (h *Handler) handleCancel(ctx context.Context, rt *AppRuntime, msg InboundMessage) error {
+func (h *Handler) handleCancel(ctx context.Context, rt *AppRuntime, msg InboundMessage, user domain.User) error {
 	key := rt.App.ID + ":" + msg.ChatID
 	h.mu.Lock()
 	turn, ok := h.running[key]
 	h.mu.Unlock()
-	if !ok || turn.cancel == nil {
-		return h.reply(ctx, rt, msg, "当前没有正在进行的回复。")
+	if ok && turn.cancel != nil {
+		turn.cancel()
+		return h.reply(ctx, rt, msg, "已取消正在进行的回复。")
 	}
-	turn.cancel()
-	return h.reply(ctx, rt, msg, "已取消正在进行的回复。")
+	if h.opts.Inputs != nil && h.opts.Conversations != nil {
+		conv, err := h.opts.Conversations.ActiveConversation(ctx, rt.App.ID, msg.ChatID, "")
+		if err == nil && conv.ID != "" {
+			rec, err := h.opts.Inputs.OpenInputForConversation(ctx, conv.ID)
+			if err == nil && rec != nil {
+				if rec.UserID != user.ID {
+					return h.reply(ctx, rt, msg, "仅发起本次确认的用户可以取消该任务。")
+				}
+				if err := h.opts.Inputs.CancelInputRequest(ctx, user.ID, rec.ID); err != nil {
+					return h.reply(ctx, rt, msg, "取消确认失败："+apperr.From(err).Message)
+				}
+				return h.reply(ctx, rt, msg, "已取消等待中的确认。")
+			}
+		}
+	}
+	return h.reply(ctx, rt, msg, "当前没有正在进行的回复。")
 }
 
 // register stores a cancel func for the chat and supersedes (cancels) the
@@ -539,44 +560,6 @@ func (h *Handler) runTurn(ctx context.Context, rt *AppRuntime, msg InboundMessag
 	if h.opts.BaseURL != "" && conv.ID != "" {
 		webURL = strings.TrimRight(h.opts.BaseURL, "/") + "/?conversation=" + url.QueryEscape(conv.ID)
 	}
-	sink := NewSink(SinkOptions{
-		API:      rt.Cards,
-		Throttle: h.opts.Throttle(),
-		Title:    displayAgentName(agent),
-		Subtitle: strings.TrimSpace(agent.Description),
-		ChatID:   msg.ChatID,
-		ReplyTo:  replyTarget(msg),
-		ThreadID: msg.ThreadID,
-		WebURL:   webURL,
-		Logger:   h.opts.Logger,
-		OnError: func(op string, cardErr error) {
-			h.opts.Audit.Record(context.WithoutCancel(ctx), audit.Event{ //nolint:errcheck // best effort
-				ActorType:  "system",
-				Action:     audit.ActionLarkCardError,
-				TargetType: "lark_app",
-				TargetID:   rt.App.ID,
-				Outcome:    domain.AuditOutcomeFailure,
-				Reason:     truncateReason(cardErr.Error()),
-				DetailJSON: mustJSON(map[string]string{"op": op, "chat_id": msg.ChatID, "message_id": msg.MessageID}),
-			})
-			if h.opts.OnCardError != nil {
-				h.opts.OnCardError(rt.App, op, cardErr)
-			}
-		},
-	})
-
-	runCtx, cancel := context.WithCancel(ctx)
-	key := rt.App.ID + ":" + msg.ChatID
-	token := h.register(key, cancel)
-	defer func() {
-		h.unregister(key, token)
-		cancel()
-	}()
-
-	if err := sink.Open(runCtx); err != nil {
-		h.opts.Logger.Debug("lark card open failed, will use plain text", "err", err)
-	}
-
 	in := turn.Input{
 		UserID:         user.ID,
 		AgentID:        agent.ID,
@@ -590,6 +573,73 @@ func (h *Handler) runTurn(ctx context.Context, rt *AppRuntime, msg InboundMessag
 		LarkThreadID:   msg.ThreadID,
 		LarkMessageID:  msg.MessageID,
 	}
+	return h.runInputTurn(ctx, rt, targetFromMessage(msg), user, agent, in, webURL)
+}
+
+// larkTurnTarget is the chat location and audit identity of one turn. It is
+// shared by ordinary messages and by a card decision that resumes a pause.
+type larkTurnTarget struct {
+	ChatID    string
+	ThreadID  string
+	ReplyTo   string
+	MessageID string
+	ChatType  string
+	EventID   string
+}
+
+func targetFromMessage(msg InboundMessage) larkTurnTarget {
+	return larkTurnTarget{
+		ChatID:    msg.ChatID,
+		ThreadID:  msg.ThreadID,
+		ReplyTo:   replyTarget(msg),
+		MessageID: msg.MessageID,
+		ChatType:  msg.ChatType,
+		EventID:   msg.EventID,
+	}
+}
+
+// runInputTurn executes one turn for an existing conversation and streams it
+// into a new card. A structured pause sends a second, interactive card after
+// the summary so the controls are not embedded in the streaming card.
+func (h *Handler) runInputTurn(ctx context.Context, rt *AppRuntime, target larkTurnTarget, user domain.User, agent domain.Agent, in turn.Input, webURL string) error {
+	sink := NewSink(SinkOptions{
+		API:      rt.Cards,
+		Throttle: h.opts.Throttle(),
+		Title:    displayAgentName(agent),
+		Subtitle: strings.TrimSpace(agent.Description),
+		ChatID:   target.ChatID,
+		ReplyTo:  target.ReplyTo,
+		ThreadID: target.ThreadID,
+		WebURL:   webURL,
+		Logger:   h.opts.Logger,
+		OnError: func(op string, cardErr error) {
+			h.opts.Audit.Record(context.WithoutCancel(ctx), audit.Event{ //nolint:errcheck // best effort
+				ActorType:  "system",
+				Action:     audit.ActionLarkCardError,
+				TargetType: "lark_app",
+				TargetID:   rt.App.ID,
+				Outcome:    domain.AuditOutcomeFailure,
+				Reason:     truncateReason(cardErr.Error()),
+				DetailJSON: mustJSON(map[string]string{"op": op, "chat_id": target.ChatID, "message_id": target.MessageID}),
+			})
+			if h.opts.OnCardError != nil {
+				h.opts.OnCardError(rt.App, op, cardErr)
+			}
+		},
+	})
+
+	runCtx, cancel := context.WithCancel(ctx)
+	key := rt.App.ID + ":" + target.ChatID
+	token := h.register(key, cancel)
+	defer func() {
+		h.unregister(key, token)
+		cancel()
+	}()
+
+	if err := sink.Open(runCtx); err != nil {
+		h.opts.Logger.Debug("lark card open failed, will use plain text", "err", err)
+	}
+
 	started := time.Now()
 	res, runErr := h.opts.Runner.Run(runCtx, in, sink)
 	if res.StartedAt.IsZero() {
@@ -608,7 +658,7 @@ func (h *Handler) runTurn(ctx context.Context, rt *AppRuntime, msg InboundMessag
 		_ = sink.Finish(finalCtx, res)
 	}
 
-	convID := conv.ID
+	convID := in.ConversationID
 	if res.ConversationID != "" {
 		convID = res.ConversationID
 	}
@@ -623,7 +673,20 @@ func (h *Handler) runTurn(ctx context.Context, rt *AppRuntime, msg InboundMessag
 		_ = h.opts.Conversations.UpdateA2AState(stateCtx, convID, res.ContextID, nextTaskID)
 		stateCancel()
 	}
-	h.recordTurn(ctx, rt, msg, user, agent, convID, res, runErr)
+	auditMsg := InboundMessage{
+		ChatID:    target.ChatID,
+		ChatType:  target.ChatType,
+		ThreadID:  target.ThreadID,
+		MessageID: target.MessageID,
+		EventID:   target.EventID,
+	}
+	h.recordTurn(ctx, rt, auditMsg, user, agent, convID, res, runErr)
+	if res.Pending != nil && res.Pending.RecordID != "" {
+		if err := h.sendInputRequestCard(finalCtx, rt, target, res.Pending, displayAgentName(agent), webURL); err != nil {
+			h.opts.Logger.Warn("lark hitl card failed, falling back to web",
+				"chat_id", target.ChatID, "record_id", res.Pending.RecordID, "err", err)
+		}
+	}
 	return nil
 }
 

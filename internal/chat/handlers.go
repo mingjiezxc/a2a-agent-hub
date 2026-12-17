@@ -22,6 +22,8 @@ func (s *Service) Register(mux *http.ServeMux) {
 	mux.Handle("DELETE /api/conversations/{id}", auth.RequireUser(http.HandlerFunc(s.handleDeleteConversation)))
 	mux.Handle("POST /api/conversations/{id}/turns", auth.RequireUser(http.HandlerFunc(s.handleCreateTurn)))
 	mux.Handle("POST /api/turns/{id}/cancel", auth.RequireUser(http.HandlerFunc(s.handleCancelTurn)))
+	mux.Handle("POST /api/input-requests/{id}/answer", auth.RequireUser(http.HandlerFunc(s.handleAnswerInput)))
+	mux.Handle("POST /api/input-requests/{id}/cancel", auth.RequireUser(http.HandlerFunc(s.handleCancelInput)))
 }
 
 func principalUser(r *http.Request) (domain.User, error) {
@@ -138,6 +140,13 @@ type turnRequest struct {
 	TaskID    string `json:"task_id"`
 }
 
+// inputDecisionRequest is the POST /api/input-requests/{id}/answer payload.
+type inputDecisionRequest struct {
+	Kind      turn.InputRequestKind       `json:"kind"`
+	Approvals []turn.ToolApprovalDecision `json:"approvals"`
+	Answers   [][]string                  `json:"answers"`
+}
+
 // sseEvent is one server-sent event queued for the client.
 type sseEvent struct {
 	name string
@@ -226,7 +235,12 @@ func (s *Service) handleCreateTurn(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteSSEError(sse, int(ae.Code), ae.Message, traceID)
 		return
 	}
+	s.streamTurnSSE(r.Context(), sse, traceID, st)
+}
 
+// streamTurnSSE publishes one started turn as server-sent events. It is shared
+// by a new message and by a structured decision answering a paused task.
+func (s *Service) streamTurnSSE(ctx context.Context, sse *httpx.SSE, traceID string, st *turnState) {
 	if err := sse.Event("turn.start", map[string]any{
 		"turn_id":         st.turnID,
 		"conversation_id": st.conversation.ID,
@@ -266,6 +280,7 @@ func (s *Service) handleCreateTurn(w http.ResponseWriter, r *http.Request) {
 			"tools":           res.Tools,
 			"text":            res.Text,
 			"trace_id":        res.TraceID,
+			"pending_input":   pendingInputDTO(res.Pending, st.turnID, st.conversation.ID),
 		}})
 	}()
 
@@ -284,10 +299,79 @@ func (s *Service) handleCreateTurn(w http.ResponseWriter, r *http.Request) {
 			if err := sse.Comment("ping"); err != nil {
 				return
 			}
-		case <-r.Context().Done():
+		case <-ctx.Done():
 			return
 		}
 	}
+}
+
+func pendingInputDTO(req *turn.InputRequest, turnID, conversationID string) *turn.InputRecordDTO {
+	dto := req.DTO()
+	if dto == nil {
+		return nil
+	}
+	dto.TurnID = turnID
+	dto.ConversationID = conversationID
+	return dto
+}
+
+// handleAnswerInput validates and claims a structured decision, then streams
+// the resumed turn over SSE. Claiming before begin means a double click fails
+// before any new turn row exists.
+func (s *Service) handleAnswerInput(w http.ResponseWriter, r *http.Request) {
+	user, err := principalUser(r)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	var body inputDecisionRequest
+	if err := httpx.DecodeJSON(w, r, &body, 1<<20); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	recordID := strings.TrimSpace(r.PathValue("id"))
+	sse, err := httpx.NewSSE(w, r)
+	if err != nil {
+		httpx.WriteError(w, r, apperr.Internal(err))
+		return
+	}
+	traceID := httpx.TraceID(r.Context())
+	in, err := s.ClaimInputRequest(r.Context(), user.ID, turn.SourceWeb, recordID, turn.InputDecision{
+		Kind:      body.Kind,
+		Approvals: body.Approvals,
+		Answers:   body.Answers,
+	})
+	if err != nil {
+		ae := apperr.From(err)
+		httpx.WriteSSEError(sse, int(ae.Code), ae.Message, traceID)
+		return
+	}
+	st, err := s.begin(r.Context(), in)
+	if err != nil {
+		ae := apperr.From(err)
+		httpx.WriteSSEError(sse, int(ae.Code), ae.Message, traceID)
+		return
+	}
+	s.streamTurnSSE(r.Context(), sse, traceID, st)
+}
+
+// handleCancelInput closes an open confirmation request and cancels its
+// upstream paused task.
+func (s *Service) handleCancelInput(w http.ResponseWriter, r *http.Request) {
+	user, err := principalUser(r)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	recordID := strings.TrimSpace(r.PathValue("id"))
+	if err := s.CancelInputRequest(r.Context(), user.ID, recordID); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"canceled":   true,
+		"request_id": recordID,
+	}, "ok", httpx.TraceID(r.Context()))
 }
 
 // queue delivers a terminal event without blocking forever if the client is

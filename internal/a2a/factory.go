@@ -10,7 +10,6 @@ import (
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/a2aproject/a2a-go/v2/a2aclient"
 	"github.com/a2aproject/a2a-go/v2/a2acompat/a2av0"
-	"github.com/a2aproject/a2a-go/v2/a2aext"
 )
 
 // Config configures the client factory.
@@ -177,10 +176,6 @@ func (f *Factory) build(ctx context.Context, tgt Target) (*Caller, error) {
 		a2aclient.WithDefaultsDisabled(),
 		a2aclient.WithJSONRPCTransport(httpClient),
 		a2av0.WithJSONRPCTransport(a2av0.JSONRPCTransportConfig{Client: httpClient}),
-		// kagent advertises the token-usage extension on the card and emits it
-		// regardless, but the A2A spec expects a client that reads it to opt
-		// in. The activator is a no-op for agents that do not advertise it.
-		a2aclient.WithCallInterceptors(a2aext.NewActivator(kagentUsageExtensionKey)),
 		a2aclient.WithConfig(a2aclient.Config{
 			PreferredTransports: []a2a.TransportProtocol{a2a.TransportProtocolJSONRPC},
 		}),

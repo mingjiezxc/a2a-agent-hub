@@ -89,3 +89,43 @@ func TestManagerRejectsCardActionForAnotherApp(t *testing.T) {
 		t.Fatal("app mismatch must be rejected")
 	}
 }
+
+func TestManagerExtractsFormCallbackFields(t *testing.T) {
+	handler := &fakeCardActionHandler{out: &CardActionResponse{Toast: "ok"}}
+	m := &Manager{
+		log:     testLogger(),
+		handler: handler,
+		bots: map[string]*bot{"la_1": {
+			app: domain.LarkApp{ID: "la_1", AppID: "cli_1"},
+		}},
+	}
+	ev := &larkcallback.CardActionTriggerEvent{
+		EventV2Base: &larkevent.EventV2Base{
+			Header: &larkevent.EventHeader{AppID: "cli_1"},
+		},
+		Event: &larkcallback.CardActionTriggerRequest{
+			Operator: &larkcallback.Operator{OpenID: "ou_1"},
+			Context: &larkcallback.Context{
+				OpenChatID:    "oc_1",
+				OpenMessageID: "om_card_1",
+			},
+			Action: &larkcallback.CallBackAction{
+				Tag:  "button",
+				Name: hitlCardActionSubmit,
+				FormValue: map[string]any{
+					"t0": "approve",
+				},
+			},
+		},
+	}
+	if _, err := m.dispatchCardAction(context.Background(), "la_1", ev); err != nil {
+		t.Fatalf("dispatchCardAction: %v", err)
+	}
+	got := handler.got
+	if got.MessageID != "om_card_1" || got.Tag != "button" || got.Name != hitlCardActionSubmit {
+		t.Fatalf("action = %+v", got)
+	}
+	if got.FormValue["t0"] != "approve" {
+		t.Fatalf("form value = %+v", got.FormValue)
+	}
+}

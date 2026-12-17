@@ -68,6 +68,44 @@ export type Artifact = z.infer<typeof artifactSchema>
 const toolsField = z.preprocess(jsonValue, z.array(toolCallSchema).default([]))
 const usageField = z.preprocess(jsonValue, usageSchema.nullable()).nullable().default(null)
 
+export const toolApprovalRequestSchema = z.object({
+  id: z.string().default(''),
+  call_id: z.string().default(''),
+  name: z.string().default(''),
+  args: z.unknown().optional(),
+})
+
+export type ToolApprovalRequest = z.infer<typeof toolApprovalRequestSchema>
+
+export const askUserQuestionSchema = z.object({
+  question: z.string().default(''),
+  choices: z.preprocess((value) => value ?? [], z.array(z.string()).default([])),
+  multiple: boolField,
+})
+
+export type AskUserQuestion = z.infer<typeof askUserQuestionSchema>
+
+export const pendingInputSchema = z.object({
+  id: z.string(),
+  turn_id: z.string().default(''),
+  conversation_id: z.string().default(''),
+  kind: z.enum(['tool_approval', 'ask_user', 'unknown']).catch('unknown'),
+  hint: z.string().default(''),
+  text: z.string().default(''),
+  asked_by: z.string().default(''),
+  tools: z.array(toolApprovalRequestSchema).default([]),
+  questions: z.array(askUserQuestionSchema).default([]),
+  created_at: timestamp,
+})
+
+export type PendingInput = z.infer<typeof pendingInputSchema>
+
+export interface InputDecisionPayload {
+  kind: 'tool_approval' | 'ask_user'
+  approvals?: { id: string; approved: boolean; rejection_reason?: string }[]
+  answers?: string[][]
+}
+
 export const skillSchema = z.object({
   id: z.string().default(''),
   name: z.string().default(''),
@@ -303,6 +341,10 @@ export const conversationSchema = z.object({
   last_message: z.string().default(''),
   created_at: timestamp,
   updated_at: timestamp,
+  pending_input: pendingInputSchema
+    .nullish()
+    .transform((value) => value ?? null),
+  waiting_for_input: boolField,
 })
 
 export type Conversation = z.infer<typeof conversationSchema>

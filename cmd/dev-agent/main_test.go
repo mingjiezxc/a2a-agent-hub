@@ -11,6 +11,7 @@ import (
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/a2aproject/a2a-go/v2/a2aclient"
+	"github.com/a2aproject/a2a-go/v2/a2aext"
 	"github.com/a2aproject/a2a-go/v2/a2asrv"
 )
 
@@ -211,5 +212,81 @@ func TestCardAdvertisesJSONRPC1_0(t *testing.T) {
 	}
 	if iface.URL != "http://127.0.0.1:9999/invoke" {
 		t.Fatalf("interface url = %q", iface.URL)
+	}
+}
+
+func TestA2AClientHITLApprovalResumes(t *testing.T) {
+	_, card := newTestAgent(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	client, err := a2aclient.NewFromCard(ctx, card,
+		a2aclient.WithCallInterceptors(a2aext.NewActivator(hitlExtensionURI)))
+	if err != nil {
+		t.Fatalf("a2aclient.NewFromCard: %v", err)
+	}
+
+	run := func(msg *a2a.Message) (states []a2a.TaskState, text string, task *a2a.Task, pause *a2a.Message) {
+		req := &a2a.SendMessageRequest{Message: msg}
+		var b strings.Builder
+		for event, err := range client.SendStreamingMessage(ctx, req) {
+			if err != nil {
+				t.Fatalf("stream error: %v", err)
+			}
+			switch e := event.(type) {
+			case *a2a.Task:
+				states = append(states, e.Status.State)
+				task = e
+			case *a2a.TaskStatusUpdateEvent:
+				states = append(states, e.Status.State)
+				if e.Status.Message != nil {
+					pause = e.Status.Message
+				}
+				if task == nil {
+					task = &a2a.Task{ID: e.TaskID, ContextID: e.ContextID}
+				}
+			case *a2a.TaskArtifactUpdateEvent:
+				for _, part := range e.Artifact.Parts {
+					b.WriteString(part.Text())
+				}
+			}
+		}
+		return states, b.String(), task, pause
+	}
+
+	states, _, task, pause := run(a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart("please /hitl")))
+	if len(states) == 0 || states[len(states)-1] != a2a.TaskStateInputRequired {
+		t.Fatalf("states = %v, want input_required", states)
+	}
+	if pause == nil {
+		t.Fatal("pause status message missing")
+	}
+	if len(pause.Extensions) == 0 || pause.Extensions[0] != hitlExtensionURI {
+		t.Fatalf("pause extensions = %v", pause.Extensions)
+	}
+	payload, _ := pause.Metadata[hitlExtensionURI].(map[string]any)
+	if payload == nil || payload["type"] != "tool_approval_request" {
+		t.Fatalf("pause metadata = %#v", pause.Metadata)
+	}
+	if task == nil || task.ID == "" || task.ContextID == "" {
+		t.Fatalf("task = %+v", task)
+	}
+
+	response := a2a.NewMessageForTask(a2a.MessageRoleUser, &a2a.Task{ID: task.ID, ContextID: task.ContextID},
+		a2a.NewTextPart("approved"))
+	response.Extensions = []string{hitlExtensionURI}
+	response.Metadata = map[string]any{hitlExtensionURI: map[string]any{
+		"type":      "tool_approval_response",
+		"approvals": []any{map[string]any{"id": "tool-1", "approved": true}},
+	}}
+	states, text, task2, _ := run(response)
+	if len(states) == 0 || states[len(states)-1] != a2a.TaskStateCompleted {
+		t.Fatalf("resume states = %v", states)
+	}
+	if task2 == nil || task2.ID != task.ID {
+		t.Fatalf("resume task = %+v", task2)
+	}
+	if !strings.Contains(text, "tool_approval_response") {
+		t.Fatalf("resume text = %q", text)
 	}
 }

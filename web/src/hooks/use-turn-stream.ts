@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useReducer, useRef } from 'react'
 import { ApiError, apiRequest, describeApiError, isAbortError, openEventStream, toApiError } from '../lib/api'
+import type { InputDecisionPayload } from '../lib/schemas'
 import { createSseParser, parseTurnEvent } from '../lib/sse'
 import {
   initialTurnState,
@@ -17,6 +18,7 @@ export interface TurnStreamController {
   state: TurnStreamState
   isActive: boolean
   start: (conversationId: string, text: string) => Promise<void>
+  answer: (requestId: string, decision: InputDecisionPayload) => Promise<void>
   cancel: () => Promise<CancelResult>
   reset: () => void
 }
@@ -45,7 +47,7 @@ export function useTurnStream(): TurnStreamController {
     }
   }, [])
 
-  const start = useCallback(async (conversationId: string, text: string) => {
+  const runStream = useCallback(async (path: string, body: unknown) => {
     if (runningRef.current) return
     runningRef.current = true
     cancelledRef.current = false
@@ -55,8 +57,8 @@ export function useTurnStream(): TurnStreamController {
 
     try {
       const response = await openEventStream(
-        `/api/conversations/${encodeURIComponent(conversationId)}/turns`,
-        { text },
+        path,
+        body,
         { signal: controller.signal },
       )
       const reader = response.body?.getReader()
@@ -103,6 +105,18 @@ export function useTurnStream(): TurnStreamController {
     }
   }, [])
 
+  const start = useCallback(
+    (conversationId: string, text: string) =>
+      runStream(`/api/conversations/${encodeURIComponent(conversationId)}/turns`, { text }),
+    [runStream],
+  )
+
+  const answer = useCallback(
+    (requestId: string, decision: InputDecisionPayload) =>
+      runStream(`/api/input-requests/${encodeURIComponent(requestId)}/answer`, decision),
+    [runStream],
+  )
+
   const cancel = useCallback(async (): Promise<CancelResult> => {
     const current = stateRef.current
     if (!isTurnActive(current.phase)) {
@@ -138,6 +152,7 @@ export function useTurnStream(): TurnStreamController {
     state,
     isActive: isTurnActive(state.phase),
     start,
+    answer,
     cancel,
     reset,
   }

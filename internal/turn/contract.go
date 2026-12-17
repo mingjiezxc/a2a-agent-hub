@@ -44,6 +44,13 @@ type Input struct {
 	// same context cannot accidentally resume the previous task.
 	ForceNewTask bool
 
+	// Decision carries a structured answer to a paused HITL request. When set,
+	// InputRequestID identifies the Hub record that was claimed for it; Text is
+	// the server-generated human-readable summary and TaskID/ContextID come
+	// from that record rather than from the conversation's latest task.
+	Decision       *InputDecision
+	InputRequestID string
+
 	// Lark metadata is set for bot-initiated turns.
 	LarkAppID     string
 	LarkChatID    string
@@ -158,6 +165,9 @@ type Result struct {
 	TraceID        string
 	StartedAt      time.Time
 	FinishedAt     time.Time
+	// Pending is set when the upstream task paused waiting for structured
+	// input. It is nil for legacy text-only input-required pauses.
+	Pending *InputRequest
 }
 
 // Runner executes a turn for any entry point.

@@ -1094,3 +1094,24 @@ Kagent UI 的 Schedules 页面完成。
 | 数据与入口 | `schema_migrations=9`、`users=1`、`agents=7`、`agent_sources=1`、`conversations=1` 保持；`/healthz`、`/readyz` 200；未登录 `/api/kube/...` 与新 ConfigMap keys 接口返回 401；生产 bundle `index-Cbefdp-K.js` 加载 `KubeMcpPage-vB70_kJU.js`，含“ConfigMap 名称/Secret 名称/imagePullSecrets/预览通过” |
 | 验收脚本 | `EXPECTED_IMAGE_TAG=ab2cc4f bash agent-deploy/a2a-agent-hub/90-verify-a2a-hub.sh` **PASS=42 FAIL=1**；唯一 FAIL 仍为既有 Lark 绑定 4≠7（非本次引入） |
 | 回滚 | 上一镜像 `10.82.64.172/ops/a2a-agent-hub:ad1ccea` 仍在镜像仓；清单备份在 `/root/backup/a2a-hub-prod-pre-mcp-refs-20261216-091255/40-workloads.yaml`；回滚把 tag 改回并按清单 apply，无迁移 |
+
+## A2A 人工确认（HITL）与交互卡片（本地验证，尚未部署）
+
+Hub 新增 kagent HITL v1 客户端支持：只在 Agent Card 声明
+`https://kagent.dev/extensions/hitl/v1` 且回合来自 Web/Lark 时激活扩展；
+解析 `tool_approval_request` / `ask_user_request`，持久化待处理请求
+（`turn_input_requests`），在 Web 渲染表单、在 Lark 发送 Card 2.0 表单卡片；
+用户决定作为同一 A2A task/context 的结构化响应返回。入站 A2A CLI、MCP 回合
+不请求该扩展，继续保持纯文本 `input_required` 续聊。
+
+| check | evidence |
+|---|---|
+| 数据与迁移 | 新增 `migrations/postgres/0010_input_requests.sql`：`turn_input_requests` 表、每会话仅一条 open 的部分唯一索引、Lark 卡片消息关联列；迁移与全量 PostgreSQL 测试通过 |
+| 协议 | `internal/a2a/hitl_test.go` 覆盖 extension 激活条件（仅声明 + 主动请求）、tool/ask_user/nested/malformed/unknown 解析、响应消息的 task/context/extensions/metadata/text、同一任务准确续跑；`cmd/dev-agent` 新增 `/hitl` fixture 与 a2aclient 续跑测试 |
+| 服务与 API | `internal/chat/hitl_test.go`、`sse_test.go` 覆盖请求持久化、会话 `pending_input`/`waiting_for_input`、普通文本拦截、越权/过期/重复 Claim、取消与上游任务清理、SSE answer 通道、A2A 来源不激活 HITL、旧式 input_required 续聊保持 |
+| Web | `InputRequestCard.test.tsx` 覆盖工具批准/拒绝原因、ask_user 单选/多选/自由填写、unknown 仅取消；`ChatPage.hitl.test.tsx` 覆盖刷新后表单、输入框禁用与 answer 请求体；`cd web && pnpm test` **29 files / 141 tests passed**，`pnpm lint`、`pnpm typecheck`、`pnpm build` 通过 |
+| Lark | `internal/lark/hitl_test.go` 覆盖 Card 2.0 form 结构、Card 表单解析、发起人校验、过期/重复处理、取消、暂停后发送交互卡与 AttachMessageID、超大内容无盲批按钮降级；`manager_card_action_test.go` 覆盖 `form_value`/`open_message_id` 回调字段 |
+| Go | `go test ./...` 全包通过（测试库 `TEST_DATABASE_URL`）；`go test -race ./internal/a2a ./internal/chat ./internal/lark ./cmd/dev-agent` 通过；`go vet ./...` 干净；`gofmt -l` 无输出 |
+| 文档 | `README.md`、`docs/api-contract.md`、`docs/kagent-integration.md`、`docs/lark-setup.md`、`docs/a2a-cli.md` 已更新 |
+| 未部署 | 本次未构建/发布镜像、未改 `.102`/`.49` 运行实例，也未执行 sre-dev-agent 的集群镜像 apply；浏览器 E2E 未重跑 |
+| 部署后需做 | 发布 Hub 后核对 sre-dev-agent 卡片声明 HITL，并在其 AgentTemplate 对写集群 MCP 工具设置 `requireApproval: true`（或提示词改用 `ask_user`）；重新发起镜像升级，在 Web/Lark 卡片中确认。旧暂停任务没有 HITL payload，无法补答，必须重新发起 |

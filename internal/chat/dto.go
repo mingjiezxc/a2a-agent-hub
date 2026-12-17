@@ -25,6 +25,12 @@ type ConversationDTO struct {
 	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
 
+	// PendingInput is the open structured HITL request for this conversation.
+	// WaitingForInput is true for any paused last turn, including a legacy
+	// input-required pause without a structured payload.
+	PendingInput    *turn.InputRecordDTO `json:"pending_input,omitempty"`
+	WaitingForInput bool                 `json:"waiting_for_input,omitempty"`
+
 	// Lark fields pass through for bot-managed conversations.
 	LarkAppID    string `json:"lark_app_id,omitempty"`
 	LarkChatID   string `json:"lark_chat_id,omitempty"`

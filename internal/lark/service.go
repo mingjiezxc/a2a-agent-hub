@@ -51,6 +51,8 @@ type ServiceOptions struct {
 	Access AgentAccess
 	// Runner executes turns.
 	Runner turn.Runner
+	// Inputs persists and claims structured HITL pauses (optional).
+	Inputs InputService
 	// Manager runs the long-connection bots.
 	Manager BotController
 	// Logger receives diagnostics.
@@ -113,6 +115,7 @@ func NewService(o ServiceOptions) (*Service, error) {
 			Conversations: o.Conversations,
 			Events:        o.Events,
 			Runner:        o.Runner,
+			Inputs:        o.Inputs,
 			Audit:         o.Audit,
 			Logger:        o.Logger,
 			BaseURL:       o.Config.PublicBaseURL,

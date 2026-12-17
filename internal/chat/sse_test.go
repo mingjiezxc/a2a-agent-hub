@@ -354,3 +354,81 @@ func TestSSEInputRequired(t *testing.T) {
 		t.Fatalf("streamed prompt = %q", text.String())
 	}
 }
+
+func TestSSEHITLPendingAndAnswer(t *testing.T) {
+	agentSrv := newHITLFixture(t)
+	env := newTestEnv(t, agentSrv.url)
+	conv := env.createConversation()
+
+	rec := env.doJSON(env.user, "POST", "/api/conversations/"+conv.ID+"/turns", map[string]any{"text": "please hitl_approval"})
+	if rec.Code != 200 {
+		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	events := parseSSE(t, rec.Body.String())
+	last := events[len(events)-1]
+	if last.Event != "done" || last.Data["state"] != "input_required" {
+		t.Fatalf("last = %q %+v", last.Event, last.Data)
+	}
+	pending, ok := last.Data["pending_input"].(map[string]any)
+	if !ok || pending["kind"] != "tool_approval" || pending["id"] == "" {
+		t.Fatalf("pending_input = %+v", last.Data["pending_input"])
+	}
+	recordID := pending["id"].(string)
+
+	// GET /api/conversations/{id} exposes the same pending request after reload.
+	rec = env.doJSON(env.user, "GET", "/api/conversations/"+conv.ID, nil)
+	if rec.Code != 200 {
+		t.Fatalf("get conversation status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var detail struct {
+		Conversation struct {
+			PendingInput map[string]any `json:"pending_input"`
+			Waiting      bool           `json:"waiting_for_input"`
+		} `json:"conversation"`
+	}
+	decodeData(t, rec, &detail)
+	if detail.Conversation.PendingInput["id"] != recordID || !detail.Conversation.Waiting {
+		t.Fatalf("conversation pending = %+v waiting=%v", detail.Conversation.PendingInput, detail.Conversation.Waiting)
+	}
+
+	// Plain text while the structured request is open is an SSE error.
+	rec = env.doJSON(env.user, "POST", "/api/conversations/"+conv.ID+"/turns", map[string]any{"text": "确认"})
+	events = parseSSE(t, rec.Body.String())
+	last = events[len(events)-1]
+	if last.Event != "error" {
+		t.Fatalf("plain text event = %q %+v", last.Event, last.Data)
+	}
+
+	rec = env.doJSON(env.user, "POST", "/api/input-requests/"+recordID+"/answer", map[string]any{
+		"kind":      "tool_approval",
+		"approvals": []map[string]any{{"id": "tool-1", "approved": true}},
+	})
+	if rec.Code != 200 {
+		t.Fatalf("answer status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	events = parseSSE(t, rec.Body.String())
+	last = events[len(events)-1]
+	if last.Event != "done" || last.Data["state"] != "completed" {
+		t.Fatalf("answer last = %q %+v", last.Event, last.Data)
+	}
+	if last.Data["pending_input"] != nil {
+		t.Fatalf("answer pending_input = %+v", last.Data["pending_input"])
+	}
+
+	// A second submission is a conflict reported as an SSE error.
+	rec = env.doJSON(env.user, "POST", "/api/input-requests/"+recordID+"/answer", map[string]any{
+		"kind":      "tool_approval",
+		"approvals": []map[string]any{{"id": "tool-1", "approved": true}},
+	})
+	events = parseSSE(t, rec.Body.String())
+	last = events[len(events)-1]
+	if last.Event != "error" {
+		t.Fatalf("duplicate answer last = %q %+v", last.Event, last.Data)
+	}
+
+	// Canceling an answered request conflicts with the JSON API.
+	rec = env.doJSON(env.user, "POST", "/api/input-requests/"+recordID+"/cancel", nil)
+	if rec.Code != 409 {
+		t.Fatalf("cancel answered status = %d body=%s", rec.Code, rec.Body.String())
+	}
+}

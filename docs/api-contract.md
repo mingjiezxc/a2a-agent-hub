@@ -472,8 +472,14 @@ Conversation:
 ```json
 { "id": "cv_...", "agent_id": "ag_...", "agent_name": "Research Agent", "title": "新对话",
   "source": "web", "context_id": null, "task_id": null, "last_message": "…",
+  "pending_input": null, "waiting_for_input": false,
   "created_at": "...", "updated_at": "..." }
 ```
+
+`pending_input` is the conversation's open structured HITL request (see
+[Human-in-the-loop](#human-in-the-loop-hitl)); it is omitted when there is
+none. `waiting_for_input` is true for any paused last turn, including a legacy
+`input_required` pause without a structured payload.
 
 Message:
 
@@ -499,13 +505,53 @@ successful messages.
 | DELETE | `/api/conversations/{id}` | — | own |
 | POST | `/api/conversations/{id}/turns` | `{ "text", "context_id"?, "task_id"? }` | SSE response, `Content-Type: text/event-stream` |
 | POST | `/api/turns/{id}/cancel` | — | own running turn |
+| POST | `/api/input-requests/{id}/answer` | `{ "kind", "approvals"?, "answers"? }` | own paused request; claims the request and streams the resumed turn over SSE |
+| POST | `/api/input-requests/{id}/cancel` | — | own open request; closes it and best-effort cancels the upstream task |
 
 SSE events use `event:` names and one JSON object per `data:`. See plan §5.3.
 The stream always ends with `done` or `error`; heartbeat comments `: ping`
 every 15s. The `error` event carries `{ "code", "message", "trace_id" }`, where
 `code` is an API error code and `message` is the readable failure reason.
+`done` also carries `pending_input` (the same DTO as the conversation field,
+or `null`): when the resumed agent pauses again, the next form is available
+immediately without a second request.
 A turn for an agent the caller may not use is rejected with 403 and persists
 nothing (see [Agent access control](#agent-access-control)).
+
+### Human-in-the-loop (HITL)
+
+The Hub is an A2A client for the kagent HITL message extension
+(`https://kagent.dev/extensions/hitl/v1`). Only Web and Lark turns request the
+extension; inbound A2A CLI and MCP turns keep their plain-text continuation.
+The extension is requested only when the Agent Card advertises it.
+
+`pending_input` shape:
+
+```json
+{ "id": "ir_...", "turn_id": "tr_...", "conversation_id": "cv_...",
+  "kind": "tool_approval|ask_user|unknown", "hint": "…", "text": "…",
+  "asked_by": "", "created_at": "…",
+  "tools": [{ "id": "tool-1", "call_id": "call-1", "name": "kubectl_apply", "args": { } }],
+  "questions": [{ "question": "…", "choices": ["…"], "multiple": false }] }
+```
+
+Answer bodies:
+
+```json
+{ "kind": "tool_approval",
+  "approvals": [{ "id": "tool-1", "approved": false, "rejection_reason": "…" }] }
+{ "kind": "ask_user", "answers": [["us-east-1"], ["follow-up text"]] }
+```
+
+Every tool id must be decided exactly once; ask_user answers are positional and
+must cover every question, with single-choice questions limited to one value.
+The server fills the correlation id from the stored request. Submission is
+atomic: the first answer wins, and a duplicate, stale, or non-owner request
+returns 409/404 (SSE error for the answer endpoint). A plain-text turn from
+Web/Lark while a structured request is open is rejected without changing the
+request; A2A CLI/MCP text turns supersede it. Only tool approvals and
+`ask_user` are supported; an unknown type is shown as unsupported and can only
+be canceled (the 1.1 URL-elicitation / `AUTH_REQUIRED` flow is not enabled).
 
 ## Lark apps (admin)
 

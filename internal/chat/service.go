@@ -147,6 +147,7 @@ type turnState struct {
 	conversation *conversationRow
 	agent        *domain.Agent
 	auth         a2a.Auth
+	request      *turn.InputRequest
 	turnID       string
 	userMsgID    string
 	traceID      string
@@ -363,15 +364,56 @@ func (s *Service) begin(ctx context.Context, in turn.Input) (*turnState, error) 
 	if in.UserID == "" {
 		return nil, apperr.Unauthorized("请先登录")
 	}
-	in.Text = strings.TrimSpace(in.Text)
-	if in.Text == "" {
-		return nil, apperr.Invalid("消息内容不能为空")
-	}
 	if in.Source == "" {
 		in.Source = turn.SourceWeb
 	}
 	if in.Source != turn.SourceWeb && in.Source != turn.SourceLark && in.Source != turn.SourceMCP && in.Source != turn.SourceA2A {
 		return nil, apperr.Invalid("不支持的会话来源：" + string(in.Source))
+	}
+
+	// A decision resumes the exact paused task; its request record owns the
+	// task/context/agent ids and the canonical summary text. Claiming happened
+	// before begin so a duplicate submission can never reach this point.
+	var decisionRequest *turn.InputRequest
+	if in.Decision != nil {
+		if !in.Source.Interactive() {
+			return nil, apperr.Invalid("该入口不支持提交确认决定")
+		}
+		requestID := strings.TrimSpace(in.InputRequestID)
+		if requestID == "" {
+			return nil, apperr.Invalid("缺少确认请求 id")
+		}
+		rec, err := s.repo.getInputRequest(ctx, requestID)
+		if err != nil {
+			return nil, apperr.Internal(err)
+		}
+		if rec == nil || rec.UserID != in.UserID {
+			return nil, ErrInputNotFound
+		}
+		if rec.Status != turn.InputStatusAnswered || rec.Decision == nil {
+			return nil, ErrInputNotOpen
+		}
+		decision := *in.Decision
+		turn.FillDecisionIDs(&rec.Request, &decision)
+		if err := turn.ValidateInputDecision(&rec.Request, &decision); err != nil {
+			return nil, apperr.Invalid(err.Error())
+		}
+		summary := turn.DecisionSummary(&rec.Request, &decision)
+		if summary == "" {
+			return nil, ErrInputNotOpen
+		}
+		in.Decision = &decision
+		in.Text = summary
+		in.ConversationID = rec.ConversationID
+		in.AgentID = rec.AgentID
+		in.TaskID = rec.TaskID
+		in.ContextID = rec.ContextID
+		decisionRequest = &rec.Request
+	}
+
+	in.Text = strings.TrimSpace(in.Text)
+	if in.Text == "" {
+		return nil, apperr.Invalid("消息内容不能为空")
 	}
 	s.mu.Lock()
 	shuttingDown := s.shuttingDown
@@ -403,6 +445,23 @@ func (s *Service) begin(ctx context.Context, in turn.Input) (*turnState, error) 
 	auth, err := s.agents.Auth(ctx, agent)
 	if err != nil {
 		return nil, err
+	}
+	if in.Decision == nil {
+		open, err := s.repo.openInputRequest(ctx, conversation.ID)
+		if err != nil {
+			return nil, apperr.Internal(err)
+		}
+		if in.Source.Interactive() {
+			if open != nil {
+				return nil, apperr.Conflict("Agent 正在等待你在卡片或表单中提交决定，请先提交或取消该请求")
+			}
+		} else if open != nil {
+			// A2A CLI / MCP callers do not take part in structured HITL; let
+			// their plain-text continuation supersede the stale request.
+			if err := s.repo.supersedeOpenInputRequests(ctx, conversation.ID, s.now()); err != nil {
+				return nil, apperr.Internal(err)
+			}
+		}
 	}
 
 	now := s.now()
@@ -476,12 +535,19 @@ func (s *Service) begin(ctx context.Context, in turn.Input) (*turnState, error) 
 		s.abortBegin(cancel, span, err)
 		return nil, apperr.Internal(err)
 	}
+	if in.Decision != nil && in.InputRequestID != "" {
+		if err := s.repo.setAnsweredTurn(writeCtx, in.InputRequestID, turnID); err != nil {
+			slog.Warn("chat: link answered turn to input request",
+				"turn_id", turnID, "request_id", in.InputRequestID, "error", err)
+		}
+	}
 
 	st := &turnState{
 		input:        in,
 		conversation: conversation,
 		agent:        agent,
 		auth:         auth,
+		request:      decisionRequest,
 		turnID:       turnID,
 		userMsgID:    userMsg.ID,
 		traceID:      traceID,
@@ -666,8 +732,17 @@ func (s *Service) execute(st *turnState, sink turn.Sink) (res turn.Result, err e
 		TraceID:     st.traceID,
 		Traceparent: a2a.TraceparentFromContext(execCtx),
 		Auth:        st.auth,
+		HITL:        st.input.Source.Interactive(),
 	}
-	msg := a2a.NewUserMessage(st.input.Text, st.running.contextID, st.running.taskID, meta)
+	var msg *sdka2a.Message
+	if st.input.Decision != nil && st.request != nil {
+		msg, err = a2a.NewDecisionMessage(st.input.Text, st.request, st.input.Decision, meta)
+		if err != nil {
+			return s.fail(st, sink, apperr.Invalid(err.Error()))
+		}
+	} else {
+		msg = a2a.NewUserMessage(st.input.Text, st.running.contextID, st.running.taskID, meta)
+	}
 	tracked := instrumentSink(sink, s.tracer, st.input.UserID, st.agent.ID, st.running.setTask)
 	usageSink := newCumulativeUsageSink(tracked)
 
@@ -813,6 +888,44 @@ func (s *Service) persist(st *turnState, res *turn.Result, runErr error) {
 		EndedAt:        &ended,
 	}
 	_ = s.repo.finishTurn(ctx, turnRecord)
+
+	// Persist the structured pause request so the Web page and a Lark card can
+	// still answer it after a restart. A failure degrades to the legacy text
+	// pause (no button), never to a half-wired record.
+	if res.State == turn.StateInputRequired && res.Pending != nil {
+		if res.TaskID == "" || res.ContextID == "" {
+			res.Pending.TaskID = res.TaskID
+			res.Pending.ContextID = res.ContextID
+		}
+		req := *res.Pending
+		req.RecordID = ""
+		req.TaskID = res.TaskID
+		if req.ContextID == "" {
+			req.ContextID = res.ContextID
+		}
+		rec := turn.InputRecord{
+			ID:             domain.NewID("ir"),
+			TurnID:         st.turnID,
+			ConversationID: st.conversation.ID,
+			UserID:         st.input.UserID,
+			AgentID:        st.agent.ID,
+			TaskID:         res.TaskID,
+			ContextID:      res.ContextID,
+			Request:        req,
+			Status:         turn.InputStatusOpen,
+			LarkAppID:      st.conversation.LarkAppID,
+			LarkChatID:     st.conversation.LarkChatID,
+			LarkThreadID:   st.conversation.LarkThreadID,
+			CreatedAt:      now,
+		}
+		if err := s.repo.createInputRequest(ctx, rec); err != nil {
+			slog.Warn("chat: persist input request failed, falling back to text pause",
+				"turn_id", st.turnID, "conversation_id", st.conversation.ID, "error", err)
+			res.Pending = nil
+		} else {
+			res.Pending.RecordID = rec.ID
+		}
+	}
 
 	conv := st.conversation
 	if strings.TrimSpace(res.ContextID) != "" {

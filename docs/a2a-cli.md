@@ -91,6 +91,10 @@ Hub 会把续聊绑定到同一条上游任务。继续前不需要指定 `--con
 - 入站消息只接受文本 parts；file/data part 返回参数错误。上游返回的文件/URL
   artifact 不受此限制。
 - 不支持 push notifications、扩展 Agent Card、OAuth 登录（使用 Hub PAT 代替）。
+- 不支持结构化 HITL 交互：入站 A2A CLI 回合不会请求 kagent HITL 扩展，只保留
+  `TASK_STATE_INPUT_REQUIRED` 的纯文本续聊；工具审批/提问表单仅在 Web 与 Lark
+  提供。若上游 Agent 只在 HITL 扩展下才会发结构化暂停，CLI 调用方仍看到普通
+  `INPUT_REQUIRED` 文本，不能代替用户提交审批。
 - A2A 协议不提供 Agent 管理能力；Agent 增删改仍在控制台完成。
 
 ## 排障

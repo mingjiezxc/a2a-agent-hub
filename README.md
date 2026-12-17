@@ -52,6 +52,12 @@ MCP clients ──┘        │                  └─ upstream MCP tools
   create/edit/pause/trigger/delete stay in the kagent UI.
 - **Streaming chat** — web SSE chat with status, deltas, artifacts, tool calls,
   token usage, cancellation, history, and `INPUT_REQUIRED` continuation.
+- **Human-in-the-loop confirmations** — when a kagent agent declares the A2A
+  HITL extension (`https://kagent.dev/extensions/hitl/v1`), the Hub asks for
+  tool approval or answers to `ask_user` questions in the Web console and as
+  Lark interactive forms, then resumes the exact paused A2A task. A pending
+  request survives reloads and can only be answered by the user who started
+  the turn. See [docs/kagent-integration.md](docs/kagent-integration.md) (人工确认（HITL）).
 - **Per-agent access control** — each agent is `open` (everyone, deny list
   wins) or `restricted` (allow list only), configured from the agent detail
   page with **user groups and individual users** combined: a direct or

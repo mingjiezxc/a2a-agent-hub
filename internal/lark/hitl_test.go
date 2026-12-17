@@ -1,0 +1,508 @@
+package lark
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/mingjiezxc/a2a-agent-hub/internal/turn"
+)
+
+func decodeCardDoc(t *testing.T, raw string) map[string]any {
+	t.Helper()
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
+		t.Fatalf("decode card: %v\n%s", err, raw)
+	}
+	return doc
+}
+
+func cardBodyElements(t *testing.T, doc map[string]any) []map[string]any {
+	t.Helper()
+	body, _ := doc["body"].(map[string]any)
+	raw, _ := body["elements"].([]any)
+	out := make([]map[string]any, 0, len(raw))
+	for _, entry := range raw {
+		if element, ok := entry.(map[string]any); ok {
+			out = append(out, element)
+		}
+	}
+	return out
+}
+
+func findTopElement(elements []map[string]any, tag string) map[string]any {
+	for _, element := range elements {
+		if element["tag"] == tag {
+			return element
+		}
+	}
+	return nil
+}
+
+func formElements(form map[string]any) []map[string]any {
+	raw, _ := form["elements"].([]any)
+	out := make([]map[string]any, 0, len(raw))
+	for _, entry := range raw {
+		if element, ok := entry.(map[string]any); ok {
+			out = append(out, element)
+		}
+	}
+	return out
+}
+
+func TestBuildInputRequestCardToolApproval(t *testing.T) {
+	raw, err := BuildInputRequestCard(InputCardSpec{
+		Request: &turn.InputRequest{
+			Kind:   turn.InputRequestToolApproval,
+			Hint:   "需要批准集群变更",
+			TaskID: "task-1",
+			Tools: []turn.ToolApprovalRequest{{
+				ID: "tool-1", CallID: "call-1", Name: "kubectl_apply",
+				Args: json.RawMessage(`{"namespace":"mystore","image":"example:v2"}`),
+			}},
+		},
+		AgentName: "sre-dev-agent",
+		WebURL:    "https://hub.example.com/?conversation=cv_1",
+	})
+	if err != nil {
+		t.Fatalf("BuildInputRequestCard: %v", err)
+	}
+	if len(raw) > MaxCardJSONBytes {
+		t.Fatalf("card too large: %d", len(raw))
+	}
+	doc := decodeCardDoc(t, raw)
+	elements := cardBodyElements(t, doc)
+	form := findTopElement(elements, "form")
+	if form == nil {
+		t.Fatalf("form missing: %s", raw)
+	}
+	fields := formElements(form)
+	selectField := findTopElement(fields, "select_static")
+	if selectField == nil || selectField["name"] != "t0" || selectField["required"] != true {
+		t.Fatalf("tool select = %+v", selectField)
+	}
+	options, _ := selectField["options"].([]any)
+	if len(options) != 2 {
+		t.Fatalf("options = %+v", options)
+	}
+	submit := findTopElement(fields, "button")
+	if submit == nil || submit["form_action_type"] != "submit" || submit["name"] != hitlCardActionSubmit {
+		t.Fatalf("submit = %+v", submit)
+	}
+	if strings.Contains(raw, `"behaviors"`) && strings.Contains(raw, hitlCardActionSubmit) {
+		// The submit button must use form_action_type, not callback behavior.
+		for _, field := range fields {
+			if field["name"] == hitlCardActionSubmit {
+				if _, has := field["behaviors"]; has {
+					t.Fatalf("form submit button has behaviors: %+v", field)
+				}
+			}
+		}
+	}
+	if !strings.Contains(raw, "namespace") || !strings.Contains(raw, "mystore") {
+		t.Fatalf("tool args missing from card: %s", raw)
+	}
+	if !strings.Contains(raw, "需要批准集群变更") {
+		t.Fatalf("hint missing from card: %s", raw)
+	}
+}
+
+func TestBuildInputRequestCardAskUser(t *testing.T) {
+	raw, err := BuildInputRequestCard(InputCardSpec{
+		Request: &turn.InputRequest{
+			Kind: turn.InputRequestAskUser,
+			ID:   "q-1",
+			Questions: []turn.AskUserQuestion{
+				{Question: "Region?", Choices: []string{"us-east-1", "eu-west-1"}},
+				{Question: "Tags?", Choices: []string{"a", "b", "c"}, Multiple: true},
+				{Question: "Anything else?"},
+			},
+		},
+		AgentName: "Agent",
+	})
+	if err != nil {
+		t.Fatalf("BuildInputRequestCard: %v", err)
+	}
+	doc := decodeCardDoc(t, raw)
+	form := findTopElement(cardBodyElements(t, doc), "form")
+	if form == nil {
+		t.Fatal("form missing")
+	}
+	fields := formElements(form)
+	var selects, multi, inputs int
+	for _, field := range fields {
+		switch field["tag"] {
+		case "select_static":
+			selects++
+		case "multi_select_static":
+			multi++
+		case "input":
+			inputs++
+		}
+	}
+	if selects != 1 || multi != 1 || inputs != 1 {
+		t.Fatalf("component counts select/multi/input = %d/%d/%d", selects, multi, inputs)
+	}
+}
+
+func TestBuildInputRequestCardFallsBackWhenOversize(t *testing.T) {
+	big := strings.Repeat("x", MaxCardJSONBytes)
+	raw, err := BuildInputRequestCard(InputCardSpec{
+		Request: &turn.InputRequest{
+			Kind:   turn.InputRequestToolApproval,
+			Hint:   "需要确认",
+			TaskID: "t",
+			Tools: []turn.ToolApprovalRequest{{
+				ID: "tool-1", Name: "kubectl_apply", Args: json.RawMessage(`{"data":"` + big + `"}`),
+			}},
+		},
+		AgentName: "Agent",
+		WebURL:    "https://hub.example.com/?conversation=cv_1",
+	})
+	if err != nil {
+		t.Fatalf("BuildInputRequestCard: %v", err)
+	}
+	if len(raw) > MaxCardJSONBytes {
+		t.Fatalf("fallback card too large: %d", len(raw))
+	}
+	if strings.Contains(raw, hitlCardActionSubmit) || strings.Contains(raw, `"form"`) {
+		t.Fatalf("fallback card must not offer approval controls: %s", raw)
+	}
+	if !strings.Contains(raw, "hub.example.com") || !strings.Contains(raw, "内容较长") {
+		t.Fatalf("fallback card missing web link/warning: %s", raw)
+	}
+}
+
+func TestDecisionFromCardForm(t *testing.T) {
+	toolReq := &turn.InputRequest{
+		Kind:  turn.InputRequestToolApproval,
+		Tools: []turn.ToolApprovalRequest{{ID: "a", Name: "apply"}, {ID: "b", Name: "delete"}},
+	}
+	decision, err := DecisionFromCardForm(toolReq, map[string]any{
+		"t0": "approve", "t0_reason": "",
+		"t1": "reject", "t1_reason": "out of scope",
+	})
+	if err != nil {
+		t.Fatalf("tool decision: %v", err)
+	}
+	if len(decision.Approvals) != 2 || !decision.Approvals[0].Approved ||
+		decision.Approvals[1].Approved || decision.Approvals[1].RejectionReason != "out of scope" {
+		t.Fatalf("decision = %+v", decision)
+	}
+	if _, err := DecisionFromCardForm(toolReq, map[string]any{"t0": "approve"}); err == nil {
+		t.Fatal("missing tool decision accepted")
+	}
+
+	askReq := &turn.InputRequest{
+		Kind: turn.InputRequestAskUser,
+		ID:   "q-1",
+		Questions: []turn.AskUserQuestion{
+			{Question: "Region?", Choices: []string{"us-east-1", "eu-west-1"}},
+			{Question: "Tags?", Choices: []string{"a", "b", "c"}, Multiple: true},
+			{Question: "Anything else?"},
+		},
+	}
+	decision, err = DecisionFromCardForm(askReq, map[string]any{
+		"q0": "1",
+		"q1": []any{"0", "2"},
+		"q2": "hello",
+	})
+	if err != nil {
+		t.Fatalf("ask decision: %v", err)
+	}
+	if len(decision.Answers) != 3 || decision.Answers[0][0] != "eu-west-1" ||
+		len(decision.Answers[1]) != 2 || decision.Answers[1][0] != "a" ||
+		decision.Answers[1][1] != "c" || decision.Answers[2][0] != "hello" {
+		t.Fatalf("answers = %+v", decision.Answers)
+	}
+	if decision.RequestID != "q-1" {
+		t.Fatalf("request id = %q", decision.RequestID)
+	}
+	if _, err := DecisionFromCardForm(askReq, map[string]any{"q0": "9", "q1": []any{"0"}, "q2": "x"}); err == nil {
+		t.Fatal("invalid choice accepted")
+	}
+}
+
+// fakeInputs is an in-memory InputService for handler tests.
+type fakeInputs struct {
+	mu       sync.Mutex
+	record   *turn.InputRecord
+	claims   []turn.InputDecision
+	attached []string
+	canceled []string
+	claimErr error
+}
+
+func (f *fakeInputs) PendingInputByLarkMessage(_ context.Context, appID, chatID, messageID string) (*turn.InputRecord, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.record == nil || f.record.LarkAppID != appID || f.record.LarkChatID != chatID || f.record.LarkMessageID != messageID {
+		return nil, nil
+	}
+	rec := *f.record
+	return &rec, nil
+}
+
+func (f *fakeInputs) ClaimInputRequest(_ context.Context, userID string, source turn.Source, recordID string, decision turn.InputDecision) (turn.Input, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.claimErr != nil {
+		return turn.Input{}, f.claimErr
+	}
+	f.claims = append(f.claims, decision)
+	if f.record == nil || f.record.ID != recordID {
+		return turn.Input{}, errors.New("not found")
+	}
+	f.record.Status = turn.InputStatusAnswered
+	rec := *f.record
+	return turn.Input{
+		UserID:         userID,
+		AgentID:        rec.AgentID,
+		ConversationID: rec.ConversationID,
+		Text:           turn.DecisionSummary(&rec.Request, &decision),
+		Source:         source,
+		ContextID:      rec.ContextID,
+		TaskID:         rec.TaskID,
+		Decision:       &decision,
+		InputRequestID: rec.ID,
+		LarkAppID:      rec.LarkAppID,
+		LarkChatID:     rec.LarkChatID,
+		LarkThreadID:   rec.LarkThreadID,
+	}, nil
+}
+
+func (f *fakeInputs) AttachLarkMessage(_ context.Context, recordID, appID, chatID, threadID, messageID string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.attached = append(f.attached, recordID+"|"+appID+"|"+chatID+"|"+threadID+"|"+messageID)
+	return nil
+}
+
+func (f *fakeInputs) CancelInputRequest(_ context.Context, userID, recordID string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.canceled = append(f.canceled, recordID)
+	if f.record != nil && f.record.ID == recordID {
+		f.record.Status = turn.InputStatusCanceled
+	}
+	return nil
+}
+
+func (f *fakeInputs) OpenInputForConversation(_ context.Context, conversationID string) (*turn.InputRecord, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.record == nil || f.record.ConversationID != conversationID || f.record.Status != turn.InputStatusOpen {
+		return nil, nil
+	}
+	rec := *f.record
+	return &rec, nil
+}
+
+func TestHandlerHitlCardActionClaimsAndContinues(t *testing.T) {
+	inputs := &fakeInputs{}
+	f := newHandlerFixture(t, func(opts *HandlerOptions) { opts.Inputs = inputs })
+	ctx := context.Background()
+	// The fake user id is derived from the Lark open id.
+	userID := "u_ou_user_1"
+	inputs.record = &turn.InputRecord{
+		ID:             "ir_1",
+		ConversationID: "cv_1",
+		UserID:         userID,
+		AgentID:        "ag_1",
+		TaskID:         "task-1",
+		ContextID:      "ctx-1",
+		Status:         turn.InputStatusOpen,
+		LarkAppID:      "la_1",
+		LarkChatID:     "oc_p2p_1",
+		LarkThreadID:   "",
+		LarkMessageID:  "om_req_1",
+		Request: turn.InputRequest{
+			Kind:   turn.InputRequestToolApproval,
+			TaskID: "task-1", ContextID: "ctx-1",
+			Tools: []turn.ToolApprovalRequest{{ID: "tool-1", Name: "kubectl_apply"}},
+		},
+	}
+	done := make(chan struct{})
+	f.runner.emit = func(context.Context, turn.Sink) {
+		select {
+		case <-done:
+		default:
+			close(done)
+		}
+	}
+	resp, err := f.h.HandleCardAction(ctx, f.rt, CardAction{
+		OpenID:    "ou_user_1",
+		ChatID:    "oc_p2p_1",
+		MessageID: "om_req_1",
+		Name:      hitlCardActionSubmit,
+		FormValue: map[string]any{
+			"t0": "approve", "t0_reason": "",
+		},
+	})
+	if err != nil {
+		t.Fatalf("HandleCardAction: %v", err)
+	}
+	if resp == nil || resp.ToastType != "success" || resp.CardJSON == "" {
+		t.Fatalf("response = %+v", resp)
+	}
+	if !strings.Contains(resp.CardJSON, "已提交你的决定") {
+		t.Fatalf("processed card = %s", resp.CardJSON)
+	}
+	inputs.mu.Lock()
+	claims := append([]turn.InputDecision(nil), inputs.claims...)
+	inputs.mu.Unlock()
+	if len(claims) != 1 || len(claims[0].Approvals) != 1 || !claims[0].Approvals[0].Approved {
+		t.Fatalf("claims = %+v", claims)
+	}
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("continuation turn did not run")
+	}
+	// Give the goroutine time to finish finalizing its card and state update.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		calls := f.runner.calls()
+		if len(calls) == 1 {
+			if calls[0].Decision == nil || calls[0].Decision.Approvals[0].Approved != true {
+				t.Fatalf("runner input = %+v", calls[0])
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("runner calls = %+v", calls)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	labels := f.card.snapshot()
+	var created int
+	for _, call := range labels {
+		if call.Op == "create" {
+			created++
+		}
+	}
+	if created < 1 {
+		t.Fatalf("cards created = %d, want the continuation card", created)
+	}
+}
+
+func TestHandlerPausedTurnSendsInteractiveCard(t *testing.T) {
+	inputs := &fakeInputs{}
+	f := newHandlerFixture(t, func(opts *HandlerOptions) { opts.Inputs = inputs })
+	ctx := context.Background()
+	msg := f.msg("apply")
+	user, err := f.users.UpsertBotUser(ctx, msg.SenderOpenID, "", "", "")
+	if err != nil {
+		t.Fatalf("user: %v", err)
+	}
+	agent := testAgent("ag_1", "Research Agent")
+	f.runner.result = turn.Result{
+		State:     turn.StateInputRequired,
+		TaskID:    "task-1",
+		ContextID: "ctx-1",
+		Pending: &turn.InputRequest{
+			RecordID:  "ir_1",
+			Kind:      turn.InputRequestToolApproval,
+			TaskID:    "task-1",
+			ContextID: "ctx-1",
+			Tools:     []turn.ToolApprovalRequest{{ID: "tool-1", Name: "kubectl_apply"}},
+		},
+	}
+	if err := f.h.runInputTurn(ctx, f.rt, targetFromMessage(msg), user, agent, turn.Input{
+		UserID: user.ID, AgentID: agent.ID, ConversationID: "cv_1", Text: "apply",
+		Source: turn.SourceLark, LarkAppID: "la_1", LarkChatID: msg.ChatID,
+	}, "https://hub.example.com/?conversation=cv_1"); err != nil {
+		t.Fatalf("runInputTurn: %v", err)
+	}
+	inputs.mu.Lock()
+	attached := append([]string(nil), inputs.attached...)
+	inputs.mu.Unlock()
+	if len(attached) != 1 || !strings.Contains(attached[0], "ir_1|la_1|") {
+		t.Fatalf("attached = %+v", attached)
+	}
+	var sawForm bool
+	for _, call := range f.card.snapshot() {
+		if call.Op == "create" && strings.Contains(call.Content, `"tag":"form"`) && strings.Contains(call.Content, hitlCardActionSubmit) {
+			sawForm = true
+		}
+	}
+	if !sawForm {
+		t.Fatal("paused turn did not send an interactive form card")
+	}
+}
+
+func TestHandlerHitlCardActionRejectsNonOwnerAndStale(t *testing.T) {
+	inputs := &fakeInputs{}
+	f := newHandlerFixture(t, func(opts *HandlerOptions) { opts.Inputs = inputs })
+	ctx := context.Background()
+	inputs.record = &turn.InputRecord{
+		ID: "ir_1", ConversationID: "cv_1", UserID: "u_ou_user_1", AgentID: "ag_1",
+		TaskID: "task-1", Status: turn.InputStatusOpen,
+		LarkAppID: "la_1", LarkChatID: "oc_p2p_1", LarkMessageID: "om_req_1",
+		Request: turn.InputRequest{Kind: turn.InputRequestToolApproval, TaskID: "task-1",
+			Tools: []turn.ToolApprovalRequest{{ID: "tool-1", Name: "apply"}}},
+	}
+	resp, err := f.h.HandleCardAction(ctx, f.rt, CardAction{
+		OpenID: "ou_other", ChatID: "oc_p2p_1", MessageID: "om_req_1",
+		Name: hitlCardActionSubmit, FormValue: map[string]any{"t0": "approve"},
+	})
+	if err != nil {
+		t.Fatalf("non-owner action: %v", err)
+	}
+	if resp == nil || resp.ToastType != "error" || !strings.Contains(resp.Toast, "仅发起") {
+		t.Fatalf("non-owner response = %+v", resp)
+	}
+	inputs.record.Status = turn.InputStatusAnswered
+	resp, err = f.h.HandleCardAction(ctx, f.rt, CardAction{
+		OpenID: "ou_user_1", ChatID: "oc_p2p_1", MessageID: "om_req_1",
+		Name: hitlCardActionSubmit, FormValue: map[string]any{"t0": "approve"},
+	})
+	if err != nil {
+		t.Fatalf("stale action: %v", err)
+	}
+	if resp == nil || resp.ToastType != "info" || !strings.Contains(resp.Toast, "已处理") {
+		t.Fatalf("stale response = %+v", resp)
+	}
+	if len(inputs.claims) != 0 {
+		t.Fatalf("claims = %+v", inputs.claims)
+	}
+}
+
+func TestHandlerHitlCancelAction(t *testing.T) {
+	inputs := &fakeInputs{}
+	f := newHandlerFixture(t, func(opts *HandlerOptions) { opts.Inputs = inputs })
+	ctx := context.Background()
+	inputs.record = &turn.InputRecord{
+		ID: "ir_1", ConversationID: "cv_1", UserID: "u_ou_user_1", AgentID: "ag_1",
+		TaskID: "task-1", Status: turn.InputStatusOpen,
+		LarkAppID: "la_1", LarkChatID: "oc_p2p_1", LarkMessageID: "om_req_1",
+		Request: turn.InputRequest{Kind: turn.InputRequestToolApproval, TaskID: "task-1"},
+	}
+	resp, err := f.h.HandleCardAction(ctx, f.rt, CardAction{
+		OpenID: "ou_user_1", ChatID: "oc_p2p_1", MessageID: "om_req_1",
+		Action: hitlCardActionCancel,
+	})
+	if err != nil {
+		t.Fatalf("cancel action: %v", err)
+	}
+	if resp == nil || resp.ToastType != "success" || !strings.Contains(resp.CardJSON, "已取消") {
+		t.Fatalf("cancel response = %+v", resp)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		inputs.mu.Lock()
+		n := len(inputs.canceled)
+		inputs.mu.Unlock()
+		if n == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("cancel was not recorded")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}

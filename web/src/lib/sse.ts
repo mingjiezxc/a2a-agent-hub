@@ -1,4 +1,4 @@
-import type { Artifact, ToolCall, Usage } from './schemas'
+import { pendingInputSchema, type Artifact, type PendingInput, type ToolCall, type Usage } from './schemas'
 
 /**
  * Incremental server-sent events parser (WHATWG event stream subset):
@@ -162,6 +162,7 @@ export interface TurnDoneEvent {
   text: string
   usage: Usage | null
   tools: ToolCall[]
+  pendingInput: PendingInput | null
 }
 
 export interface TurnErrorEvent {
@@ -333,6 +334,7 @@ export function parseTurnEvent(frame: SseFrame): TurnEvent | null {
       text: readString(data, 'text', 'content') || (message ? readString(message, 'content') : ''),
       usage,
       tools,
+      pendingInput: parsePendingInput(data.pending_input),
     }
   }
   if (name === 'error' || name === 'turn.error') {
@@ -348,4 +350,10 @@ export function parseTurnEvent(frame: SseFrame): TurnEvent | null {
     }
   }
   return null
+}
+
+function parsePendingInput(value: unknown): PendingInput | null {
+  if (value === null || value === undefined) return null
+  const parsed = pendingInputSchema.safeParse(value)
+  return parsed.success ? parsed.data : null
 }

@@ -637,6 +637,11 @@ func (m *Manager) dispatchCardAction(ctx context.Context, appRecordID string, ev
 		Action:  cardActionValue(ev.Event.Action, "action"),
 		AgentID: cardActionValue(ev.Event.Action, "agent_id"),
 	}
+	if ev.Event.Action != nil {
+		action.Tag = strings.TrimSpace(ev.Event.Action.Tag)
+		action.Name = strings.TrimSpace(ev.Event.Action.Name)
+		action.FormValue = ev.Event.Action.FormValue
+	}
 	if op := ev.Event.Operator; op != nil {
 		action.OpenID = op.OpenID
 		if op.UserID != nil {
@@ -645,6 +650,7 @@ func (m *Manager) dispatchCardAction(ctx context.Context, appRecordID string, ev
 	}
 	if c := ev.Event.Context; c != nil {
 		action.ChatID = c.OpenChatID
+		action.MessageID = c.OpenMessageID
 	}
 
 	rt := &AppRuntime{App: b.app, Cards: NewOpenAPI(b.client), Client: b.client}

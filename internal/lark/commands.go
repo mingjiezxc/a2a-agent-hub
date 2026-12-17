@@ -70,6 +70,6 @@ const helpText = "**A2A Agent Hub 助手**\n" +
 	"• `/agents` — 列出可用 Agent\n" +
 	"• `/agent <名称或ID>` — 切换当前会话使用的 Agent\n" +
 	"• `/new` — 开始新对话（清空上下文）\n" +
-	"• `/cancel` — 取消正在进行的回复\n" +
+	"• `/cancel` — 取消正在进行的回复或等待中的确认\n" +
 	"• `/whoami` — 查看当前账号信息\n\n" +
 	"群聊中需要 @我 才会回应；仅支持文本消息。"

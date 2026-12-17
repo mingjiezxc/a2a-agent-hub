@@ -21,6 +21,8 @@ import {
   conversationListSchema,
   conversationSchema,
   type Conversation,
+  type InputDecisionPayload,
+  type PendingInput,
 } from '../lib/schemas'
 import { queryKeys } from '../lib/query-keys'
 import { formatDateTime } from '../lib/format'
@@ -38,6 +40,7 @@ import { ConversationPanel } from '../components/chat/ConversationPanel'
 import { Composer } from '../components/chat/Composer'
 import { ChatMarkdown } from '../components/chat/Markdown'
 import { MessageItem } from '../components/chat/MessageItem'
+import { InputRequestCard } from '../components/chat/InputRequestCard'
 import { ArtifactList, MessageMeta, ToolTimeline } from '../components/chat/MessageParts'
 
 interface PendingTurn {
@@ -48,6 +51,21 @@ interface PendingTurn {
 }
 
 const SUGGESTIONS = ['介绍一下你能做什么', '帮我梳理一个实现方案', '总结一段内容并给出要点']
+
+function decisionSummary(request: PendingInput, decision: InputDecisionPayload): string {
+  if (decision.kind === 'tool_approval') {
+    const names = new Map(request.tools.map((tool) => [tool.id, tool.name || tool.id]))
+    return (decision.approvals ?? [])
+      .map((approval) => {
+        const name = names.get(approval.id) ?? approval.id
+        if (approval.approved) return `已批准工具：${name}`
+        const reason = approval.rejection_reason?.trim()
+        return `已拒绝工具：${name}${reason ? `（原因：${reason}）` : ''}`
+      })
+      .join('\n')
+  }
+  return '已提交对 Agent 提问的回答'
+}
 
 function phaseLabel(phase: string): { label: string; variant: 'accent' | 'success' | 'neutral' | 'danger' | 'warning' } {
   switch (phase) {
@@ -81,6 +99,7 @@ export default function ChatPage() {
   const [draft, setDraft] = useState('')
   const [pending, setPending] = useState<PendingTurn | null>(null)
   const [submitting, setSubmitting] = useState(false)
+  const [cancellingInput, setCancellingInput] = useState(false)
   const [cancelling, setCancelling] = useState(false)
   const [syncing, setSyncing] = useState(false)
   const [mobileListOpen, setMobileListOpen] = useState(false)
@@ -138,6 +157,17 @@ export default function ChatPage() {
 
   const { phase } = stream.state
   const streamIsActive = stream.isActive
+  const conversationPendingInput = conversationQuery.data?.pending_input ?? null
+  const visiblePendingInput =
+    pending || streamIsActive
+      ? null
+      : (stream.state.pendingInput ?? conversationPendingInput)
+  const waitingForText = Boolean(
+    !visiblePendingInput &&
+      !pending &&
+      !streamIsActive &&
+      conversationQuery.data?.waiting_for_input,
+  )
 
   // Once a turn completes (or is canceled), reload persisted messages and drop
   // the optimistic exchange so the transcript stays authoritative.
@@ -272,6 +302,14 @@ export default function ChatPage() {
   async function handleSend() {
     const text = draft.trim()
     if (!text || submitting || streamIsActive) return
+    if (visiblePendingInput) {
+      notify({
+        title: '请先处理上方确认',
+        description: 'Agent 正在等待你在确认卡片中提交决定，或取消该任务。',
+        variant: 'error',
+      })
+      return
+    }
     if (agentRevoked) {
       notify({
         title: '无法继续该会话',
@@ -343,6 +381,48 @@ export default function ChatPage() {
     setCancelling(false)
     if (!result.ok && result.message) {
       notify({ title: '取消回复', description: result.message, variant: 'error' })
+    }
+  }
+
+  async function handleInputSubmit(decision: InputDecisionPayload) {
+    const request = visiblePendingInput
+    if (!request || streamIsActive || submitting) return
+    if (request.kind !== 'tool_approval' && request.kind !== 'ask_user') return
+    const conversationId = activeId || request.conversation_id
+    if (!conversationId) return
+    pendingCounter.current += 1
+    setPending({
+      key: pendingCounter.current,
+      conversationId,
+      text: decisionSummary(request, decision),
+      startedAt: Date.now(),
+    })
+    setDraft('')
+    void stream.answer(request.id, decision)
+  }
+
+  async function handleCancelInput() {
+    const request = visiblePendingInput
+    if (!request || cancellingInput) return
+    setCancellingInput(true)
+    try {
+      await apiRequest(`/api/input-requests/${encodeURIComponent(request.id)}/cancel`, {
+        method: 'POST',
+      })
+      await Promise.all([refetchConversation(), refetchConversations()])
+      notify({ title: '已取消等待', variant: 'success' })
+    } catch (error) {
+      const apiError = toApiError(error)
+      if (apiError.status === 409 || apiError.isNotFound) {
+        await Promise.all([refetchConversation(), refetchConversations()])
+      }
+      notify({
+        title: '取消失败',
+        description: describeApiError(error),
+        variant: 'error',
+      })
+    } finally {
+      setCancellingInput(false)
     }
   }
 
@@ -693,18 +773,44 @@ export default function ChatPage() {
                 </div>
               </div>
 
+              {visiblePendingInput ? (
+                <div className="mx-auto w-full max-w-3xl px-4 pb-3 sm:px-6">
+                  <InputRequestCard
+                    request={visiblePendingInput}
+                    busy={submitting || cancellingInput || streamIsActive}
+                    onSubmit={handleInputSubmit}
+                    onCancel={handleCancelInput}
+                  />
+                </div>
+              ) : waitingForText ? (
+                <div className="mx-auto w-full max-w-3xl px-4 pb-3 sm:px-6">
+                  <InlineAlert tone="warning" title="Agent 正在等待你的补充输入">
+                    直接在下方回复即可继续同一任务。若不想继续，可以发送 `/cancel`（Lark）或删除会话。
+                  </InlineAlert>
+                </div>
+              ) : null}
+
               <Composer
                 value={draft}
                 onChange={setDraft}
                 onSend={() => void handleSend()}
                 onCancel={() => void handleCancel()}
-                disabled={!effectiveAgentId || submitting || agentRevoked}
+                disabled={
+                  !effectiveAgentId ||
+                  submitting ||
+                  agentRevoked ||
+                  Boolean(visiblePendingInput)
+                }
                 streaming={streamIsActive}
                 canCancel={Boolean(stream.state.turnId)}
                 cancelling={cancelling}
                 agentName={agentName}
                 placeholder={
-                  effectiveAgentId
+                  visiblePendingInput
+                    ? '请先在上方提交确认，或取消任务'
+                    : waitingForText
+                      ? `回复 ${agentName || 'Agent'} 补充信息…`
+                      : effectiveAgentId
                     ? `发送给 ${agentName || 'Agent'}，按 Enter 发送`
                     : '暂无可用 Agent'
                 }

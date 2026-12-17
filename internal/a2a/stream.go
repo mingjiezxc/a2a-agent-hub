@@ -41,6 +41,10 @@ type CallMeta struct {
 	Traceparent string
 	// Auth is applied per call so a cached client never pins a stale secret.
 	Auth Auth
+	// HITL requests the kagent human-in-the-loop extension for this call.
+	// Only interactive entry points (Web/Lark) set it; inbound A2A and MCP
+	// turns must keep their plain-text continuation semantics.
+	HITL bool
 }
 
 // TraceHeaders renders the W3C and hub identity headers for one call.
@@ -82,6 +86,19 @@ func (c *Caller) serviceParams(meta CallMeta) a2aclient.ServiceParams {
 	}
 	for key, value := range meta.TraceHeaders() {
 		params.Append(key, value)
+	}
+	// Extensions are sent as one comma-separated header value. Sending one
+	// HTTP header field per extension would be legal, but many servers read
+	// only the first field with Header.Get and would miss HITL or usage.
+	extensions := make([]string, 0, 2)
+	if hasAgentExtension(c.card, kagentUsageExtensionKey) {
+		extensions = append(extensions, kagentUsageExtensionKey)
+	}
+	if meta.HITL && hasAgentExtension(c.card, kagentHITLExtensionKey) {
+		extensions = append(extensions, kagentHITLExtensionKey)
+	}
+	if len(extensions) > 0 {
+		params[strings.ToLower(a2a.SvcParamExtensions)] = []string{strings.Join(extensions, ", ")}
 	}
 	if len(params) == 0 {
 		return nil
@@ -159,6 +176,10 @@ type accumulator struct {
 	toolOrder     []string
 	seenCalls     map[string]struct{}
 	seenResults   map[string]struct{}
+
+	// pending is the structured pause request attached to the latest
+	// input-required status message, if the agent declared the HITL extension.
+	pending *turn.InputRequest
 }
 
 // pendingTool is a function call waiting for its response.
@@ -212,6 +233,7 @@ func (a *accumulator) consume(ctx context.Context, event a2a.Event) error {
 				return err
 			}
 		}
+		a.observeHITL(state, e.Status.Message)
 		if e.Status.Message != nil {
 			if err := a.message(ctx, e.Status.Message, state == turn.StateInputRequired); err != nil {
 				return err
@@ -237,6 +259,7 @@ func (a *accumulator) consume(ctx context.Context, event a2a.Event) error {
 				return err
 			}
 		}
+		a.observeHITL(state, e.Status.Message)
 		if e.Status.Message != nil {
 			if err := a.message(ctx, e.Status.Message, state == turn.StateInputRequired); err != nil {
 				return err
@@ -344,6 +367,29 @@ func (a *accumulator) message(ctx context.Context, msg *a2a.Message, emit bool) 
 		}
 	}
 	return nil
+}
+
+// observeHITL records or clears the structured pause payload carried by a
+// status message. An input-required message without a usable HITL payload is a
+// legacy pause: it clears the structured request so the caller keeps the old
+// plain-text continuation path. A nil message (a task snapshot with no status
+// message) leaves the previous observation intact.
+func (a *accumulator) observeHITL(state turn.State, msg *a2a.Message) {
+	if state != "" && state != turn.StateInputRequired {
+		a.pending = nil
+		return
+	}
+	if state != turn.StateInputRequired || msg == nil {
+		return
+	}
+	req, found := ParseHITLRequest(msg)
+	if !found {
+		a.pending = nil
+		return
+	}
+	req.TaskID = a.res.TaskID
+	req.ContextID = a.res.ContextID
+	a.pending = req
 }
 
 func (a *accumulator) artifact(ctx context.Context, artifact *a2a.Artifact) error {
@@ -697,6 +743,11 @@ func (a *accumulator) finish(ctx context.Context, err error) (turn.Result, error
 			}
 			return a.res, err
 		}
+	}
+	if a.res.Pending == nil && a.res.State == turn.StateInputRequired && a.pending != nil {
+		a.pending.TaskID = a.res.TaskID
+		a.pending.ContextID = a.res.ContextID
+		a.res.Pending = a.pending
 	}
 
 	if a.res.State == "" {

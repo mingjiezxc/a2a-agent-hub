@@ -162,6 +162,32 @@ describe('parseTurnEvent', () => {
     ).toEqual({ type: 'error', code: 1006, message: '上游超时', traceId: 't1' })
     expect(parseTurnEvent({ event: 'unknown.event', data: '{}', id: '' })).toBeNull()
   })
+
+  it('parses a structured pending input on done', () => {
+    const event = parseTurnEvent({
+      event: 'done',
+      data: JSON.stringify({
+        state: 'input_required',
+        pending_input: {
+          id: 'ir_1',
+          turn_id: 'tr_1',
+          kind: 'tool_approval',
+          hint: '需要确认',
+          tools: [{ id: 'tool-1', name: 'kubectl_apply', args: { namespace: 'mystore' } }],
+        },
+      }),
+      id: '',
+    })
+    expect(event).toMatchObject({
+      type: 'done',
+      state: 'input_required',
+      pendingInput: {
+        id: 'ir_1',
+        kind: 'tool_approval',
+        tools: [{ id: 'tool-1', name: 'kubectl_apply' }],
+      },
+    })
+  })
 })
 
 describe('turnStreamReducer', () => {
@@ -215,6 +241,7 @@ describe('turnStreamReducer', () => {
         text: '你好，世界',
         usage: null,
         tools: [],
+        pendingInput: null,
       },
     })
 

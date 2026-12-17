@@ -56,8 +56,11 @@ const (
 	artifactName = "response"
 
 	triggerInputRequired = "/input_required"
+	triggerHITL          = "/hitl"
 	triggerSlow          = "/slow"
 	triggerError         = "/error"
+
+	hitlExtensionURI = "https://kagent.dev/extensions/hitl/v1"
 
 	maxChunkRunes = 18
 )
@@ -157,6 +160,10 @@ func newAgentCard(publicURL string) *a2a.AgentCard {
 		DefaultOutputModes: []string{"text/plain"},
 		Capabilities: a2a.AgentCapabilities{
 			Streaming: true,
+			Extensions: []a2a.AgentExtension{{
+				URI:         hitlExtensionURI,
+				Description: "Human approval and user input",
+			}},
 		},
 		Skills: []a2a.AgentSkill{
 			{
@@ -179,6 +186,13 @@ func newAgentCard(publicURL string) *a2a.AgentCard {
 				Description: "Streams for about eight seconds when the message contains " + triggerSlow + ", so the client can exercise cancellation.",
 				Tags:        []string{"cancel", "streaming"},
 				Examples:    []string{"work slowly " + triggerSlow},
+			},
+			{
+				ID:          "hitl",
+				Name:        "Human approval",
+				Description: "Pauses for a structured tool approval when the message contains " + triggerHITL + "; send a tool_approval_response to resume.",
+				Tags:        []string{"hitl", "approval", "multi-turn"},
+				Examples:    []string{"please ask approval " + triggerHITL},
 			},
 		},
 	}
@@ -216,6 +230,15 @@ func (e *streamingExecutor) Execute(ctx context.Context, execCtx *a2asrv.Executo
 
 		lower := strings.ToLower(text)
 
+		if isHITLResume(execCtx) {
+			reply := "dev-agent received hitl: " + hitlResponseSummary(execCtx.Message)
+			if !e.streamText(ctx, execCtx, reply, e.chunkDelay, yield) {
+				return
+			}
+			e.complete(execCtx, yield)
+			return
+		}
+
 		switch {
 		case strings.Contains(lower, triggerError):
 			failed := a2a.NewStatusUpdateEvent(execCtx, a2a.TaskStateFailed,
@@ -225,6 +248,24 @@ func (e *streamingExecutor) Execute(ctx context.Context, execCtx *a2asrv.Executo
 		case strings.Contains(lower, triggerInputRequired) && !isInputRequiredResume(execCtx):
 			question := a2a.NewMessage(a2a.MessageRoleAgent,
 				a2a.NewTextPart("dev-agent needs one more input: reply with your favourite colour."))
+			paused := a2a.NewStatusUpdateEvent(execCtx, a2a.TaskStateInputRequired, question)
+			paused.SetMeta("a2a_hub", fixtureMetadata())
+			yield(paused, nil)
+			return
+		case strings.Contains(lower, triggerHITL):
+			question := a2a.NewMessageForTask(a2a.MessageRoleAgent, execCtx,
+				a2a.NewTextPart("dev-agent needs approval for kubectl_apply"))
+			question.Extensions = []string{hitlExtensionURI}
+			question.Metadata = map[string]any{
+				hitlExtensionURI: map[string]any{
+					"type": "tool_approval_request",
+					"hint": "approve the fixture tool call",
+					"tools": []any{map[string]any{
+						"id": "tool-1", "call_id": "call-1", "name": "kubectl_apply",
+						"args": map[string]any{"namespace": "mystore", "image": "example:v2"},
+					}},
+				},
+			}
 			paused := a2a.NewStatusUpdateEvent(execCtx, a2a.TaskStateInputRequired, question)
 			paused.SetMeta("a2a_hub", fixtureMetadata())
 			yield(paused, nil)
@@ -308,6 +349,36 @@ func (e *streamingExecutor) complete(execCtx *a2asrv.ExecutorContext, yield func
 
 func isInputRequiredResume(execCtx *a2asrv.ExecutorContext) bool {
 	return execCtx.StoredTask != nil && execCtx.StoredTask.Status.State == a2a.TaskStateInputRequired
+}
+
+func isHITLResume(execCtx *a2asrv.ExecutorContext) bool {
+	if execCtx.StoredTask == nil || execCtx.StoredTask.Status.State != a2a.TaskStateInputRequired {
+		return false
+	}
+	msg := execCtx.StoredTask.Status.Message
+	if msg == nil {
+		return false
+	}
+	for _, uri := range msg.Extensions {
+		if uri == hitlExtensionURI {
+			return true
+		}
+	}
+	return false
+}
+
+func hitlResponseSummary(msg *a2a.Message) string {
+	if msg == nil {
+		return "missing response"
+	}
+	payload, _ := msg.Metadata[hitlExtensionURI].(map[string]any)
+	if payload == nil {
+		return "missing payload"
+	}
+	if typ, _ := payload["type"].(string); typ != "" {
+		return typ
+	}
+	return "unknown payload"
 }
 
 // fixtureMetadata mirrors the metadata convention agents report back to the

@@ -19,6 +19,7 @@ import (
 	"github.com/larksuite/oapi-sdk-go/v3/event/dispatcher"
 
 	"github.com/mingjiezxc/a2a-agent-hub/internal/domain"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/turn"
 )
 
 // sdkClient is the Lark OpenAPI client. It is an alias so the exported API can
@@ -136,11 +137,15 @@ type MessageHandler interface {
 
 // CardAction is one card button callback normalized for the handler.
 type CardAction struct {
-	OpenID  string
-	UserID  string
-	ChatID  string
-	Action  string
-	AgentID string
+	OpenID    string
+	UserID    string
+	ChatID    string
+	MessageID string
+	Action    string
+	AgentID   string
+	Tag       string
+	Name      string
+	FormValue map[string]any
 }
 
 // CardActionResponse is the handler's answer to a card callback: an optional
@@ -155,6 +160,17 @@ type CardActionResponse struct {
 // It is optional so tests and embedders that only handle messages keep working.
 type CardActionHandler interface {
 	HandleCardAction(ctx context.Context, rt *AppRuntime, action CardAction) (*CardActionResponse, error)
+}
+
+// InputService persists and claims structured HITL pauses for Lark cards. It
+// is implemented by the chat service and optional so tests and deployments
+// without structured input keep working.
+type InputService interface {
+	PendingInputByLarkMessage(ctx context.Context, appID, chatID, messageID string) (*turn.InputRecord, error)
+	ClaimInputRequest(ctx context.Context, userID string, source turn.Source, recordID string, decision turn.InputDecision) (turn.Input, error)
+	AttachLarkMessage(ctx context.Context, recordID, appID, chatID, threadID, messageID string) error
+	CancelInputRequest(ctx context.Context, userID, recordID string) error
+	OpenInputForConversation(ctx context.Context, conversationID string) (*turn.InputRecord, error)
 }
 
 // BotController runs the long-connection clients. *Manager implements it.

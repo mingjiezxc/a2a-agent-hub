@@ -170,7 +170,7 @@ func run() error {
 	larkSvc, err := lark.NewService(lark.ServiceOptions{
 		Config: cfg, DB: sqlDB, Store: larkRepo, Conversations: larkConvs, Events: larkEvents,
 		Box: box, Audit: auditSvc, Users: authSvc, Agents: agentCatalog, Access: agentSvc,
-		Runner: chatSvc, Manager: larkManager, Logger: log,
+		Runner: chatSvc, Inputs: chatSvc, Manager: larkManager, Logger: log,
 	})
 	if err != nil {
 		return fmt.Errorf("lark service: %w", err)

@@ -95,6 +95,17 @@ as a normal message — the bot parses text commands.
   description and a switch button. The current agent has a blue border and a
   `当前` tag; clicking the card or its button switches the chat binding and
   updates the card in place.
+- **Human-in-the-loop cards**: after a turn pauses on a kagent HITL request,
+  the bot sends a separate Card 2.0 form card (a `form` with `select_static` /
+  `multi_select_static` / `input` and a submit button). Tool approvals show the
+  tool name and complete arguments with approve/reject selects; `ask_user`
+  questions render single/multi select or a text field. The card also has a
+  cancel button. Only the user who started the turn can submit; in group chats
+  other members get a "only the initiator" toast. Submission is claimed once
+  and the card is replaced with a processed card while the resumed turn streams
+  into a new card. If the full request does not fit the 30 KB card limit, the
+  card has **no** approval controls and links to the Web console instead.
+  `/cancel` also closes an open confirmation request.
 - Agents that mark reasoning with `kagent.dev/a2a/thought` and tool data parts
   with `kagent.dev/a2a/part-type` get the clean split; unmarked intermediate
   narration still streams as part of the answer.

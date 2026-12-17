@@ -111,6 +111,53 @@ Agent 保留自己的 ACL，重新同步不会覆盖人工策略。默认受限�
   （名字、Agent、cron/时区、启用/暂停/已删除、下次执行、创建者、Prompt），不提供写操作。
 - **不展示**：systemPrompt、环境变量、headers、Secret 引用、输出 schema。
 
+## 人工确认（HITL）
+
+Hub 现在实现 kagent 1.0.x 的 A2A HITL 扩展
+（`https://kagent.dev/extensions/hitl/v1`），用于在 Agent 写集群前要求人工
+批准或回答问题：
+
+- 仅当 Agent Card 声明该扩展、且本轮来自 **Web / Lark** 时，Hub 在
+  `A2A-Extensions` 请求头里激活它；入站 A2A CLI、MCP 回合不请求，保持原有
+  `INPUT_REQUIRED` 纯文本续聊。usage 扩展的激活保持不变。
+- Agent 暂停时，状态消息的 `metadata[URI]` 里带
+  `tool_approval_request`（工具 id/名称/参数）或 `ask_user_request`
+  （问题/选项/单选多选），消息的 `extensions` 也列出该 URI。Hub 在 Web 显示
+  表单、在 Lark 发送 Card 2.0 表单卡片（`form` + `select_static`/
+  `multi_select_static`/`input` + `form_action_type: submit`）；未知类型只
+  允许取消。1.1 的 `url_elicitation_request` / `AUTH_REQUIRED` 暂不启用。
+- 用户提交后，Hub 以同一 `taskId/contextId` 发送 user 消息，消息 `extensions`
+  声明 HITL URI、`metadata[URI]` 放 `tool_approval_response` 或
+  `ask_user_response`，并附可读摘要；工具审批必须对每个工具恰好给出一个
+  批准/拒绝决定，拒绝可带原因，ask_user 按问题顺序全量回答。重复点击或过期
+  提交会得到 409/“已处理”，不会二次执行。
+- 待处理请求持久化在 `turn_input_requests`；只有发起该回合的用户能提交
+  （Lark 群聊中其他成员会收到“仅发起人”提示）。Web/Lark 在结构化请求未提交
+  前拒绝普通文本（避免误当普通续聊），A2A CLI/MCP 的文本仍可覆盖旧请求。
+  Web 刷新后仍可看到表单；Lark 卡片发送失败或内容超过 30 KB 时降级为 Web
+  链接，不提供看不到完整参数的盲批按钮。
+- 若 kagent 暂停时 Hub 没有请求该扩展，状态里只有说明文字、没有 id，无法
+  补答；升级 Hub 后需要重新发起该任务，旧的中断任务不会恢复 payload。
+
+### 让 Agent 真正停下来（sre-dev-agent 等）
+
+Hub 支持只是客户端一侧；Agent 必须通过 HITL 暂停，不能只在最终文本里写“请
+确认”：
+
+1. **工具审批（推荐，硬约束）**：给会写集群的 MCP 工具绑定设置
+   `requireApproval: true`（kagent 1.0 AgentTemplate：
+   `spec.tools[].mcp.requireApproval`）。Agent 每次调用这些工具前都会产生
+   `tool_approval_request`，由用户在卡片中批准/拒绝；批准后恢复的是同一个工具
+   调用，不是让模型重新猜测。
+2. **ask_user**：如果写入走的是内建 shell/kubectl，无法设置工具绑定审批，
+   在提示词中要求改集群前调用内置 `ask_user`（问题里写清命名空间、镜像、影响
+   范围），并确认 kagent harness 支持（`kagent`/`codex` 支持，`claude` 不
+   支持 ask_user；`byo` 由镜像决定）。纯提示词不是硬约束。
+3. **核对卡片**：执行前确认 sre-dev-agent 的 `card_json` 的
+   `capabilities.extensions` 含
+   `https://kagent.dev/extensions/hitl/v1`；没有声明的 Agent，Hub 不会发送
+   激活头，也不会显示表单。
+
 ## 6. 安全边界
 
 - kagent 发现与 Agent 同步路径只读，不读取 Secret；Kube Admin 的资源配置和 Secret 管理使用单独的写入 allowlist 与命名空间 RBAC，且不会修改 Helm 管理的 kagent UI Deployment/ConfigMap。

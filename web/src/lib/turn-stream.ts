@@ -1,4 +1,4 @@
-import type { Artifact, ToolCall, Usage } from './schemas'
+import type { Artifact, PendingInput, ToolCall, Usage } from './schemas'
 import type { TurnEvent } from './sse'
 
 export type TurnPhase =
@@ -29,6 +29,7 @@ export interface TurnStreamState {
   usage: Usage | null
   tools: ToolCall[]
   artifacts: Artifact[]
+  pendingInput: PendingInput | null
   error: TurnStreamError | null
   startedAt: number | null
   lastEventAt: number | null
@@ -47,6 +48,7 @@ export const initialTurnState: TurnStreamState = {
   usage: null,
   tools: [],
   artifacts: [],
+  pendingInput: null,
   error: null,
   startedAt: null,
   lastEventAt: null,
@@ -144,6 +146,7 @@ function applyEvent(state: TurnStreamState, event: TurnEvent): TurnStreamState {
         contextId: event.contextId || state.contextId,
         usage: event.usage ?? state.usage,
         tools: event.tools.length > 0 ? event.tools : state.tools,
+        pendingInput: event.pendingInput ?? null,
       }
     }
     case 'error':

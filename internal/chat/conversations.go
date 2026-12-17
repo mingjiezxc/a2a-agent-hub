@@ -47,6 +47,17 @@ func (s *Service) GetConversation(ctx context.Context, userID, id string) (*Conv
 		dtos = append(dtos, MessageOf(m))
 	}
 	dto := ConversationOf(*row)
+	open, err := s.repo.openInputRequest(ctx, row.ID)
+	if err != nil {
+		return nil, nil, apperr.Internal(err)
+	}
+	if open != nil {
+		dto.PendingInput = open.DTO()
+		dto.WaitingForInput = true
+	} else if latest, err := s.latestTurn(ctx, row.ID); err == nil && latest != nil &&
+		latest.State == domain.TurnInputRequired && strings.TrimSpace(row.TaskID) != "" {
+		dto.WaitingForInput = true
+	}
 	return &dto, dtos, nil
 }
 
