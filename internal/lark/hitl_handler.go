@@ -204,7 +204,7 @@ func (h *Handler) cardConversationURL(conversationID string) string {
 	if h.opts.BaseURL == "" || conversationID == "" {
 		return ""
 	}
-	return strings.TrimRight(h.opts.BaseURL, "/") + "/?conversation=" + url.QueryEscape(conversationID)
+	return strings.TrimRight(h.opts.BaseURL, "/") + "/?c=" + url.QueryEscape(conversationID)
 }
 
 // updateEmbeddedInputCard replaces the form with a result note and removes the

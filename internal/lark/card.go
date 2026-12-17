@@ -54,8 +54,11 @@ const (
 
 	// activityPlaceholder is shown collapsed while the turn is still running.
 	activityPlaceholder = "正在记录思考与工具调用…"
-	// activityRunningSummary is the collapsed header before the turn ends.
-	activityRunningSummary = "**思考与工具** · 进行中…"
+	// activityRunningSummary is the first frame of the collapsed running
+	// header; activityRunningSummaryAt cycles the trailing dots.
+	activityRunningSummary = "**思考与工具** · 进行中."
+	// activityRunningFrames is the number of animated running frames.
+	activityRunningFrames = 3
 
 	// cardHeaderMaxBytes bounds plain-text header fields (no truncation notice,
 	// because plain_text would render the underscores literally).
@@ -398,18 +401,51 @@ func buildActivityPanel(spec ActivitySpec) cardPanel {
 		Expanded:        false,
 		VerticalSpacing: "8px",
 		Padding:         "8px 8px 8px 8px",
-		Header: cardPanelHeader{
-			Title:             cardText{Tag: "markdown", Content: oneLineTruncate(summary, 200)},
-			VerticalAlign:     "center",
-			Icon:              &cardIcon{Tag: "standard_icon", Token: "down-small-ccm_outlined", Size: "16px 16px"},
-			IconPosition:      "right",
-			IconExpandedAngle: -180,
-		},
-		Border: &cardBorder{Color: "grey", CornerRadius: "5px"},
+		Header:          activityPanelHeader(summary),
+		Border:          &cardBorder{Color: "grey", CornerRadius: "5px"},
 		Elements: []cardMarkdown{{
 			Tag:     "markdown",
 			Content: TruncateText(body, ActivityMaxBodyBytes),
 		}},
+	}
+}
+
+// activityPanelHeader renders the collapsible header shared by the initial
+// card, the running animation partial updates and the final panel.
+func activityPanelHeader(summary string) cardPanelHeader {
+	summary = strings.TrimSpace(summary)
+	if summary == "" {
+		summary = "**思考与工具**"
+	}
+	return cardPanelHeader{
+		Title:             cardText{Tag: "markdown", Content: oneLineTruncate(summary, 200)},
+		VerticalAlign:     "center",
+		Icon:              &cardIcon{Tag: "standard_icon", Token: "down-small-ccm_outlined", Size: "16px 16px"},
+		IconPosition:      "right",
+		IconExpandedAngle: -180,
+	}
+}
+
+// activityRunningSummaryAt returns the running header frame with 1..N dots.
+func activityRunningSummaryAt(frame int) string {
+	if frame < 0 {
+		frame = -frame
+	}
+	return "**思考与工具** · 进行中" + strings.Repeat(".", frame%activityRunningFrames+1)
+}
+
+// activityAnimationAction builds the partial component update that changes
+// only the collapsed header. It deliberately omits expanded, elements and
+// border so expanding the panel or its recorded body is not reset.
+func activityAnimationAction(summary string) map[string]any {
+	return map[string]any{
+		"action": "partial_update_element",
+		"params": map[string]any{
+			"element_id": CardElementActivity,
+			"partial_element": map[string]any{
+				"header": activityPanelHeader(summary),
+			},
+		},
 	}
 }
 

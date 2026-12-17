@@ -109,16 +109,17 @@ func NewService(o ServiceOptions) (*Service, error) {
 	}
 	if o.Handler == nil && o.Users != nil && o.Agents != nil && o.Runner != nil {
 		h, err := NewHandler(HandlerOptions{
-			Users:         o.Users,
-			Agents:        o.Agents,
-			Access:        o.Access,
-			Conversations: o.Conversations,
-			Events:        o.Events,
-			Runner:        o.Runner,
-			Inputs:        o.Inputs,
-			Audit:         o.Audit,
-			Logger:        o.Logger,
-			BaseURL:       o.Config.PublicBaseURL,
+			Users:                     o.Users,
+			Agents:                    o.Agents,
+			Access:                    o.Access,
+			Conversations:             o.Conversations,
+			Events:                    o.Events,
+			Runner:                    o.Runner,
+			Inputs:                    o.Inputs,
+			Audit:                     o.Audit,
+			Logger:                    o.Logger,
+			BaseURL:                   o.Config.PublicBaseURL,
+			ActivityAnimationInterval: defaultActivityAnimationInterval,
 			OnCardError: func(app domain.LarkApp, op string, err error) {
 				o.Logger.Warn("lark card rendering degraded", "app_id", app.AppID, "op", op, "err", err)
 			},

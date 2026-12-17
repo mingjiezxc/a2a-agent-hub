@@ -67,7 +67,7 @@ func TestBuildInputRequestCardToolApproval(t *testing.T) {
 			}},
 		},
 		AgentName: "sre-dev-agent",
-		WebURL:    "https://hub.example.com/?conversation=cv_1",
+		WebURL:    "https://hub.example.com/?c=cv_1",
 	})
 	if err != nil {
 		t.Fatalf("BuildInputRequestCard: %v", err)
@@ -165,7 +165,7 @@ func TestBuildInputRequestCardFallsBackWhenOversize(t *testing.T) {
 			}},
 		},
 		AgentName: "Agent",
-		WebURL:    "https://hub.example.com/?conversation=cv_1",
+		WebURL:    "https://hub.example.com/?c=cv_1",
 	})
 	if err != nil {
 		t.Fatalf("BuildInputRequestCard: %v", err)
@@ -624,7 +624,7 @@ func TestHandlerPausedTurnSendsInteractiveCard(t *testing.T) {
 	if err := f.h.runInputTurn(ctx, f.rt, targetFromMessage(msg), user, agent, turn.Input{
 		UserID: user.ID, AgentID: agent.ID, ConversationID: "cv_1", Text: "apply",
 		Source: turn.SourceLark, LarkAppID: "la_1", LarkChatID: msg.ChatID,
-	}, "https://hub.example.com/?conversation=cv_1"); err != nil {
+	}, "https://hub.example.com/?c=cv_1"); err != nil {
 		t.Fatalf("runInputTurn: %v", err)
 	}
 	inputs.mu.Lock()

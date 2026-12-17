@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -50,6 +49,9 @@ type HandlerOptions struct {
 	EventTTL time.Duration
 	// Throttle builds the per-reply card throttle (default: 300ms, 10 QPS).
 	Throttle func() *Throttle
+	// ActivityAnimationInterval animates the running activity header when > 0
+	// (zero disables it; the service enables the production default).
+	ActivityAnimationInterval time.Duration
 	// OnCardError observes degraded card rendering.
 	OnCardError func(app domain.LarkApp, op string, err error)
 }
@@ -561,7 +563,7 @@ func (h *Handler) runTurn(ctx context.Context, rt *AppRuntime, msg InboundMessag
 
 	webURL := ""
 	if h.opts.BaseURL != "" && conv.ID != "" {
-		webURL = strings.TrimRight(h.opts.BaseURL, "/") + "/?conversation=" + url.QueryEscape(conv.ID)
+		webURL = h.cardConversationURL(conv.ID)
 	}
 	in := turn.Input{
 		UserID:         user.ID,
@@ -606,15 +608,16 @@ func targetFromMessage(msg InboundMessage) larkTurnTarget {
 // the summary so the controls are not embedded in the streaming card.
 func (h *Handler) runInputTurn(ctx context.Context, rt *AppRuntime, target larkTurnTarget, user domain.User, agent domain.Agent, in turn.Input, webURL string) error {
 	sink := NewSink(SinkOptions{
-		API:      rt.Cards,
-		Throttle: h.opts.Throttle(),
-		Title:    displayAgentName(agent),
-		Subtitle: strings.TrimSpace(agent.Description),
-		ChatID:   target.ChatID,
-		ReplyTo:  target.ReplyTo,
-		ThreadID: target.ThreadID,
-		WebURL:   webURL,
-		Logger:   h.opts.Logger,
+		API:                       rt.Cards,
+		Throttle:                  h.opts.Throttle(),
+		Title:                     displayAgentName(agent),
+		Subtitle:                  strings.TrimSpace(agent.Description),
+		ChatID:                    target.ChatID,
+		ReplyTo:                   target.ReplyTo,
+		ThreadID:                  target.ThreadID,
+		WebURL:                    webURL,
+		Logger:                    h.opts.Logger,
+		ActivityAnimationInterval: h.opts.ActivityAnimationInterval,
 		OnError: func(op string, cardErr error) {
 			h.opts.Audit.Record(context.WithoutCancel(ctx), audit.Event{ //nolint:errcheck // best effort
 				ActorType:  "system",

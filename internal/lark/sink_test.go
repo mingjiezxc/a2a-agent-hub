@@ -18,7 +18,7 @@ func newTestSink(api CardAPI, opts ...func(*SinkOptions)) *Sink {
 		Title:    "Research Agent",
 		ChatID:   "oc_chat_1",
 		ReplyTo:  "om_question_1",
-		WebURL:   "https://hub.example.com/?conversation=cv_1",
+		WebURL:   "https://hub.example.com/?c=cv_1",
 		TraceID:  "trace-initial",
 		Logger:   testLogger(),
 	}
@@ -94,7 +94,7 @@ func TestSinkStreamsCardAndFinalizes(t *testing.T) {
 		!strings.Contains(last.Content, "trace-final") {
 		t.Errorf("status footer = %q", last.Content)
 	}
-	for _, unwanted := range []string{"工具 1 次", "https://hub.example.com/?conversation=cv_1", "在网页中查看"} {
+	for _, unwanted := range []string{"工具 1 次", "https://hub.example.com/?c=cv_1", "在网页中查看"} {
 		if strings.Contains(last.Content, unwanted) {
 			t.Errorf("status footer repeats %q: %q", unwanted, last.Content)
 		}

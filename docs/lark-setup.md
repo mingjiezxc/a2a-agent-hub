@@ -89,6 +89,12 @@ as a normal message — the bot parses text commands.
 - The collapsed panel header carries the counts (`思考 N 字 · 进度 M 条 ·
   工具 K 次`). Expanding it shows the reasoning summaries, progress notes and
   tool calls (name, status, duration).
+- While the turn is running, the collapsed header animates its trailing dots
+  (`进行中.` → `进行中..` → `进行中...`) through a CardKit
+  `partial_update_element` call that only replaces the panel header; an
+  expanded panel and its body are left intact. The animation stops before the
+  final counts are written, and an animation failure is best-effort (it never
+  degrades the card).
 - Command replies (`/help`, `/agent`, ...) are static Markdown cards, so bold,
   inline code and lists render instead of literal `**`. `/agents` is the
   exception: each available agent is a bordered, clickable card with its name,
@@ -112,6 +118,9 @@ as a normal message — the bot parses text commands.
   cancels a waiting confirmation) and **在网页中查看** (`open_url`). The footer
   shows only state/duration, tokens and Trace; tool counts live in the
   collapsed activity panel and the web link is not repeated at the bottom.
+  **在网页中查看** (and the HITL Web-console links) open
+  `<PUBLIC_BASE_URL>/?c=<conversation id>` so the console selects that
+  conversation.
 - Agents that mark reasoning with `kagent.dev/a2a/thought` and tool data parts
   with `kagent.dev/a2a/part-type` get the clean split; unmarked intermediate
   narration still streams as part of the answer.

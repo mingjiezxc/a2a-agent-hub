@@ -12,6 +12,14 @@ import (
 	"github.com/mingjiezxc/a2a-agent-hub/internal/turn"
 )
 
+// defaultActivityAnimationInterval is the production cadence for the running
+// activity header animation.
+const defaultActivityAnimationInterval = 700 * time.Millisecond
+
+// activityAnimationCallTimeout bounds one best-effort header frame update so a
+// stuck request cannot hold the sink lock until the turn finalizes.
+const activityAnimationCallTimeout = 5 * time.Second
+
 // SinkOptions configures one assistant reply for one Lark message.
 type SinkOptions struct {
 	// API renders the card and plain-text fallback.
@@ -38,6 +46,9 @@ type SinkOptions struct {
 	Now func() time.Time
 	// OnError is called once when the card path degrades.
 	OnError func(op string, err error)
+	// ActivityAnimationInterval animates the running activity header when > 0.
+	// Zero disables the animation.
+	ActivityAnimationInterval time.Duration
 }
 
 // Sink streams one turn into a CardKit card and falls back to a plain text
@@ -67,6 +78,10 @@ type Sink struct {
 	elapsed    time.Duration
 	startedAt  time.Time
 	degradeOp  string
+
+	animMu     sync.Mutex
+	animCancel context.CancelFunc
+	animDone   chan struct{}
 }
 
 // Sink renders reasoning separately from the answer.
@@ -126,7 +141,86 @@ func (s *Sink) Open(ctx context.Context) error {
 		return err
 	}
 	s.msgID = msgID
+	s.startActivityAnimationLocked(ctx)
 	return nil
+}
+
+// startActivityAnimationLocked starts the running-header ticker. It must be
+// called with s.mu held after the card has been sent.
+func (s *Sink) startActivityAnimationLocked(ctx context.Context) {
+	if s.opts.ActivityAnimationInterval <= 0 || s.opts.API == nil || s.cardID == "" {
+		return
+	}
+	animCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	s.animMu.Lock()
+	s.animCancel = cancel
+	s.animDone = done
+	s.animMu.Unlock()
+	go s.runActivityAnimation(animCtx, done)
+}
+
+// stopActivityAnimation cancels the ticker and waits for it to finish. It must
+// be called before finalizing the card so no update can land after Finish/Fail.
+func (s *Sink) stopActivityAnimation() {
+	s.animMu.Lock()
+	cancel := s.animCancel
+	done := s.animDone
+	s.animCancel = nil
+	s.animMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if done != nil {
+		<-done
+	}
+}
+
+func (s *Sink) runActivityAnimation(ctx context.Context, done chan struct{}) {
+	defer close(done)
+	ticker := time.NewTicker(s.opts.ActivityAnimationInterval)
+	defer ticker.Stop()
+	for frame := 1; ; frame++ {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		if !s.pushActivityAnimation(ctx, frame) {
+			return
+		}
+	}
+}
+
+// pushActivityAnimation pushes one header frame. It returns false when the
+// loop should stop (closed/degraded card, cancellation or an API error). A
+// failed animation update is best-effort and never degrades the card.
+func (s *Sink) pushActivityAnimation(ctx context.Context, frame int) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if ctx.Err() != nil || s.closed || s.degraded || s.cardID == "" || s.opts.API == nil {
+		return false
+	}
+	if !s.opts.Throttle.Allow() {
+		return true
+	}
+	raw, err := json.Marshal([]any{activityAnimationAction(activityRunningSummaryAt(frame))})
+	if err != nil {
+		if s.opts.Logger != nil {
+			s.opts.Logger.Warn("lark activity animation build failed", "err", err)
+		}
+		return false
+	}
+	s.seq++
+	callCtx, cancel := context.WithTimeout(ctx, activityAnimationCallTimeout)
+	defer cancel()
+	if err := s.opts.API.BatchUpdateCard(callCtx, s.cardID, string(raw), s.seq); err != nil {
+		if ctx.Err() == nil && s.opts.Logger != nil {
+			s.opts.Logger.Warn("lark activity animation update failed", "err", err)
+		}
+		return false
+	}
+	return true
 }
 
 // Status records a turn state transition. Intermediate states are not pushed on
@@ -345,6 +439,7 @@ func (s *Sink) Text() string {
 // Finish finalizes the card: full answer, status/usage/trace footer, then
 // streaming_mode=false. It falls back to a plain text message on failure.
 func (s *Sink) Finish(ctx context.Context, res turn.Result) error {
+	s.stopActivityAnimation()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -363,6 +458,7 @@ func (s *Sink) Finish(ctx context.Context, res turn.Result) error {
 
 // Fail finalizes the card as failed and falls back to plain text on error.
 func (s *Sink) Fail(ctx context.Context, runErr error) error {
+	s.stopActivityAnimation()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
