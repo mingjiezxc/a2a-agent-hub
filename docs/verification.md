@@ -1172,6 +1172,8 @@ ClusterRole `sre-dev-agent-kubectl` 增加规则：
 | CardKit 探针 | lark-cli bot 应用创建未发送的 Card 2.0 实体 `7720188108091984860`，对 `activity` 执行仅含完整 `header` 的 `partial_update_element` 两次均成功（返回无错误），验证 payload 结构被平台接受 |
 | .102 备份 | `/root/backup/a2a-hub-102-pre-anim-20261217-163535/deployment.yaml`（旧部署清单，回滚镜像 `a2a-agent-hub:test-20261217-9f14d1d`） |
 | .102 发布 | 镜像 `a2a-agent-hub:test-20261217-3c3214e`（commit `3c3214e`）导入并 apply；`kubectl diff` 仅镜像 tag/generation；rollout `1/1`，Pod `a2a-agent-hub-69d867648f-7p57x` Running、restarts=0；`/api/auth/config` version `3c3214e`、`/healthz`、`/readyz` 200；Lark bot `cli_a8d2473d27b0d00c` 启动；无数据库迁移 |
+| .49 备份 | `/root/backup/a2a-hub-prod-pre-anim-20261217-164629/`：`pre.dump`（212365 bytes，PGDMP）、旧 `deployment.yaml`、旧 `configmap.yaml`、旧 `40-workloads.yaml`、旧 `90-verify-a2a-hub.sh`、`schema.txt=11`、`counts.txt=2|9|1|7|36|18`；发布前镜像 `...:9f14d1d` |
+| .49 发布 | 用户明确要求“发布 .49”后，镜像 `10.82.64.172:5000/ops/a2a-agent-hub:3c3214e` 推送成功（digest `sha256:6c6808e2…`）；`kubectl diff` 仅镜像 tag/generation；apply 后 rollout `1/1`，Pod `a2a-agent-hub-58bd47fd79-5kgvh` Running、restarts=0；`http://10.82.57.49:30094/api/auth/config` 返回 `version=3c3214e`，`/healthz`、`/readyz` 200；Lark bot `cli_aa2d23cf78f81bc6` 启动；`schema_migrations=11`、计数 `2|9|1|7|36|18` 保持；`90-verify-a2a-hub.sh`（`EXPECTED_IMAGE_TAG=3c3214e`）**PASS=42 FAIL=1**，唯一 FAIL 仍为既有 Lark 绑定 4≠7 |
 | 链接修复 | `TestConversationWebLinkUsesConversationIDParam` 断言卡片 `open_url` 为 `https://hub.example.com/?c=cv_01a28306766d7e59a4eb4a22baa4264c` 且不含 `?conversation=`；HITL 续跑与卡片回调路径统一走 `cardConversationURL` |
-| 待验收 | 尚未在真实飞书会话中目视确认运行态圆点动画、展开面板不被重置及点击「在网页中查看」进入 .102 对应会话 |
-| 回滚 | `.102` 回退 `a2a-agent-hub:test-20261217-9f14d1d` 并等待 rollout；无数据库迁移需回滚 |
+| 待验收 | 尚未在真实飞书会话中目视确认运行态圆点动画、展开面板不被重置及点击「在网页中查看」进入对应会话（`.102` 与 `.49` 均已发布） |
+| 回滚 | `.102` 回退 `a2a-agent-hub:test-20261217-9f14d1d` 并等待 rollout；`.49` 将 `40-workloads.yaml` 镜像改回 `10.82.64.172/ops/a2a-agent-hub:9f14d1d` 后 apply；无数据库迁移需回滚 |
