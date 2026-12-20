@@ -492,7 +492,8 @@ func (f *fakeConversations) ActivateConversationInChat(_ context.Context, appID,
 		f.archived = append(f.archived, c.ID)
 	}
 	f.convs[idx].State = "active"
-	f.convs[idx].UpdatedAt = now
+	// Mirror the repo: the target sorts strictly above just-archived siblings.
+	f.convs[idx].UpdatedAt = now.Add(time.Millisecond)
 	f.switches = append(f.switches, conversationID)
 	return true, nil
 }

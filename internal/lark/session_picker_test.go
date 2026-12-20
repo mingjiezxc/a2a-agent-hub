@@ -379,3 +379,113 @@ func TestHandleCardActionRejectsInvalidSession(t *testing.T) {
 		}
 	})
 }
+
+func TestHandlerSessionCommandReachesOlderThanTop10(t *testing.T) {
+	ctx := context.Background()
+	f := newHandlerFixture(t, nil)
+	convs := make([]domain.Conversation, 12)
+	for i := range convs {
+		convs[i] = domain.Conversation{
+			ID: "cv_" + string(rune('a'+i)), UserID: "u_ou_user_1", AgentID: "ag_1",
+			Title: "会话" + string(rune('a'+i)), Source: domain.SourceLark,
+			LarkAppID: "la_1", LarkChatID: "oc_p2p_1", State: "active",
+		}
+	}
+	convs[11].State = "archived"
+	f.convs.convs = convs
+
+	if err := f.h.HandleMessage(ctx, f.rt, p2pMessage("/session cv_a")); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.convs.switches) != 1 || f.convs.switches[0] != "cv_a" {
+		t.Fatalf("switches = %+v, want the 12th (oldest) session", f.convs.switches)
+	}
+	assertCardReply(t, f, "switch old session", "已切换到 Session")
+}
+
+func TestHandlerSessionCommandAmbiguousPrefix(t *testing.T) {
+	ctx := context.Background()
+	f := newHandlerFixture(t, nil)
+	f.convs.convs = []domain.Conversation{
+		{ID: "cv_1", AgentID: "ag_1", Title: "写诗 A", LarkAppID: "la_1", LarkChatID: "oc_p2p_1", State: "active"},
+		{ID: "cv_2", AgentID: "ag_1", Title: "写诗 B", LarkAppID: "la_1", LarkChatID: "oc_p2p_1", State: "archived"},
+	}
+	if err := f.h.HandleMessage(ctx, f.rt, p2pMessage("/session 写诗")); err != nil {
+		t.Fatal(err)
+	}
+	assertCardReply(t, f, "ambiguous", "匹配到多条", "请使用完整 ID")
+	if len(f.convs.switches) != 0 {
+		t.Fatalf("switches = %+v, want none", f.convs.switches)
+	}
+}
+
+func TestHandlerSessionCommandEscapesArg(t *testing.T) {
+	ctx := context.Background()
+	f := sessionFixture(t)
+	if err := f.h.HandleMessage(ctx, f.rt, p2pMessage("/session <at id=all></at>")); err != nil {
+		t.Fatal(err)
+	}
+	raw := lastCardMarkdown(t, f)
+	if strings.Contains(raw, "<at id=all>") {
+		t.Fatalf("unescaped @all mention in reply: %s", raw)
+	}
+}
+
+func TestSessionsTextFallbackEscapesTitle(t *testing.T) {
+	f := newHandlerFixture(t, nil)
+	f.convs.convs = []domain.Conversation{{
+		ID: "cv_1", UserID: "u_ou_user_1", AgentID: "ag_1", Title: `<at user_id="all">所有人</at> https://evil.example`,
+		LarkAppID: "la_1", LarkChatID: "oc_p2p_1", State: "active",
+	}}
+	f.card.createErr = errors.New("card create failed")
+	if err := f.h.HandleMessage(context.Background(), f.rt, p2pMessage("/sessions")); err != nil {
+		t.Fatalf("HandleMessage: %v", err)
+	}
+	texts := f.card.callsOf("send_text")
+	if len(texts) != 1 {
+		t.Fatalf("fallback texts = %+v", texts)
+	}
+	text := texts[0].Text
+	for _, bad := range []string{"<at", "https://evil.example"} {
+		if strings.Contains(text, bad) {
+			t.Fatalf("text fallback leaked %q: %s", bad, text)
+		}
+	}
+	if !strings.Contains(text, "hxxps://evil.") {
+		t.Errorf("text fallback must neutralize the URL: %s", text)
+	}
+}
+
+func TestHandleCardActionSwitchCardShowsPostSwitchState(t *testing.T) {
+	ctx := context.Background()
+	f := sessionFixture(t)
+	resp, err := f.h.HandleCardAction(ctx, f.rt, CardAction{
+		OpenID: "ou_user_1", ChatID: "oc_p2p_1",
+		Action: CardActionSwitchSession, SessionID: "cv_old",
+	})
+	if err != nil {
+		t.Fatalf("HandleCardAction: %v", err)
+	}
+	var doc struct {
+		Body struct {
+			Elements []map[string]any `json:"elements"`
+		} `json:"body"`
+	}
+	if err := json.Unmarshal([]byte(resp.CardJSON), &doc); err != nil {
+		t.Fatal(err)
+	}
+	for _, element := range doc.Body.Elements {
+		if element["tag"] != "interactive_container" {
+			continue
+		}
+		value := firstBehaviorValue(t, element)
+		if value["session_id"] == "cv_old" {
+			markdown := joinCardMarkdown(collectCardElements([]any{element}, "markdown"))
+			if strings.Contains(markdown, "已归档") || !strings.Contains(markdown, "活跃中") {
+				t.Fatalf("switched session must render as active/当前: %s", markdown)
+			}
+			return
+		}
+	}
+	t.Fatal("switched session container not found in replacement card")
+}

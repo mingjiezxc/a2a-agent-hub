@@ -102,6 +102,15 @@ func TestLarkSessionStore(t *testing.T) {
 	if active.UpdatedAt.Before(now) {
 		t.Errorf("activation must bump updated_at: %v", active.UpdatedAt)
 	}
+	// The freshly activated session must sort first even though archived
+	// siblings were updated in the same millisecond.
+	list, err = repo.ListRecentConversations(ctx, appID, chatID, agent1.ID, 10)
+	if err != nil {
+		t.Fatalf("ListRecentConversations after switch: %v", err)
+	}
+	if len(list) == 0 || list[0].ID != "cv_a" {
+		t.Fatalf("list after switch = %+v, want cv_a first", list)
+	}
 
 	// Mismatched agent and missing targets are rejected without changing state.
 	if ok, err := repo.ActivateConversationInChat(ctx, appID, chatID, agent2.ID, "cv_a"); err != nil || ok {

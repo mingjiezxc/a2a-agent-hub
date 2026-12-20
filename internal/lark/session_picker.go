@@ -258,7 +258,11 @@ func sessionListText(convs []domain.Conversation, currentID string) string {
 		if strings.TrimSpace(title) == "" {
 			title = "（无标题会话）"
 		}
-		fmt.Fprintf(&b, "• %s（%s）%s\n", title, conv.ID, marker)
+		// Titles come from chat members' messages. Feishu text messages still
+		// interpret <at> tags and auto-link bare URLs, so neutralize both here
+		// (the card path already escapes via escapeCardMarkdown).
+		safeTitle := strings.NewReplacer("<", "＜", ">", "＞", "http://", "hxxp://", "https://", "hxxps://").Replace(title)
+		fmt.Fprintf(&b, "• %s（%s）%s\n", safeTitle, conv.ID, marker)
 	}
 	b.WriteString("\n使用 `/sessions` 查看卡片，或 `/session <ID或标题>` 切换。")
 	return b.String()

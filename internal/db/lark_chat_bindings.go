@@ -205,8 +205,28 @@ func (r *LarkBindingRepo) ActivateConversationInChat(ctx context.Context, appRec
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	// Lock every row of the chat/agent lane in a deterministic order before
+	// reading or updating. Locking only the target leaves a READ COMMITTED race
+	// where two concurrent switches can each archive a stale "active" sibling
+	// and leave two active sessions; the ordered lock also avoids deadlocks.
+	lockRows, err := tx.QueryContext(ctx,
+		`SELECT id FROM conversations
+		 WHERE lark_app_id = ? AND lark_chat_id = ? AND agent_id = ?
+		 ORDER BY id FOR UPDATE`,
+		appRecordID, chatID, agentID)
+	if err != nil {
+		return false, fmt.Errorf("lock chat conversations: %w", err)
+	}
+	for lockRows.Next() {
+	}
+	if err := lockRows.Err(); err != nil {
+		_ = lockRows.Close()
+		return false, fmt.Errorf("lock chat conversations: %w", err)
+	}
+	_ = lockRows.Close()
+
 	target, err := scanLarkConversation(tx.QueryRowContext(ctx,
-		`SELECT `+larkConversationColumns+` FROM conversations WHERE id = ? FOR UPDATE`, conversationID))
+		`SELECT `+larkConversationColumns+` FROM conversations WHERE id = ?`, conversationID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -224,9 +244,11 @@ func (r *LarkBindingRepo) ActivateConversationInChat(ctx context.Context, appRec
 		now, appRecordID, chatID, agentID, conversationID); err != nil {
 		return false, fmt.Errorf("archive sibling conversations: %w", err)
 	}
+	// Give the target a strictly later timestamp so it sorts first in
+	// ListRecentConversations even when siblings were archived in the same ms.
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE conversations SET state = 'active', updated_at = ? WHERE id = ?`,
-		now, conversationID); err != nil {
+		now+1, conversationID); err != nil {
 		return false, fmt.Errorf("activate conversation: %w", err)
 	}
 	if err := tx.Commit(); err != nil {

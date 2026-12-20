@@ -425,7 +425,9 @@ func (h *Handler) handleSessionCardAction(ctx context.Context, rt *AppRuntime, a
 			break
 		}
 	}
-	convs, err := h.opts.Conversations.ListRecentConversations(ctx, rt.App.ID, action.ChatID, agentID, maxPickerSessions)
+	// Fetch all sessions (limit <= 0 means unlimited): the picker caps the
+	// display itself, while the switch must be able to reach older ids.
+	convs, err := h.opts.Conversations.ListRecentConversations(ctx, rt.App.ID, action.ChatID, agentID, 0)
 	if err != nil {
 		return nil, fmt.Errorf("lark: list sessions for card action: %w", err)
 	}
@@ -439,7 +441,19 @@ func (h *Handler) handleSessionCardAction(ctx context.Context, rt *AppRuntime, a
 		return &CardActionResponse{ToastType: "success", Toast: "已刷新会话列表", CardJSON: cardJSON}, nil
 	}
 
-	// Build the replacement with the target marked current before writing.
+	// Build the replacement before writing state, reflecting the post-switch
+	// states so the returned card does not show the target as both "当前" and
+	// "已归档" nor leave the previous session labelled "活跃中".
+	if action.SessionID != currentID {
+		for i := range convs {
+			switch {
+			case convs[i].ID == action.SessionID:
+				convs[i].State = "active"
+			case convs[i].State == "active":
+				convs[i].State = "archived"
+			}
+		}
+	}
 	cardJSON, err := BuildSessionPicker(SessionPickerSpec{Conversations: convs, CurrentID: action.SessionID, AgentName: agentName})
 	if err != nil {
 		return nil, fmt.Errorf("lark: rebuild session picker: %w", err)
@@ -455,8 +469,8 @@ func (h *Handler) handleSessionCardAction(ctx context.Context, rt *AppRuntime, a
 		return &CardActionResponse{ToastType: "error", Toast: "未找到该 Session"}, nil
 	}
 	toast := "已切换 Session"
-	if target := findSession(convs, action.SessionID); target != nil {
-		toast += "：" + oneLineTruncate(target.Title, 40)
+	if target, _ := findSession(convs, action.SessionID); target != nil {
+		toast += "：" + escapeCardMarkdown(oneLineTruncate(target.Title, 40))
 	}
 	return &CardActionResponse{ToastType: "success", Toast: toast, CardJSON: cardJSON}, nil
 }
@@ -479,7 +493,7 @@ func (h *Handler) handleSessions(ctx context.Context, rt *AppRuntime, msg Inboun
 			break
 		}
 	}
-	convs, err := h.opts.Conversations.ListRecentConversations(ctx, rt.App.ID, msg.ChatID, agentID, maxPickerSessions)
+	convs, err := h.opts.Conversations.ListRecentConversations(ctx, rt.App.ID, msg.ChatID, agentID, 0)
 	if err != nil {
 		return h.reply(ctx, rt, msg, "获取会话列表失败，请稍后重试。")
 	}
@@ -517,13 +531,18 @@ func (h *Handler) handleSession(ctx context.Context, rt *AppRuntime, msg Inbound
 		return h.reply(ctx, rt, msg, "暂不支持切换会话。")
 	}
 	agentID := h.currentAgentID(ctx, rt.App, msg.ChatID, agents)
-	convs, err := h.opts.Conversations.ListRecentConversations(ctx, rt.App.ID, msg.ChatID, agentID, maxPickerSessions)
+	// Unlimited fetch: /session must reach sessions older than the picker's
+	// top 10, including by exact id.
+	convs, err := h.opts.Conversations.ListRecentConversations(ctx, rt.App.ID, msg.ChatID, agentID, 0)
 	if err != nil {
 		return h.reply(ctx, rt, msg, "获取会话列表失败，请稍后重试。")
 	}
-	target := findSession(convs, arg)
+	target, ambiguous := findSession(convs, arg)
 	if target == nil {
-		return h.reply(ctx, rt, msg, fmt.Sprintf("未找到 Session「%s」。\n可先用 `/sessions` 查看可选项。", arg))
+		if ambiguous {
+			return h.reply(ctx, rt, msg, "匹配到多条会话，请使用完整 ID 或更长的标题。")
+		}
+		return h.reply(ctx, rt, msg, fmt.Sprintf("未找到 Session「%s」。\n可先用 `/sessions` 查看可选项。", escapeCardMarkdown(arg)))
 	}
 	ok, err := h.opts.Conversations.ActivateConversationInChat(ctx, rt.App.ID, msg.ChatID, agentID, target.ID)
 	if err != nil {
@@ -532,24 +551,25 @@ func (h *Handler) handleSession(ctx context.Context, rt *AppRuntime, msg Inbound
 	if !ok {
 		return h.reply(ctx, rt, msg, "未找到该 Session。")
 	}
-	return h.reply(ctx, rt, msg, fmt.Sprintf("已切换到 Session：%s\n下一条消息将继续该会话上下文。", oneLineTruncate(target.Title, 40)))
+	return h.reply(ctx, rt, msg, fmt.Sprintf("已切换到 Session：%s\n下一条消息将继续该会话上下文。", escapeCardMarkdown(oneLineTruncate(target.Title, 40))))
 }
 
 // findSession resolves a session by exact id, exact title, or unique title
-// prefix within the given list.
-func findSession(convs []domain.Conversation, arg string) *domain.Conversation {
+// prefix within the given list. It reports ambiguous when a prefix matches
+// more than one session so the caller can ask for a more specific argument.
+func findSession(convs []domain.Conversation, arg string) (*domain.Conversation, bool) {
 	want := strings.ToLower(strings.TrimSpace(arg))
 	if want == "" {
-		return nil
+		return nil, false
 	}
 	for i := range convs {
 		if strings.EqualFold(strings.TrimSpace(convs[i].ID), want) {
-			return &convs[i]
+			return &convs[i], false
 		}
 	}
 	for i := range convs {
 		if strings.ToLower(strings.TrimSpace(convs[i].Title)) == want {
-			return &convs[i]
+			return &convs[i], false
 		}
 	}
 	var matches []*domain.Conversation
@@ -559,9 +579,9 @@ func findSession(convs []domain.Conversation, arg string) *domain.Conversation {
 		}
 	}
 	if len(matches) == 1 {
-		return matches[0]
+		return matches[0], false
 	}
-	return nil
+	return nil, len(matches) > 1
 }
 
 // currentAgentID reports the agent selected for this chat, restricted to the
