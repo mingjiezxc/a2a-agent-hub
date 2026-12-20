@@ -93,10 +93,19 @@ type ConversationStore interface {
 	// ActiveConversation returns the newest active conversation for one chat
 	// and agent.
 	ActiveConversation(ctx context.Context, appRecordID, chatID, agentID string) (domain.Conversation, error)
+	// ListRecentConversations returns the newest conversations for one chat,
+	// optionally restricted to one agent, including archived ones.
+	ListRecentConversations(ctx context.Context, appRecordID, chatID, agentID string, limit int) ([]domain.Conversation, error)
 	// CreateConversation inserts a Lark-sourced conversation.
 	CreateConversation(ctx context.Context, conv domain.Conversation) error
-	// ArchiveConversation ends the current conversation (/new).
+	// ArchiveConversation ends the current conversation by id.
 	ArchiveConversation(ctx context.Context, conversationID string) error
+	// ArchiveActiveConversations archives every active conversation of one
+	// chat (empty agentID matches all agents) and returns the changed count.
+	ArchiveActiveConversations(ctx context.Context, appRecordID, chatID, agentID string) (int, error)
+	// ActivateConversationInChat atomically switches the active conversation
+	// for one chat and agent, reporting false when the target does not match.
+	ActivateConversationInChat(ctx context.Context, appRecordID, chatID, agentID, conversationID string) (bool, error)
 	// UpdateA2AState persists the A2A context/task ids reported by a turn.
 	UpdateA2AState(ctx context.Context, conversationID, contextID, taskID string) error
 	// GetBinding returns the per-chat agent override.
@@ -143,6 +152,7 @@ type CardAction struct {
 	MessageID string
 	Action    string
 	AgentID   string
+	SessionID string
 	Tag       string
 	Name      string
 	FormValue map[string]any

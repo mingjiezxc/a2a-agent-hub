@@ -7,14 +7,16 @@ type CommandKind string
 
 // Supported chat commands.
 const (
-	CommandNone    CommandKind = ""
-	CommandHelp    CommandKind = "help"
-	CommandNew     CommandKind = "new"
-	CommandAgents  CommandKind = "agents"
-	CommandAgent   CommandKind = "agent"
-	CommandCancel  CommandKind = "cancel"
-	CommandWhoAmI  CommandKind = "whoami"
-	CommandUnknown CommandKind = "unknown"
+	CommandNone     CommandKind = ""
+	CommandHelp     CommandKind = "help"
+	CommandNew      CommandKind = "new"
+	CommandAgents   CommandKind = "agents"
+	CommandAgent    CommandKind = "agent"
+	CommandSessions CommandKind = "sessions"
+	CommandSession  CommandKind = "session"
+	CommandCancel   CommandKind = "cancel"
+	CommandWhoAmI   CommandKind = "whoami"
+	CommandUnknown  CommandKind = "unknown"
 )
 
 // Command is one parsed /command.
@@ -53,6 +55,10 @@ func ParseCommand(text string) Command {
 		return Command{Kind: CommandAgents, Raw: trimmed}
 	case "agent", "switch", "use":
 		return Command{Kind: CommandAgent, Arg: arg, Raw: trimmed}
+	case "sessions", "sessionlist", "history":
+		return Command{Kind: CommandSessions, Raw: trimmed}
+	case "session", "open", "goto":
+		return Command{Kind: CommandSession, Arg: arg, Raw: trimmed}
 	case "cancel", "stop":
 		return Command{Kind: CommandCancel, Raw: trimmed}
 	case "whoami", "me", "who":
@@ -69,6 +75,8 @@ const helpText = "**A2A Agent Hub 助手**\n" +
 	"• `/help` — 显示本帮助\n" +
 	"• `/agents` — 列出可用 Agent\n" +
 	"• `/agent <名称或ID>` — 切换当前会话使用的 Agent\n" +
+	"• `/sessions` — 列出当前 Agent 的最近会话（可切换）\n" +
+	"• `/session <ID或标题>` — 切换到指定 Session（继续其上下文）\n" +
 	"• `/new` — 开始新对话（清空上下文）\n" +
 	"• `/cancel` — 取消正在进行的回复或等待中的确认\n" +
 	"• `/whoami` — 查看当前账号信息\n\n" +

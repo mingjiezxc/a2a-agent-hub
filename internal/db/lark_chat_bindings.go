@@ -135,6 +135,106 @@ func (r *LarkBindingRepo) ActiveConversation(ctx context.Context, appRecordID, c
 	return c, nil
 }
 
+// ListRecentConversations returns the newest conversations for one chat,
+// optionally restricted to one agent (empty agentID matches all agents).
+// Archived conversations are included so a user can switch back to an older
+// context.
+func (r *LarkBindingRepo) ListRecentConversations(ctx context.Context, appRecordID, chatID, agentID string, limit int) ([]domain.Conversation, error) {
+	query := `SELECT ` + larkConversationColumns + ` FROM conversations
+		WHERE lark_app_id = ? AND lark_chat_id = ?`
+	args := []any{appRecordID, chatID}
+	if agentID != "" {
+		query += ` AND agent_id = ?`
+		args = append(args, agentID)
+	}
+	query += ` ORDER BY updated_at DESC, created_at DESC, id DESC`
+	if limit > 0 {
+		query += ` LIMIT ?`
+		args = append(args, limit)
+	}
+	rows, err := r.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list recent lark conversations: %w", err)
+	}
+	defer rows.Close()
+	out := make([]domain.Conversation, 0)
+	for rows.Next() {
+		c, err := scanLarkConversation(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan lark conversation: %w", err)
+		}
+		out = append(out, c)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate lark conversations: %w", err)
+	}
+	return out, nil
+}
+
+// ArchiveActiveConversations marks every active conversation of one chat as
+// archived and returns how many rows changed. An empty agentID matches all
+// agents.
+func (r *LarkBindingRepo) ArchiveActiveConversations(ctx context.Context, appRecordID, chatID, agentID string) (int, error) {
+	query := `UPDATE conversations SET state = 'archived', updated_at = ?
+		WHERE lark_app_id = ? AND lark_chat_id = ? AND state = 'active'`
+	args := []any{domain.MS(domain.Now()), appRecordID, chatID}
+	if agentID != "" {
+		query += ` AND agent_id = ?`
+		args = append(args, agentID)
+	}
+	res, err := r.db.ExecContext(ctx, query, args...)
+	if err != nil {
+		return 0, fmt.Errorf("archive active lark conversations: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("archive active lark conversations rows: %w", err)
+	}
+	return int(n), nil
+}
+
+// ActivateConversationInChat atomically switches the active conversation for
+// one chat and agent: it verifies the target belongs to that chat/agent,
+// archives the target's active siblings, then activates the target. It
+// reports false when the target is not found or does not match the given
+// app/chat/agent.
+func (r *LarkBindingRepo) ActivateConversationInChat(ctx context.Context, appRecordID, chatID, agentID, conversationID string) (bool, error) {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("begin switch conversation: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	target, err := scanLarkConversation(tx.QueryRowContext(ctx,
+		`SELECT `+larkConversationColumns+` FROM conversations WHERE id = ? FOR UPDATE`, conversationID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("load switch target: %w", err)
+	}
+	if target.LarkAppID != appRecordID || target.LarkChatID != chatID || target.AgentID != agentID {
+		return false, nil
+	}
+
+	now := domain.MS(domain.Now())
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE conversations SET state = 'archived', updated_at = ?
+		 WHERE lark_app_id = ? AND lark_chat_id = ? AND agent_id = ? AND state = 'active' AND id <> ?`,
+		now, appRecordID, chatID, agentID, conversationID); err != nil {
+		return false, fmt.Errorf("archive sibling conversations: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE conversations SET state = 'active', updated_at = ? WHERE id = ?`,
+		now, conversationID); err != nil {
+		return false, fmt.Errorf("activate conversation: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("commit switch conversation: %w", err)
+	}
+	return true, nil
+}
+
 // CreateConversation inserts a Lark-sourced conversation owned by userID.
 func (r *LarkBindingRepo) CreateConversation(ctx context.Context, c domain.Conversation) error {
 	if c.ID == "" {

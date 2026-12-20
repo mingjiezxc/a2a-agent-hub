@@ -634,8 +634,9 @@ func (m *Manager) dispatchCardAction(ctx context.Context, appRecordID string, ev
 	}
 
 	action := CardAction{
-		Action:  cardActionValue(ev.Event.Action, "action"),
-		AgentID: cardActionValue(ev.Event.Action, "agent_id"),
+		Action:    cardActionValue(ev.Event.Action, "action"),
+		AgentID:   cardActionValue(ev.Event.Action, "agent_id"),
+		SessionID: cardActionValue(ev.Event.Action, "session_id"),
 	}
 	if ev.Event.Action != nil {
 		action.Tag = strings.TrimSpace(ev.Event.Action.Tag)

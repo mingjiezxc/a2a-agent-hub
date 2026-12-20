@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -341,12 +342,29 @@ type fakeConversations struct {
 	archived   []string
 	created    []domain.Conversation
 	updated    []string
+	switches   []string
 	activeErr  error
 	createErr  error
+	listErr    error
+	archiveErr error
+	switchErr  error
 	updateErrs int
 }
 
 func conversationKey(appID, chatID string) string { return appID + "|" + chatID }
+
+// sortConversations orders newest first, matching ActiveConversation's SQL.
+func sortConversations(convs []domain.Conversation) {
+	sort.SliceStable(convs, func(i, j int) bool {
+		if !convs[i].UpdatedAt.Equal(convs[j].UpdatedAt) {
+			return convs[i].UpdatedAt.After(convs[j].UpdatedAt)
+		}
+		if !convs[i].CreatedAt.Equal(convs[j].CreatedAt) {
+			return convs[i].CreatedAt.After(convs[j].CreatedAt)
+		}
+		return convs[i].ID > convs[j].ID
+	})
+}
 
 func (f *fakeConversations) ActiveConversation(_ context.Context, appID, chatID, agentID string) (domain.Conversation, error) {
 	f.mu.Lock()
@@ -354,17 +372,44 @@ func (f *fakeConversations) ActiveConversation(_ context.Context, appID, chatID,
 	if f.activeErr != nil {
 		return domain.Conversation{}, f.activeErr
 	}
-	for i := len(f.convs) - 1; i >= 0; i-- {
-		c := f.convs[i]
+	matches := make([]domain.Conversation, 0)
+	for _, c := range f.convs {
 		if c.LarkAppID != appID || c.LarkChatID != chatID || c.State != "active" {
 			continue
 		}
 		if agentID != "" && c.AgentID != agentID {
 			continue
 		}
-		return c, nil
+		matches = append(matches, c)
+	}
+	sortConversations(matches)
+	if len(matches) > 0 {
+		return matches[0], nil
 	}
 	return domain.Conversation{}, errors.New("not found")
+}
+
+func (f *fakeConversations) ListRecentConversations(_ context.Context, appID, chatID, agentID string, limit int) ([]domain.Conversation, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+	out := make([]domain.Conversation, 0)
+	for _, c := range f.convs {
+		if c.LarkAppID != appID || c.LarkChatID != chatID {
+			continue
+		}
+		if agentID != "" && c.AgentID != agentID {
+			continue
+		}
+		out = append(out, c)
+	}
+	sortConversations(out)
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
 }
 
 func (f *fakeConversations) CreateConversation(_ context.Context, c domain.Conversation) error {
@@ -385,9 +430,71 @@ func (f *fakeConversations) ArchiveConversation(_ context.Context, conversationI
 	for i := range f.convs {
 		if f.convs[i].ID == conversationID {
 			f.convs[i].State = "archived"
+			f.convs[i].UpdatedAt = domain.Now()
 		}
 	}
 	return nil
+}
+
+func (f *fakeConversations) ArchiveActiveConversations(_ context.Context, appID, chatID, agentID string) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.archiveErr != nil {
+		return 0, f.archiveErr
+	}
+	now := domain.Now()
+	n := 0
+	for i := range f.convs {
+		c := &f.convs[i]
+		if c.LarkAppID != appID || c.LarkChatID != chatID || c.State != "active" {
+			continue
+		}
+		if agentID != "" && c.AgentID != agentID {
+			continue
+		}
+		c.State = "archived"
+		c.UpdatedAt = now
+		f.archived = append(f.archived, c.ID)
+		n++
+	}
+	return n, nil
+}
+
+func (f *fakeConversations) ActivateConversationInChat(_ context.Context, appID, chatID, agentID, conversationID string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.switchErr != nil {
+		return false, f.switchErr
+	}
+	idx := -1
+	for i := range f.convs {
+		c := &f.convs[i]
+		if c.ID != conversationID {
+			continue
+		}
+		if c.LarkAppID != appID || c.LarkChatID != chatID || c.AgentID != agentID {
+			return false, nil
+		}
+		idx = i
+		break
+	}
+	if idx < 0 {
+		return false, nil
+	}
+	now := domain.Now()
+	for i := range f.convs {
+		c := &f.convs[i]
+		if i == idx || c.LarkAppID != appID || c.LarkChatID != chatID || c.AgentID != agentID || c.State != "active" {
+			continue
+		}
+		c.State = "archived"
+		c.UpdatedAt = now
+		f.archived = append(f.archived, c.ID)
+	}
+	f.convs[idx].State = "active"
+	f.convs[idx].UpdatedAt = now
+	f.switches = append(f.switches, conversationID)
+	return true, nil
 }
 
 func (f *fakeConversations) UpdateA2AState(_ context.Context, conversationID, _, _ string) error {

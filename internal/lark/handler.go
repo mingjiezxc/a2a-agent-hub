@@ -152,6 +152,10 @@ func (h *Handler) HandleMessage(ctx context.Context, rt *AppRuntime, msg Inbound
 		return h.handleAgents(ctx, rt, msg, user)
 	case CommandAgent:
 		return h.handleAgent(ctx, rt, msg, user, cmd.Arg)
+	case CommandSessions:
+		return h.handleSessions(ctx, rt, msg, user)
+	case CommandSession:
+		return h.handleSession(ctx, rt, msg, user, cmd.Arg)
 	case CommandNew:
 		return h.handleNew(ctx, rt, msg)
 	case CommandCancel:
@@ -334,6 +338,9 @@ func (h *Handler) HandleCardAction(ctx context.Context, rt *AppRuntime, action C
 		return h.handleHitlCardAction(ctx, rt, action)
 	}
 	actionKind := strings.TrimSpace(action.Action)
+	if actionKind == CardActionSwitchSession || actionKind == CardActionRefreshSessions {
+		return h.handleSessionCardAction(ctx, rt, action, actionKind)
+	}
 	if actionKind != CardActionSwitchAgent && actionKind != CardActionRefreshAgents {
 		return nil, fmt.Errorf("lark: unsupported card action %q", action.Action)
 	}
@@ -387,6 +394,174 @@ func (h *Handler) HandleCardAction(ctx context.Context, rt *AppRuntime, action C
 		Toast:     "已切换到 Agent：" + displayAgentName(agent),
 		CardJSON:  cardJSON,
 	}, nil
+}
+
+// handleSessionCardAction processes the session picker's refresh and switch
+// buttons. It mirrors the agent card flow: build the replacement card before
+// writing state so a card build failure never leaves a stale card on screen.
+func (h *Handler) handleSessionCardAction(ctx context.Context, rt *AppRuntime, action CardAction, actionKind string) (*CardActionResponse, error) {
+	if strings.TrimSpace(action.ChatID) == "" {
+		return &CardActionResponse{ToastType: "error", Toast: "无法识别当前会话"}, nil
+	}
+	if actionKind == CardActionSwitchSession && strings.TrimSpace(action.SessionID) == "" {
+		return &CardActionResponse{ToastType: "error", Toast: "缺少 Session 信息"}, nil
+	}
+	if h.opts.Conversations == nil {
+		return nil, fmt.Errorf("lark: card actions need a conversation store")
+	}
+	user, err := h.opts.Users.UpsertBotUser(ctx, action.OpenID, "", action.UserID, "")
+	if err != nil {
+		return nil, fmt.Errorf("lark: upsert card-action user: %w", err)
+	}
+	agents, err := h.availableAgents(ctx, rt.App, user)
+	if err != nil {
+		return &CardActionResponse{ToastType: "error", Toast: agentUnavailableText(err)}, nil
+	}
+	agentID := h.currentAgentID(ctx, rt.App, action.ChatID, agents)
+	agentName := ""
+	for _, a := range agents {
+		if a.ID == agentID {
+			agentName = displayAgentName(a)
+			break
+		}
+	}
+	convs, err := h.opts.Conversations.ListRecentConversations(ctx, rt.App.ID, action.ChatID, agentID, maxPickerSessions)
+	if err != nil {
+		return nil, fmt.Errorf("lark: list sessions for card action: %w", err)
+	}
+	currentID := h.currentSessionID(ctx, rt.App, action.ChatID, agentID)
+
+	if actionKind == CardActionRefreshSessions {
+		cardJSON, err := BuildSessionPicker(SessionPickerSpec{Conversations: convs, CurrentID: currentID, AgentName: agentName})
+		if err != nil {
+			return nil, fmt.Errorf("lark: rebuild session picker: %w", err)
+		}
+		return &CardActionResponse{ToastType: "success", Toast: "已刷新会话列表", CardJSON: cardJSON}, nil
+	}
+
+	// Build the replacement with the target marked current before writing.
+	cardJSON, err := BuildSessionPicker(SessionPickerSpec{Conversations: convs, CurrentID: action.SessionID, AgentName: agentName})
+	if err != nil {
+		return nil, fmt.Errorf("lark: rebuild session picker: %w", err)
+	}
+	if action.SessionID == currentID {
+		return &CardActionResponse{ToastType: "info", Toast: "当前已是该 Session", CardJSON: cardJSON}, nil
+	}
+	ok, err := h.opts.Conversations.ActivateConversationInChat(ctx, rt.App.ID, action.ChatID, agentID, action.SessionID)
+	if err != nil {
+		return nil, fmt.Errorf("lark: switch session: %w", err)
+	}
+	if !ok {
+		return &CardActionResponse{ToastType: "error", Toast: "未找到该 Session"}, nil
+	}
+	toast := "已切换 Session"
+	if target := findSession(convs, action.SessionID); target != nil {
+		toast += "：" + oneLineTruncate(target.Title, 40)
+	}
+	return &CardActionResponse{ToastType: "success", Toast: toast, CardJSON: cardJSON}, nil
+}
+
+// handleSessions sends the session picker card listing the current agent's
+// most recent sessions, falling back to plain text when cards are unavailable.
+func (h *Handler) handleSessions(ctx context.Context, rt *AppRuntime, msg InboundMessage, user domain.User) error {
+	agents, err := h.availableAgents(ctx, rt.App, user)
+	if err != nil {
+		return h.reply(ctx, rt, msg, agentUnavailableText(err))
+	}
+	if h.opts.Conversations == nil {
+		return h.reply(ctx, rt, msg, "暂不支持查看会话列表。")
+	}
+	agentID := h.currentAgentID(ctx, rt.App, msg.ChatID, agents)
+	agentName := ""
+	for _, a := range agents {
+		if a.ID == agentID {
+			agentName = displayAgentName(a)
+			break
+		}
+	}
+	convs, err := h.opts.Conversations.ListRecentConversations(ctx, rt.App.ID, msg.ChatID, agentID, maxPickerSessions)
+	if err != nil {
+		return h.reply(ctx, rt, msg, "获取会话列表失败，请稍后重试。")
+	}
+	current := h.currentSessionID(ctx, rt.App, msg.ChatID, agentID)
+	if rt.Cards == nil {
+		return nil
+	}
+	cardJSON, err := BuildSessionPicker(SessionPickerSpec{Conversations: convs, CurrentID: current, AgentName: agentName})
+	if err == nil {
+		if sendErr := h.sendCard(ctx, rt, msg, cardJSON); sendErr == nil {
+			return nil
+		} else {
+			h.opts.Logger.Warn("lark sessions card failed, falling back to text", "chat_id", msg.ChatID, "err", sendErr)
+			h.recordCardError(ctx, rt, msg, "command.sessions", sendErr)
+		}
+	} else {
+		h.opts.Logger.Warn("lark sessions card build failed, falling back to text", "err", err)
+	}
+	_, sendErr := rt.Cards.SendText(ctx, msg.ChatID, replyTarget(msg), msg.ThreadID, sessionListText(convs, current))
+	return sendErr
+}
+
+// handleSession switches the current agent's active session by id or unique
+// title prefix, so the next message continues that context.
+func (h *Handler) handleSession(ctx context.Context, rt *AppRuntime, msg InboundMessage, user domain.User, arg string) error {
+	arg = strings.TrimSpace(arg)
+	if arg == "" {
+		return h.reply(ctx, rt, msg, "用法：`/session <ID或标题>`。可先用 `/sessions` 查看可选项。")
+	}
+	agents, err := h.availableAgents(ctx, rt.App, user)
+	if err != nil {
+		return h.reply(ctx, rt, msg, agentUnavailableText(err))
+	}
+	if h.opts.Conversations == nil {
+		return h.reply(ctx, rt, msg, "暂不支持切换会话。")
+	}
+	agentID := h.currentAgentID(ctx, rt.App, msg.ChatID, agents)
+	convs, err := h.opts.Conversations.ListRecentConversations(ctx, rt.App.ID, msg.ChatID, agentID, maxPickerSessions)
+	if err != nil {
+		return h.reply(ctx, rt, msg, "获取会话列表失败，请稍后重试。")
+	}
+	target := findSession(convs, arg)
+	if target == nil {
+		return h.reply(ctx, rt, msg, fmt.Sprintf("未找到 Session「%s」。\n可先用 `/sessions` 查看可选项。", arg))
+	}
+	ok, err := h.opts.Conversations.ActivateConversationInChat(ctx, rt.App.ID, msg.ChatID, agentID, target.ID)
+	if err != nil {
+		return fmt.Errorf("lark: switch session: %w", err)
+	}
+	if !ok {
+		return h.reply(ctx, rt, msg, "未找到该 Session。")
+	}
+	return h.reply(ctx, rt, msg, fmt.Sprintf("已切换到 Session：%s\n下一条消息将继续该会话上下文。", oneLineTruncate(target.Title, 40)))
+}
+
+// findSession resolves a session by exact id, exact title, or unique title
+// prefix within the given list.
+func findSession(convs []domain.Conversation, arg string) *domain.Conversation {
+	want := strings.ToLower(strings.TrimSpace(arg))
+	if want == "" {
+		return nil
+	}
+	for i := range convs {
+		if strings.EqualFold(strings.TrimSpace(convs[i].ID), want) {
+			return &convs[i]
+		}
+	}
+	for i := range convs {
+		if strings.ToLower(strings.TrimSpace(convs[i].Title)) == want {
+			return &convs[i]
+		}
+	}
+	var matches []*domain.Conversation
+	for i := range convs {
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(convs[i].Title)), want) {
+			matches = append(matches, &convs[i])
+		}
+	}
+	if len(matches) == 1 {
+		return matches[0]
+	}
+	return nil
 }
 
 // currentAgentID reports the agent selected for this chat, restricted to the
@@ -481,16 +656,29 @@ func findAvailableAgent(available []domain.Agent, id string) (domain.Agent, bool
 	return domain.Agent{}, false
 }
 
+// currentSessionID returns the id of the active session for one chat/agent,
+// or "" when there is none.
+func (h *Handler) currentSessionID(ctx context.Context, app domain.LarkApp, chatID, agentID string) string {
+	if h.opts.Conversations == nil {
+		return ""
+	}
+	conv, err := h.opts.Conversations.ActiveConversation(ctx, app.ID, chatID, agentID)
+	if err != nil || conv.ID == "" {
+		return ""
+	}
+	return conv.ID
+}
+
 func (h *Handler) handleNew(ctx context.Context, rt *AppRuntime, msg InboundMessage) error {
 	if h.opts.Conversations == nil {
 		return h.reply(ctx, rt, msg, "已开始新对话，请直接发送消息。")
 	}
-	conv, err := h.opts.Conversations.ActiveConversation(ctx, rt.App.ID, msg.ChatID, "")
-	if err != nil || conv.ID == "" {
-		return h.reply(ctx, rt, msg, "已经是新对话了，直接发送消息即可。")
+	n, err := h.opts.Conversations.ArchiveActiveConversations(ctx, rt.App.ID, msg.ChatID, "")
+	if err != nil {
+		return fmt.Errorf("lark: archive active conversations: %w", err)
 	}
-	if err := h.opts.Conversations.ArchiveConversation(ctx, conv.ID); err != nil {
-		return fmt.Errorf("lark: archive conversation: %w", err)
+	if n == 0 {
+		return h.reply(ctx, rt, msg, "已经是新对话了，直接发送消息即可。")
 	}
 	return h.reply(ctx, rt, msg, "已开始新对话，之前的上下文已清空。")
 }

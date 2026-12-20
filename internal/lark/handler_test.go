@@ -414,16 +414,20 @@ func TestHandlerCommands(t *testing.T) {
 		assertCardReply(t, f, "usage", "用法")
 	})
 
-	t.Run("new archives conversation", func(t *testing.T) {
+	t.Run("new archives all active conversations", func(t *testing.T) {
 		f := newHandlerFixture(t, nil)
-		f.convs.convs = []domain.Conversation{{
-			ID: "cv_old", AgentID: "ag_1", LarkAppID: "la_1", LarkChatID: "oc_p2p_1", State: "active",
-		}}
+		f.convs.convs = []domain.Conversation{
+			{ID: "cv_old_1", AgentID: "ag_1", LarkAppID: "la_1", LarkChatID: "oc_p2p_1", State: "active"},
+			{ID: "cv_old_2", AgentID: "ag_2", LarkAppID: "la_1", LarkChatID: "oc_p2p_1", State: "active"},
+			{ID: "cv_other_chat", AgentID: "ag_1", LarkAppID: "la_1", LarkChatID: "oc_other", State: "active"},
+			{ID: "cv_archived", AgentID: "ag_1", LarkAppID: "la_1", LarkChatID: "oc_p2p_1", State: "archived"},
+		}
 		if err := f.h.HandleMessage(ctx, f.rt, p2pMessage("/new")); err != nil {
 			t.Fatal(err)
 		}
-		if len(f.convs.archived) != 1 || f.convs.archived[0] != "cv_old" {
-			t.Fatalf("archived = %+v", f.convs.archived)
+		got := strings.Join(f.convs.archived, ",")
+		if got != "cv_old_1,cv_old_2" {
+			t.Fatalf("archived = %q, want both active sessions of this chat only", got)
 		}
 		assertCardReply(t, f, "new", "已开始新对话")
 	})
