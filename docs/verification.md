@@ -1177,3 +1177,19 @@ ClusterRole `sre-dev-agent-kubectl` 增加规则：
 | 链接修复 | `TestConversationWebLinkUsesConversationIDParam` 断言卡片 `open_url` 为 `https://hub.example.com/?c=cv_01a28306766d7e59a4eb4a22baa4264c` 且不含 `?conversation=`；HITL 续跑与卡片回调路径统一走 `cardConversationURL` |
 | 待验收 | 尚未在真实飞书会话中目视确认运行态圆点动画、展开面板不被重置及点击「在网页中查看」进入对应会话（`.102` 与 `.49` 均已发布） |
 | 回滚 | `.102` 回退 `a2a-agent-hub:test-20261217-9f14d1d` 并等待 rollout；`.49` 将 `40-workloads.yaml` 镜像改回 `10.82.64.172/ops/a2a-agent-hub:9f14d1d` 后 apply；无数据库迁移需回滚 |
+
+## 飞书 Session 列表/切换与 /new 全量清空（.102，2026-12-20）
+
+代码 `9ed0a08`：`/new` 改为归档该 chat 全部 agent 的 active 会话；新增 `/sessions`（当前 agent 最近 10 条会话卡片，含切换按钮）与 `/session <ID或标题>`；切换会话用单事务原子完成「归档同 agent 兄弟会话 + 激活目标」，避免竞态；`/agent` 切换语义不变（不归档、同 agent 复用原会话）。新增 `internal/db/lark_chat_bindings_test.go` 集成测试覆盖新 SQL。
+
+| check | evidence |
+|---|---|
+| Go 测试 | `TEST_DATABASE_URL=... go test -race ./...` 全包通过（含新增 `internal/lark` session 用例与 `internal/db` 集成测试）；`go vet ./...` 干净；`gofmt -l internal/lark internal/db` 无输出；`go build ./cmd/server` 通过 |
+| Web 测试 | `pnpm lint` + `pnpm typecheck` + `pnpm test` 通过（29 files / 141 tests；首次 `App.test.tsx` 一条用例偶发超时，重跑单测与全量均通过，未改动 web 代码） |
+| 镜像 | `a2a-agent-hub:test-20261220-9ed0a08`（manifest `sha256:6350b7f…`），`docker save \| ssh root@192.168.188.102 'k3s ctr images import -'` 成功 |
+| .102 备份 | `/root/backup/a2a-hub-102-pre-session-20261220-114300/deployment.yaml`（回滚镜像 `a2a-agent-hub:test-20261217-3c3214e`） |
+| .102 发布 | `kubectl diff -f deploy/k8s-test/40-deployment.yaml` 仅镜像 tag/generation；`kubectl apply` 成功；rollout `1/1`，Pod `a2a-agent-hub-65df49bd8c-vmp2j` Running、restarts=0 |
+| 入口与数据 | `https://a2a.majorc.eu.org/api/auth/config` 返回 `version=test-20261220-9ed0a08`；`/healthz`、`/readyz`、首页均 200；DB `schema_migrations=11`（无新迁移）、`users=1 agents=2 conversations=0 lark_chat_bindings=1`；Lark bot `cli_a8d2473d27b0d00c`（ws 模式）启动 |
+| .49 | 未发布（按约定仅用户明确要求时发布生产） |
+| 待验收 | 真实飞书会话中目视确认 `/sessions` 卡片、按钮切换、`/session`、`/new` 全量清空行为 |
+| 回滚 | `.102` 将 `deploy/k8s-test/40-deployment.yaml` 镜像改回 `a2a-agent-hub:test-20261217-3c3214e` 并 apply；无数据库迁移需回滚 |
