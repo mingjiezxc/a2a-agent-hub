@@ -192,8 +192,8 @@ func TestPinJSONRPCInterfaces(t *testing.T) {
 	raw := []byte(`{
 	  "name": "sre-dev-agent",
 	  "supportedInterfaces": [
-	    {"url": "https://kagent.majorc.eu.org/a2a/agents/kagent/sre-dev-agent", "protocolBinding": "JSONRPC", "protocolVersion": "1.0"},
-	    {"url": "https://kagent.majorc.eu.org/a2a", "protocolBinding": "GRPC", "protocolVersion": "1.0"}
+	    {"url": "https://kagent.example.com/a2a/agents/kagent/sre-dev-agent", "protocolBinding": "JSONRPC", "protocolVersion": "1.0"},
+	    {"url": "https://kagent.example.com/a2a", "protocolBinding": "GRPC", "protocolVersion": "1.0"}
 	  ]
 	}`)
 	pinned, err := PinJSONRPCInterfaces(raw, "http://kagent-controller.kagent.svc.cluster.local:8083/agents/kagent/sre-dev-agent")
@@ -212,7 +212,7 @@ func TestPinJSONRPCInterfaces(t *testing.T) {
 	if doc.SupportedInterfaces[0].URL != "http://kagent-controller.kagent.svc.cluster.local:8083/agents/kagent/sre-dev-agent" {
 		t.Fatalf("jsonrpc url = %q", doc.SupportedInterfaces[0].URL)
 	}
-	if doc.SupportedInterfaces[1].URL != "https://kagent.majorc.eu.org/a2a" {
+	if doc.SupportedInterfaces[1].URL != "https://kagent.example.com/a2a" {
 		t.Fatalf("grpc url must be untouched, got %q", doc.SupportedInterfaces[1].URL)
 	}
 

@@ -105,7 +105,7 @@ Kube Admin 是管理员控制台里的 Kubernetes 管理区（`/kube`），把**
 
 ### 3.3 RBAC 与部署
 
-- **内置集群（Hub 所在集群）**：给 Hub 的 ServiceAccount 授予只读发现权限（[`deploy/k8s-test/30-rbac.yaml`](../deploy/k8s-test/30-rbac.yaml) 中的 `a2a-agent-hub-kube-reader`）；需要写入的命名空间，逐个复制并修改 [`deploy/kube-admin/write-role-example.yaml`](../deploy/kube-admin/write-role-example.yaml) 后 apply，再把命名空间加入 `/kube/clusters` 中内置集群的写入 allowlist。`.102` 的内置集群写入 allowlist 为 `agentgateway-system`、`default`，对应权限由 [`deploy/k8s-test/31-kube-admin-write-roles.yaml`](../deploy/k8s-test/31-kube-admin-write-roles.yaml) 提供（共享 ClusterRole 仅通过这两个 RoleBinding 生效）；删除这两个 RoleBinding 即撤销写入权限。
+- **内置集群（Hub 所在集群）**：给 Hub 的 ServiceAccount 授予只读发现权限（`get`/`list`/`watch`）；需要写入的命名空间，逐个复制并修改 [`deploy/kube-admin/write-role-example.yaml`](../deploy/kube-admin/write-role-example.yaml) 后 apply，再把命名空间加入 `/kube/clusters` 中内置集群的写入 allowlist。删除对应 RoleBinding 即撤销写入权限。
 - **外部集群**：权限来自该连接保存的凭据（ServiceAccount Token 或客户端证书对应的用户）。在该集群中为这个身份授予等价的只读/命名空间写权限，并在 Kube Admin 中配置对应的发现/写入 allowlist。`write-role-example.yaml` 的 Role 规则可复用到外部集群，但其中的 ServiceAccount subject 需要换成目标集群里实际使用的身份。
 - 写 Role 包含 ConfigMap/Secret、Service、Deployment、agentgateway CR、kagent ModelConfig/RemoteMCPServer/EgressPolicy 以及 HTTPRoute。**不包含 cluster-wide Secret 权限、Secret watch、Pod exec/logs 或 RBAC 写权限**。
 - Hub 不会创建 Namespace 或 RBAC，不自动补权限。

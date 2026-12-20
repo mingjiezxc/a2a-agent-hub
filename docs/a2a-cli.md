@@ -12,8 +12,7 @@ Hub 可以把已开放的 Agent 作为 **A2A v1.0 JSON-RPC 服务端** 暴露给
 2. 在 **访问令牌** 创建个人访问令牌，勾选 `agents:read`、`chat:write`、
    `tasks:read`。如只需要操作某个 Agent，可把令牌的 Agent 范围限制到它。
 3. 部署的 `PUBLIC_BASE_URL` 必须是 CLI 可访问的外部地址。页面上的 Card URL
-   由该地址生成。网关需把 `/a2a/` 转发到 Hub；`a2a.majorc.eu.org` 的现有
-   站点配置已经按全部路径转发。
+   由该地址生成。确保你的反向代理把 `/a2a/` 路径转发到 Hub。
 
 ## 命令
 
@@ -22,7 +21,7 @@ Hub 可以把已开放的 Agent 作为 **A2A v1.0 JSON-RPC 服务端** 暴露给
 
 ```bash
 export A2A_TOKEN='ahub_<prefix>_<secret>'
-export CARD_URL='https://a2a.majorc.eu.org/a2a/agents/<agent-id>/.well-known/agent-card.json'
+export CARD_URL='https://hub.example.com/a2a/agents/<agent-id>/.well-known/agent-card.json'
 
 a2a card get -a "$CARD_URL" --auth "Bearer $A2A_TOKEN"
 a2a send -a "$CARD_URL" --auth "Bearer $A2A_TOKEN" "总结一下这个仓库"

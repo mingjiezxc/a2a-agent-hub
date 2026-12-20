@@ -1,8 +1,0 @@
-# .102 test/dev namespace for the public console cutover.
-apiVersion: v1
-kind: Namespace
-metadata:
-  name: a2a-agent-hub
-  labels:
-    app.kubernetes.io/part-of: a2a-agent-hub
-    app.kubernetes.io/environment: test

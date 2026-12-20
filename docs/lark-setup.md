@@ -28,9 +28,9 @@ A Lark app only works once it is bound to at least one hub agent:
 
 ## App console checklist
 
-App ID used in this deployment: `cli_a8d2473d27b0d00c`.
+App ID used in this deployment: `cli_<app-id>`.
 
-1. **Redirect URL** — `https://a2a.majorc.eu.org/api/auth/lark/callback`
+1. **Redirect URL** — `https://hub.example.com/api/auth/lark/callback`
    (开放平台 → 开发配置 → 安全设置 → 重定向 URL).
 2. **Capabilities** — enable **网页应用** and confirm **机器人** is enabled.
 3. **Permissions**
@@ -47,7 +47,7 @@ App ID used in this deployment: `cli_a8d2473d27b0d00c`.
    `card.action.trigger`（卡片回传交互）. Without the callback subscription
    `/agents` buttons render but clicking them does nothing. For webhook mode
    instead set the request URL to
-   `https://a2a.majorc.eu.org/api/lark/events/cli_a8d2473d27b0d00c` and configure
+   `https://hub.example.com/api/lark/events/cli_<app-id>` and configure
    Verification Token / Encrypt Key in the hub UI.
 5. **Publish** — create a version and have an admin approve it.
 6. **Bot availability** — DM the bot, or add it to a test group. Group replies
@@ -131,7 +131,7 @@ as a normal message — the bot parses text commands.
 ## Troubleshooting
 
 - Authorize page shows `20029` / “重定向 URL 有误”: the exact redirect URL
-  `https://a2a.majorc.eu.org/api/auth/lark/callback` is missing from the app's
+  `https://hub.example.com/api/auth/lark/callback` is missing from the app's
   **安全设置 → 重定向 URL** list, or it differs by scheme/trailing slash/case.
   Add the exact value and republish the app version.
 - The bot connects (long-connection status `active`) but never replies: confirm

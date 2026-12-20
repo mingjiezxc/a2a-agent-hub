@@ -4,9 +4,10 @@
 # (KUBE_WRITE_NAMESPACES is deprecated: it only seeds the built-in cluster
 # once on first startup). For the built-in in-cluster connection the subject is
 # the hub ServiceAccount; for an external cluster, bind the ServiceAccount (or
-# user) whose token/kubeconfig is stored in that connection. The built-in read
-# ClusterRole for discovery lives in deploy/k8s-test/30-rbac.yaml. Never grant
-# these permissions cluster-wide and never grant Pod exec/logs or Secret watch.
+# user) whose token/kubeconfig is stored in that connection. The Hub
+# ServiceAccount also needs read-only discovery permissions (get/list/watch)
+# on the resources it presents in the console. Never grant these permissions
+# cluster-wide and never grant Pod exec/logs or Secret watch.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:

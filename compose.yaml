@@ -7,8 +7,8 @@ services:
     image: a2a-agent-hub:local
     container_name: a2a-agent-hub
     restart: unless-stopped
-    # DATABASE_URL (PostgreSQL/TimescaleDB, rendered from genc) comes from the
-    # env file. SQLite is no longer supported.
+    # DATABASE_URL (PostgreSQL/TimescaleDB) comes from the env file.
+    # SQLite is no longer supported.
     env_file:
       - ${ENV_FILE:-.env}
     ports:

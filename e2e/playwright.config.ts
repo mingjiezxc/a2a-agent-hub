@@ -14,11 +14,10 @@ import {
 } from './env'
 
 // The E2E hub runs against PostgreSQL/TimescaleDB like production. The DSN is
-// never the SQLite path: decrypt `.deploy/pg_e2e_dsn.genc` with genc and export
-// E2E_DATABASE_URL (E2E=0 disables the suite entirely).
+// never the SQLite path: export E2E_DATABASE_URL (E2E=0 disables the suite).
 if (!e2eDisabled && !e2eDatabaseURL) {
   throw new Error(
-    'E2E_DATABASE_URL is required: decrypt .deploy/pg_e2e_dsn.genc with genc and export it (use E2E=0 to disable the suite).',
+    'E2E_DATABASE_URL is required: export it (use E2E=0 to disable the suite).',
   )
 }
 

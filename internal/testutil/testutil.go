@@ -61,15 +61,15 @@ func NewLogger() *slog.Logger {
 
 // NewDB opens the PostgreSQL test database and gives the test a private schema.
 //
-// TEST_DATABASE_URL is required: decrypt .deploy/pg_test_dsn.genc with genc and
-// export it (never echo the DSN). The pool keeps a single connection so the
+// TEST_DATABASE_URL is required: point it at a disposable PostgreSQL/TimescaleDB
+// database (never echo the DSN). The pool keeps a single connection so the
 // SET search_path persists, runs the PostgreSQL migrations in the new schema,
 // and drops the schema on cleanup.
 func NewDB(t *testing.T) *sql.DB {
 	t.Helper()
 	dsn := strings.TrimSpace(os.Getenv("TEST_DATABASE_URL"))
 	if dsn == "" {
-		t.Fatal("TEST_DATABASE_URL is required for tests: decrypt .deploy/pg_test_dsn.genc with genc and export it")
+		t.Fatal("TEST_DATABASE_URL is required for tests: point it at a disposable PostgreSQL/TimescaleDB database")
 	}
 	sqlDB, err := db.Open(dsn)
 	if err != nil {

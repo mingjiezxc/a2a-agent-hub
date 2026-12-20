@@ -42,7 +42,7 @@ func TestGuardPrivateHostsPolicy(t *testing.T) {
 		"http://127.0.0.1:8788/",
 		"http://localhost:8788/a2a",
 		"http://10.0.0.5:9999/",
-		"http://192.168.188.11/a2a",
+		"http://192.168.1.11/a2a",
 		"http://172.16.3.4/",
 		"http://[::1]:8788/",
 		"http://[fc00::1]/",

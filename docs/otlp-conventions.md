@@ -1,7 +1,7 @@
 # OTLP conventions
 
 The hub exports **traces and metrics** over OTLP/HTTP. Set
-`OTEL_EXPORTER_OTLP_ENDPOINT` (for example `http://192.168.188.103:4318`).
+`OTEL_EXPORTER_OTLP_ENDPOINT` (for example `http://127.0.0.1:4318`).
 An empty endpoint disables export; export failures never block a request.
 
 ## Resource

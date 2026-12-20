@@ -15,7 +15,7 @@
 - kagent 的 A2A 入口通常挂在 agentgateway 上，每个 Agent 一把 Bearer Key。本功能面向 Hub 能直接访问 controller 的部署：发现走 kube API，对话直连 `kagent-controller`，不需要任何 A2A key，也不把 kagent 的 token/key 落库到来源行；外部集群的 kube API 凭据只保存在集群连接中（加密、只写）。
 
 有一个必须处理的细节：kagent 的 Agent Card 永远宣告
-`gateway.publicUrl`（例如 `https://kagent.majorc.eu.org/a2a/...`），而 Hub 的
+`gateway.publicUrl`（例如 `https://kagent.example.com/a2a/...`），而 Hub 的
 A2A 客户端默认按卡片里的 JSON-RPC 接口建连。直连 controller 时，Hub 会在
 解析卡片后把 JSON-RPC 接口地址**钉定**为 Agent 自己的 URL（来源 Agent 的
 `url`），并在建客户端时强制使用该地址。GRPC 接口保持原样（仅展示）。
@@ -39,8 +39,7 @@ rules:
     verbs: ["get", "list"]
 ```
 
-- 若 controller 有 NetworkPolicy，放行 Hub namespace 到 `8083/tcp`（`.49`
-  生产需要；`.102` 测试没有 controller ingress 策略）。
+- 若 controller 有 NetworkPolicy，放行 Hub namespace 到 `8083/tcp`。
 - 不需要 Secret 读权限。
 
 ### 外部集群
@@ -171,13 +170,12 @@ Hub 支持只是客户端一侧；Agent 必须通过 HITL 暂停，不能只在�
 
 ## 7. 部署与切换
 
-- `.102` 测试/开发实例：见 [`deploy/k8s-test/README.md`](../deploy/k8s-test/README.md)
-  （含 kagent 恢复环境的两处修复、TimescaleDB 同版本恢复、域名切流、`.101` 回收）。
-  内置集群来源由 `KAGENT_SOURCE_NAME="kagent .102"` 启动创建；如需管理其他集群，在 `/kube/clusters` 添加连接后为对应集群建立关联。
-- `.49` 生产：在 `agent-deploy/a2a-agent-hub` 增加 ServiceAccount + 只读 Role/
-  RoleBinding、`automountServiceAccountToken: true`，并在 controller 的
-  NetworkPolicy 放行 Hub namespace；configmap 加 `KAGENT_SOURCE_*`，
-  不设 `LARK_BOT_ENABLED`。外部集群若需纳管，同样通过 Kube Admin 集群连接页面添加并确保 Hub 能访问目标 API Server 与 controller。
+- 内置集群：为 Hub 的 ServiceAccount 授予只读发现权限（见第 2 节），开启
+  `automountServiceAccountToken`，并在 controller 的 NetworkPolicy 中放行 Hub
+  namespace。设置 `KAGENT_SOURCE_*` 可在启动时创建内置集群来源；如需管理其他
+  集群，在 `/kube/clusters` 添加连接后为对应集群建立关联。
+- 外部集群：通过 Kube Admin 集群连接页面添加，确保 Hub 能访问目标 API Server
+  与 controller，并为该连接使用的身份授予等价的只读/写入权限。
 
 ## 8. 排障
 
@@ -192,8 +190,8 @@ Hub 支持只是客户端一侧；Agent 必须通过 HITL 暂停，不能只在�
 | Agent 卡片显示网关地址但对话打不通 | 来源 Agent 必须走接口钉定；确认行 `source_id` 非空、`card_json` 的 JSONRPC URL 是 controller；同时确认 Hub 能访问 `controller_url` |
 | 上游删了但控制台还在 | 预期：行保留为 `missing`，不是 bug |
 | 删除集群返回 409 | 该集群仍有 Kagent/Agentgateway 关联；先解除关联 |
-| kagent controller 日志 `lacks can_get` | `.102` 恢复环境的 substrate 授权缺失；跑 `deploy/k8s-test/kagent/00-fix-substrate-authz.sh` |
-| controller CrashLoop `permission denied for table` | 跑 `deploy/k8s-test/kagent/01-fix-db-grants.sh` |
+| kagent controller 日志 `lacks can_get` | controller 的 ServiceAccount 缺少所需 RBAC；检查 substrate 的授权配置 |
+| controller CrashLoop `permission denied for table` | controller 的数据库用户缺少表权限；检查数据库 role 与 grant |
 
 ## 9. 限制
 

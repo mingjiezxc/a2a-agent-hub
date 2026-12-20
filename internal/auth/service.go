@@ -46,9 +46,8 @@ const (
 	maxNameRunes      = 64
 
 	// larkHTTPTimeout covers the Feishu OAuth token endpoint. A real app can
-	// take ~10s to answer (measured on the .49 production cluster on
-	// 2026-12-14); the previous 10s client timeout produced
-	// token_exchange_failed just before the response arrived.
+	// occasionally take ~10s to answer; the previous 10s client timeout
+	// produced token_exchange_failed just before the response arrived.
 	larkHTTPTimeout = 30 * time.Second
 )
 

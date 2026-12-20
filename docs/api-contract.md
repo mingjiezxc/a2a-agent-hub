@@ -1,6 +1,6 @@
 # API contract (frozen for parallel implementation)
 
-Base URL in production: `https://a2a.majorc.eu.org`.
+Base URL in production: `https://hub.example.com`.
 All browser endpoints are same-origin. JSON responses use this envelope:
 
 ```json
@@ -569,8 +569,8 @@ App object (`agents` resolves each binding; a deleted agent stays listed with
   "default_agent_id": "ag_...", "default_agent_name": "Research Agent",
   "bot_name": "A2A", "bot_open_id": "ou_...", "enabled": true,
   "status": "active", "status_detail": "",
-  "redirect_url": "https://a2a.majorc.eu.org/api/auth/lark/callback",
-  "webhook_url": "https://a2a.majorc.eu.org/api/lark/events/cli_...",
+  "redirect_url": "https://hub.example.com/api/auth/lark/callback",
+  "webhook_url": "https://hub.example.com/api/lark/events/cli_<app-id>",
   "required_scopes": ["contact:user.base:readonly", "im:message", "im:message:send_as_bot", "cardkit:card:write"],
   "event_keys": ["im.message.receive_v1"],
   "has_app_secret": true, "has_verification_token": false, "has_encrypt_key": false,
@@ -626,13 +626,13 @@ is omitted when nothing is bound. `webhook_url` is derived from
 Credential object (never includes secret):
 
 ```json
-{ "id": "pat_...", "name": "Claude MCP", "prefix": "ahub_ab12cd34",
+{ "id": "pat_...", "name": "Claude MCP", "prefix": "ahub_<prefix>",
   "scopes": ["agents:read", "chat:write", "tasks:read", "mcp:tools"],
   "agent_ids": [], "created_at": "...", "expires_at": null, "last_used_at": null, "revoked_at": null }
 ```
 
 `agent_ids: []` means all agents. Create response additionally contains
-`"token": "ahub_ab12cd34_<secret>"` exactly once.
+`"token": "ahub_<prefix>_<secret>"` exactly once.
 
 | Method | Path | Body |
 |---|---|---|

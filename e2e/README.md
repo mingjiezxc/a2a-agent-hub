@@ -45,7 +45,7 @@ tenant (DM the bot, switch agents, and deny a member) before a release.
 cd e2e
 pnpm install                            # once
 # PG-backed run (required): E2E_DATABASE_URL points at a disposable PG database
-E2E_DATABASE_URL="$(genc dec - < ../.deploy/pg_e2e_dsn.genc)" pnpm test
+E2E_DATABASE_URL="postgres://a2a_hub:a2a_hub@127.0.0.1:15432/a2a_hub_test?sslmode=disable" pnpm test
 pnpm exec playwright install chromium   # only if ~/.cache/ms-playwright has none
 pnpm test                               # API + fixture suite (no browser needed)
 E2E_UI=1 pnpm test                      # add the console page audit + authenticated UI smoke

@@ -121,7 +121,7 @@ func TestSplitEndpoint(t *testing.T) {
 		path   string
 		wantOK bool
 	}{
-		{"http://192.168.188.103:4318", "http", "192.168.188.103:4318", "", true},
+		{"http://127.0.0.1:4318", "http", "127.0.0.1:4318", "", true},
 		{"https://collector.example.com", "https", "collector.example.com", "", true},
 		{"http://collector:4318/custom/v1/traces", "http", "collector:4318", "/custom/v1/traces", true},
 		{"collector:4318", "http", "collector:4318", "", true},
