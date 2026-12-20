@@ -1193,3 +1193,28 @@ ClusterRole `sre-dev-agent-kubectl` 增加规则：
 | .49 | 未发布（按约定仅用户明确要求时发布生产） |
 | 待验收 | 真实飞书会话中目视确认 `/sessions` 卡片、按钮切换、`/session`、`/new` 全量清空行为 |
 | 回滚 | `.102` 将 `deploy/k8s-test/40-deployment.yaml` 镜像改回 `a2a-agent-hub:test-20261217-3c3214e` 并 apply；无数据库迁移需回滚 |
+
+## OCR 审查修复后重新发布（.102，2026-12-20）
+
+对功能提交 `9ed0a08` 运行 `ocr review --commit 9ed0a08 --background ...`，发现 7 项问题（1 high / 4 medium / 2 low），已在 `f044aef` 全部修复并重新发布。
+
+| ocr 发现 | 修复 |
+|---|---|
+| high：仅锁目标行，`READ COMMITTED` 下并发切换可留下两个 active | 事务内先按 `ORDER BY id FOR UPDATE` 锁定该 chat/agent 整条车道，再校验/归档/激活 |
+| low：目标与兄弟会话同一毫秒，列表排序把 archived 排在 current 之上 | 目标 `updated_at = now+1`，严格晚于兄弟；fake 同步 +1ms |
+| medium：替换卡片用切换前快照，目标同时显示「当前」和「已归档」 | 构建卡片前按切换后状态修正快照（仅实际切换时） |
+| medium：`/session` 只查最近 10 条，旧 ID 不可达、总数不准 | `/session`、`/sessions`、卡片回调改为不限量拉取（limit<=0），由 picker 负责展示裁剪 |
+| security medium：`arg` 与 `target.Title` 原样进卡片 markdown | 回复前统一 `escapeCardMarkdown` |
+| security medium：文本降级回显标题，可触发 @all / 钓鱼链接 | `<`/`>`、`http(s)://` 做了中和 |
+| low：标题前缀歧义被误报为「未找到」 | `findSession` 返回 ambiguous，提示用完整 ID 或更长标题 |
+
+| check | evidence |
+|---|---|
+| 测试 | `TEST_DATABASE_URL=... go test -race ./...` 全包通过（新增 5 条回归用例 + DB 集成断言）；`go vet ./...` 干净；`gofmt -l` 无输出 |
+| 镜像 | `a2a-agent-hub:test-20261220-f044aef`（manifest `sha256:9222790…`），导入 .102 containerd 成功 |
+| .102 备份 | `/root/backup/a2a-hub-102-pre-ocr-fix-20261220-115840/deployment.yaml`（回滚镜像 `a2a-agent-hub:test-20261220-9ed0a08`） |
+| .102 发布 | `kubectl diff` 仅镜像 tag；apply 后 rollout `1/1`，Pod `a2a-agent-hub-dff69c5cb-5rgx4` Running、restarts=0 |
+| 入口与数据 | `/api/auth/config` 返回 `version=test-20261220-f044aef`；`/healthz`、`/readyz`、首页 200；`schema_migrations=11`（无新迁移），`users=1 agents=2 conversations=0`；Lark bot `cli_a8d2473d27b0d00c` 启动 |
+| .49 | 未发布（仅用户明确要求时发布生产） |
+| 待验收 | 真实飞书会话中目视确认 session 卡片/切换/`/new` 行为 |
+| 回滚 | `.102` 镜像改回 `a2a-agent-hub:test-20261220-9ed0a08` 并 apply；无数据库迁移需回滚 |
