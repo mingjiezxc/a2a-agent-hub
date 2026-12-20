@@ -1218,3 +1218,21 @@ ClusterRole `sre-dev-agent-kubectl` 增加规则：
 | .49 | 未发布（仅用户明确要求时发布生产） |
 | 待验收 | 真实飞书会话中目视确认 session 卡片/切换/`/new` 行为 |
 | 回滚 | `.102` 镜像改回 `a2a-agent-hub:test-20261220-9ed0a08` 并 apply；无数据库迁移需回滚 |
+
+## 飞书 Session 管理发布生产 .49（2026-12-20）
+
+用户明确要求「.49 发布」。代码 `f044aef`（含 ocr 审查修复），生产镜像 `10.82.64.172:5000/ops/a2a-agent-hub:f044aef`（push digest `sha256:8b1907be…`），清单引用不带端口 `10.82.64.172/ops/a2a-agent-hub:f044aef`。
+
+| check | evidence |
+|---|---|
+| 部署前备份 | `/root/backup/a2a-hub-prod-pre-session-20261220-120120/`：`pre.dump`（218163 bytes，PGDMP，`pg_restore --list` 可读，384 TOC）、`deployment.yaml`、`configmap.yaml`、`40-workloads.yaml`、`90-verify-a2a-hub.sh`、`counts.txt=11\|2\|9\|1\|9\|44\|22` |
+| 备份时状态 | 旧镜像 `...:3c3214e`，Pod `a2a-agent-hub-58bd47fd79-5kgvh` 1/1 Running、restarts=0；`schema_migrations=11` |
+| 清单变更 | `40-workloads.yaml` 镜像 tag `3c3214e`→`f044aef`；`90-verify-a2a-hub.sh` 默认 `EXPECTED_IMAGE_TAG`→`f044aef`；两份旧文件已备份 |
+| kubectl diff | 仅镜像 tag（及 generation 22→23），无其他资源变更 |
+| 发布 | `kubectl apply -f 40-workloads.yaml` 成功；rollout `1/1`，Pod `a2a-agent-hub-67b58db96-zrbp8` Running、restarts=0；`Recreate` 单副本 |
+| 验收脚本 | `90-verify-a2a-hub.sh` **PASS=42 FAIL=1**，唯一 FAIL 仍为既有 Lark 绑定 4≠7 漂移（9 个 active Agent、绑定 4 个），与本次变更无关 |
+| 入口与数据 | `http://10.82.57.49:30094/api/auth/config` 返回 `version=f044aef`；`/healthz`、`/readyz`、首页 200；DB `schema_migrations=11` 不变、`users=2 agents=9 agent_sources=1 conversations=9 messages=44 usage_events=22` 与备份前一致；Lark bot `cli_aa2d23cf78f81bc6`（ws）启动 |
+| 迁移 | 无新迁移（本次为纯代码/清单变更） |
+| .102 | 已发布 `test-20261220-f044aef`（见上条记录），与 .49 同为 `f044aef` 代码 |
+| 待验收 | 真实飞书会话中目视确认 `/sessions` 卡片、按钮切换、`/session`、`/new` 全量清空行为 |
+| 回滚 | 将 `40-workloads.yaml` 镜像 tag 改回 `3c3214e` 并 apply（旧镜像仍在 registry）；必要时用备份 `pre.dump` 恢复 DB；无迁移需回滚 |
