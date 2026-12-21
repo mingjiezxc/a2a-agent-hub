@@ -294,6 +294,15 @@ func (o *OpenAPI) BotInfo(ctx context.Context) (BotInfo, error) {
 	var payload struct {
 		Code int    `json:"code"`
 		Msg  string `json:"msg"`
+		// The live /open-apis/bot/v3/info endpoint returns the bot object at
+		// the top level; older responses and fakes wrapped it in data.bot. Both
+		// shapes are accepted, preferring whichever carries the identity.
+		Bot struct {
+			ActivateStatus int    `json:"activate_status"`
+			AppName        string `json:"app_name"`
+			OpenID         string `json:"open_id"`
+			AvatarURL      string `json:"avatar_url"`
+		} `json:"bot"`
 		Data struct {
 			Bot struct {
 				ActivateStatus int    `json:"activate_status"`
@@ -309,12 +318,25 @@ func (o *OpenAPI) BotInfo(ctx context.Context) (BotInfo, error) {
 	if payload.Code != 0 {
 		return BotInfo{}, larkAPIError("bot.info", payload.Code, payload.Msg, string(resp.RawBody))
 	}
-	return BotInfo{
-		Name:           payload.Data.Bot.AppName,
-		OpenID:         payload.Data.Bot.OpenID,
-		AvatarURL:      payload.Data.Bot.AvatarURL,
+	// Merge per field so a partial legacy data.bot never hides top-level fields.
+	info := BotInfo{
+		Name:           botInfoString(payload.Bot.AppName, payload.Data.Bot.AppName),
+		OpenID:         botInfoString(payload.Bot.OpenID, payload.Data.Bot.OpenID),
+		AvatarURL:      botInfoString(payload.Bot.AvatarURL, payload.Data.Bot.AvatarURL),
 		ActivateStatus: payload.Data.Bot.ActivateStatus,
-	}, nil
+	}
+	if payload.Bot.ActivateStatus != 0 {
+		info.ActivateStatus = payload.Bot.ActivateStatus
+	}
+	return info, nil
+}
+
+// botInfoString returns a when non-blank, otherwise b.
+func botInfoString(a, b string) string {
+	if strings.TrimSpace(a) != "" {
+		return a
+	}
+	return b
 }
 
 // UserProfile is one contact-directory user resolved through the OpenAPI.

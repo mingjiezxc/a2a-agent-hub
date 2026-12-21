@@ -217,3 +217,60 @@ func TestUserProfileEmptyResponse(t *testing.T) {
 		}
 	})
 }
+
+func newBotInfoAPIServer(t *testing.T, body string) *OpenAPI {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /open-apis/auth/v3/tenant_access_token/internal", func(w http.ResponseWriter, r *http.Request) {
+		writeJSONBody(w, map[string]any{"code": 0, "msg": "ok", "tenant_access_token": "t-fake", "expire": 7200})
+	})
+	mux.HandleFunc("GET /open-apis/bot/v3/info", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(body))
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	client, err := newSDKClient("cli_test", "test-secret", srv.URL, 0)
+	if err != nil {
+		t.Fatalf("newSDKClient: %v", err)
+	}
+	return NewOpenAPI(client)
+}
+
+func TestBotInfoShapes(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+	}{
+		{
+			name: "top level bot (live /bot/v3/info)",
+			body: `{"code":0,"msg":"ok","bot":{"activate_status":2,"app_name":"云店SRE","open_id":"ou_bot_live","avatar_url":"https://example.com/a.png"}}`,
+		},
+		{
+			name: "data wrapped bot (legacy)",
+			body: `{"code":0,"msg":"ok","data":{"bot":{"activate_status":2,"app_name":"云店SRE","open_id":"ou_bot_live","avatar_url":"https://example.com/a.png"}}}`,
+		},
+		{
+			name: "partial legacy merged with top level",
+			body: `{"code":0,"msg":"ok","bot":{"activate_status":2,"app_name":"云店SRE","open_id":"ou_bot_live","avatar_url":"https://example.com/a.png"},"data":{"bot":{"app_name":"legacy name"}}}`,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			info, err := newBotInfoAPIServer(t, tc.body).BotInfo(context.Background())
+			if err != nil {
+				t.Fatalf("BotInfo: %v", err)
+			}
+			if info.Name != "云店SRE" || info.OpenID != "ou_bot_live" || info.ActivateStatus != 2 || info.AvatarURL != "https://example.com/a.png" {
+				t.Errorf("BotInfo = %+v", info)
+			}
+		})
+	}
+}
+
+func TestBotInfoAPIError(t *testing.T) {
+	api := newBotInfoAPIServer(t, `{"code":10003,"msg":"bot not enabled"}`)
+	if _, err := api.BotInfo(context.Background()); err == nil || !strings.Contains(err.Error(), "code=10003") {
+		t.Errorf("error = %v", err)
+	}
+}

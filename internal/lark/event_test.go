@@ -304,3 +304,121 @@ func TestIsBotSenderCoversAppSenders(t *testing.T) {
 		t.Error("human sender treated as bot")
 	}
 }
+
+func TestExtractMessageTextPost(t *testing.T) {
+	linkPost := `{"title":"","content":[[{"tag":"text","text":"根据 集群现状， 更新 与 精简  deploy | "},{"tag":"a","href":"https://example.com/secrets","text":"secrets"},{"tag":"text","text":" 的 README.md"}]],"content_v2":[[{"tag":"text","text":"忽略 content_v2 当 content 存在"}]]}`
+	if got, want := extractMessageText(MessageTypePost, linkPost), "根据 集群现状， 更新 与 精简  deploy | secrets 的 README.md"; got != want {
+		t.Errorf("link post = %q, want %q", got, want)
+	}
+
+	multiPara := `{"title":"标题","content":[[{"tag":"text","text":"第一段"}],[{"tag":"a","href":"https://example.com"},{"tag":"text","text":" 结尾"}],[{"tag":"img","image_key":"img_1"}],[{"tag":"code_block","text":"echo hi"}]]}`
+	if got, want := extractMessageText(MessageTypePost, multiPara), "标题\n第一段\nhttps://example.com 结尾\necho hi"; got != want {
+		t.Errorf("multi paragraph = %q, want %q", got, want)
+	}
+
+	localized := `{"zh_cn":{"title":"","content":[[{"tag":"text","text":"你好"}]]},"en_us":{"title":"","content":[[{"tag":"text","text":"hello"}]]}}`
+	if got, want := extractMessageText(MessageTypePost, localized), "你好"; got != want {
+		t.Errorf("localized = %q, want %q", got, want)
+	}
+
+	v2Only := `{"content_v2":[[{"tag":"text","text":"仅 content_v2"}]]}`
+	if got, want := extractMessageText(MessageTypePost, v2Only), "仅 content_v2"; got != want {
+		t.Errorf("content_v2 only = %q, want %q", got, want)
+	}
+
+	// A legacy content made only of media/emotion nodes must fall back to a
+	// content_v2 body that carries the actual text.
+	v2Fallback := `{"content":[[{"tag":"img","image_key":"img_1"},{"tag":"emotion","emoji_type":"SMILE"}]],"content_v2":[[{"tag":"md","text":"**更新** README"}]]}`
+	if got, want := extractMessageText(MessageTypePost, v2Fallback), "**更新** README"; got != want {
+		t.Errorf("content_v2 fallback = %q, want %q", got, want)
+	}
+
+	// A preferred locale with media only falls through to the next locale.
+	localizedFallback := `{"zh_cn":{"content":[[{"tag":"img","image_key":"img_1"}]]},"en_us":{"content":[[{"tag":"text","text":"fallback text"}]]}}`
+	if got, want := extractMessageText(MessageTypePost, localizedFallback), "fallback text"; got != want {
+		t.Errorf("locale fallback = %q, want %q", got, want)
+	}
+
+	atMention := `{"content":[[{"tag":"at","user_id":"ou_bot","user_name":"A2A"},{"tag":"text","text":" 帮我看下"}]]}`
+	if got, want := extractMessageText(MessageTypePost, atMention), `<at user_id="ou_bot">A2A</at> 帮我看下`; got != want {
+		t.Errorf("at mention = %q, want %q", got, want)
+	}
+
+	emptyAt := `{"content":[[{"tag":"at","user_id":"ou_bot"},{"tag":"at","user_id":"","user_name":""}]]}`
+	if got, want := extractMessageText(MessageTypePost, emptyAt), `<at user_id="ou_bot">ou_bot</at>`; got != want {
+		t.Errorf("empty at = %q, want %q", got, want)
+	}
+
+	titleOnly := `{"title":"只有标题","content":[[{"tag":"img","image_key":"img_1"}]]}`
+	if got, want := extractMessageText(MessageTypePost, titleOnly), "只有标题"; got != want {
+		t.Errorf("title only = %q, want %q", got, want)
+	}
+
+	if got := extractMessageText(MessageTypePost, `{"title":"","content":[[{"tag":"img","image_key":"img_1"}]]}`); got != "" {
+		t.Errorf("image-only post = %q, want empty", got)
+	}
+	if got := extractMessageText(MessageTypePost, "not-json"); got != "" {
+		t.Errorf("invalid post json = %q, want empty", got)
+	}
+}
+
+func TestParseEventPost(t *testing.T) {
+	raw := `{
+	  "schema": "2.0",
+	  "header": {"event_id": "ev_post", "event_type": "im.message.receive_v1", "app_id": "cli_test"},
+	  "event": {
+	    "sender": {"sender_id": {"open_id": "ou_user_post"}, "sender_type": "user"},
+	    "message": {
+	      "message_id": "om_post",
+	      "chat_id": "oc_p2p_post",
+	      "chat_type": "p2p",
+	      "message_type": "post",
+	      "content": "{\"title\":\"\",\"content\":[[{\"tag\":\"text\",\"text\":\"更新 README\"}]]}"
+	    }
+	  }
+	}`
+	msg := parseTestEvent(t, raw)
+	if msg.MessageType != MessageTypePost {
+		t.Fatalf("message type = %q, want post", msg.MessageType)
+	}
+	if msg.Text != "更新 README" {
+		t.Errorf("text = %q", msg.Text)
+	}
+	if !ShouldHandle(msg, "ou_bot") {
+		t.Error("post message with text must be handled")
+	}
+
+	emptyPost := msg
+	emptyPost.Text = ""
+	if ShouldHandle(emptyPost, "ou_bot") {
+		t.Error("post message without any text must be ignored")
+	}
+}
+
+func TestShouldHandleAllowsPost(t *testing.T) {
+	msg := InboundMessage{
+		MessageID: "om_post_1", ChatID: "oc_post_1", ChatType: ChatTypeP2P,
+		SenderOpenID: "ou_user", SenderType: SenderTypeUser,
+		MessageType: MessageTypePost, Text: "你好",
+	}
+	if !ShouldHandle(msg, "ou_bot") {
+		t.Error("p2p post message must be handled")
+	}
+
+	groupPost := InboundMessage{
+		MessageID: "om_post_2", ChatID: "oc_group_post", ChatType: ChatTypeGroup,
+		SenderOpenID: "ou_user", SenderType: SenderTypeUser,
+		MessageType: MessageTypePost, Text: `<at user_id="ou_bot">A2A</at> 帮我看下`,
+		Mentions: []Mention{{Key: "@_user_1", OpenID: "ou_bot", MentionedType: "bot", Name: "A2A"}},
+	}
+	if !ShouldHandle(groupPost, "ou_bot") {
+		t.Error("group post message mentioning the bot must be handled")
+	}
+
+	groupNoMention := groupPost
+	groupNoMention.Mentions = nil
+	groupNoMention.Text = " 帮我看下"
+	if ShouldHandle(groupNoMention, "ou_bot") {
+		t.Error("group post message without a bot mention must be ignored")
+	}
+}

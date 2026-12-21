@@ -174,6 +174,38 @@ func TestHandlerIgnoresBotsAndNonText(t *testing.T) {
 	}
 }
 
+func TestHandlerRunsPostMessage(t *testing.T) {
+	f := newHandlerFixture(t, nil)
+	ctx := context.Background()
+
+	msg := parseTestEvent(t, `{
+	  "schema": "2.0",
+	  "header": {"event_id": "ev_handler_post", "event_type": "im.message.receive_v1", "app_id": "cli_1"},
+	  "event": {
+	    "sender": {"sender_id": {"open_id": "ou_user_1"}, "sender_type": "user"},
+	    "message": {
+	      "message_id": "om_handler_post",
+	      "chat_id": "oc_p2p_1",
+	      "chat_type": "p2p",
+	      "message_type": "post",
+	      "content": "{\"title\":\"\",\"content\":[[{\"tag\":\"text\",\"text\":\"根据 集群现状， 更新 与 精简  deploy | \"},{\"tag\":\"a\",\"href\":\"https://example.com/secrets\",\"text\":\"secrets\"},{\"tag\":\"text\",\"text\":\" 的 README.md\"}]]}"
+	    }
+	  }
+	}`)
+	if err := f.h.HandleMessage(ctx, f.rt, msg); err != nil {
+		t.Fatalf("post message: %v", err)
+	}
+	calls := f.runner.calls()
+	if len(calls) != 1 {
+		t.Fatalf("runner calls = %d, want 1", len(calls))
+	}
+	want := "根据 集群现状， 更新 与 精简 deploy | secrets 的 README.md"
+	if calls[0].Text != want || calls[0].Source != turn.SourceLark {
+		t.Errorf("turn input = %+v", calls[0])
+	}
+	waitFor(t, time.Second, func() bool { return len(f.card.snapshot()) > 0 })
+}
+
 func TestHandlerGroupRequiresMention(t *testing.T) {
 	f := newHandlerFixture(t, nil)
 	ctx := context.Background()

@@ -83,6 +83,12 @@ as a normal message — the bot parses text commands.
 
 ## What the bot posts
 
+- **Inbound message types**: plain `text` and rich-text `post` messages are
+  answered. A `post` body is flattened to text (link labels are kept, a link
+  without a label falls back to its URL, mentions become `@` markup), so the
+  same commands and agent routing apply. Media-only or other message types
+  (`image`, `file`, ...) are ignored; a rich-text message with no text at all
+  is ignored as well.
 - Every reply is an interactive CardKit card. Turn cards keep the agent header,
   a **collapsed** `思考与工具` panel above the streamed answer, and a footer with
   state, duration, tokens, trace id and a web-console link.
@@ -136,7 +142,9 @@ as a normal message — the bot parses text commands.
   Add the exact value and republish the app version.
 - The bot connects (long-connection status `active`) but never replies: confirm
   `im.message.receive_v1` is subscribed, the app version is published and
-  approved, and the bot is in the chat (group messages require @mention).
+  approved, and the bot is in the chat (group messages require @mention). Check
+  that the message type is supported: rich-text `post` and plain `text` are
+  handled, while images, files and other media are intentionally ignored.
 - Card replies (including `/help`) arrive as plain text: grant
   `cardkit:card:write`, publish a new app version, and use the admin
   **发送测试消息** button to confirm the card path.
