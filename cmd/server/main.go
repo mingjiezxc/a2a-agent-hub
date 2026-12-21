@@ -32,6 +32,7 @@ import (
 	"github.com/mingjiezxc/a2a-agent-hub/internal/secrets"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/telemetry"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/usage"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/virtualtokens"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/webui"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/wiring"
 )
@@ -140,9 +141,10 @@ func run() error {
 		TracerProvider: tel.TracerProvider(), Metrics: tel.Metrics(),
 	})
 	credSvc := credentials.New(sqlDB, authSvc, auditSvc)
+	virtualTokenSvc := virtualtokens.New(sqlDB, agentSvc, auditSvc)
 	agentCatalog := wiring.AgentCatalog{Agents: agentSvc}
 	a2aInbound := a2ainbound.New(a2ainbound.Deps{
-		DB: sqlDB, Agents: agentSvc, Chat: chatSvc, Credentials: credSvc,
+		DB: sqlDB, Agents: agentSvc, Chat: chatSvc, Credentials: credSvc, VirtualTokens: virtualTokenSvc,
 		PublicBaseURL: cfg.PublicBaseURL, Logger: log,
 	})
 
@@ -207,6 +209,7 @@ func run() error {
 	chatSvc.Register(mux)
 	larkSvc.Register(mux)
 	credSvc.Register(mux)
+	virtualTokenSvc.Register(mux)
 	usageSvc.Register(mux)
 	mcpGateway.Register(mux)
 	mux.Handle("/mcp", mcpGateway.Handler())

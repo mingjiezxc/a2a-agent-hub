@@ -21,6 +21,7 @@ import (
 	"github.com/mingjiezxc/a2a-agent-hub/internal/auth"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/domain"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/turn"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/virtualtokens"
 )
 
 // AgentProvider is the narrow agent surface the inbound endpoint needs.
@@ -37,7 +38,7 @@ type ChatProvider interface {
 	CancelA2APendingTask(ctx context.Context, userID, agentID, conversationID, taskID string) error
 }
 
-// CredentialProvider verifies personal access tokens.
+// CredentialProvider verifies bearer credentials (personal or virtual tokens).
 type CredentialProvider interface {
 	Verify(ctx context.Context, token string) (auth.Principal, error)
 }
@@ -48,6 +49,7 @@ type Deps struct {
 	Agents        AgentProvider
 	Chat          ChatProvider
 	Credentials   CredentialProvider
+	VirtualTokens CredentialProvider
 	PublicBaseURL string
 	Logger        *slog.Logger
 }
@@ -56,6 +58,7 @@ type Deps struct {
 type Service struct {
 	agents        AgentProvider
 	credentials   CredentialProvider
+	virtualTokens CredentialProvider
 	publicBaseURL string
 	logger        *slog.Logger
 	exec          *executor
@@ -72,6 +75,7 @@ func New(d Deps) *Service {
 	s := &Service{
 		agents:        d.Agents,
 		credentials:   d.Credentials,
+		virtualTokens: d.VirtualTokens,
 		publicBaseURL: strings.TrimRight(d.PublicBaseURL, "/"),
 		logger:        log,
 	}
@@ -152,8 +156,10 @@ func callerScope(ctx context.Context) (userID, agentID string, err error) {
 	return p.User.ID, agentID, nil
 }
 
-// requireAgent authenticates a bearer PAT, resolves the path agent, and
-// enforces the agent switch, token allowlist, and user ACL.
+// requireAgent authenticates a bearer PAT or virtual token, resolves the path
+// agent, and enforces the agent switch, token allowlist, and user ACL. Virtual
+// tokens resolve their access through the service-identity branch in
+// agents.CanUseAgent, so their explicit grants replace the human ACL.
 func (s *Service) requireAgent(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		token := bearerToken(r.Header.Get("Authorization"))
@@ -161,7 +167,7 @@ func (s *Service) requireAgent(next http.Handler) http.Handler {
 			writeStatusError(w, http.StatusUnauthorized, "需要 Bearer 访问令牌")
 			return
 		}
-		p, err := s.credentials.Verify(r.Context(), token)
+		p, err := s.verifyToken(r.Context(), token)
 		if err != nil {
 			writeStatusError(w, http.StatusUnauthorized, "访问令牌无效或已失效")
 			return
@@ -199,6 +205,16 @@ func (s *Service) requireAgent(next http.Handler) http.Handler {
 		ctx = withRequestAgent(ctx, agent)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+func (s *Service) verifyToken(ctx context.Context, token string) (auth.Principal, error) {
+	if strings.HasPrefix(token, virtualtokens.TokenPrefix) {
+		if s.virtualTokens == nil {
+			return auth.Principal{}, errors.New("virtual token verifier is not configured")
+		}
+		return s.virtualTokens.Verify(ctx, token)
+	}
+	return s.credentials.Verify(ctx, token)
 }
 
 func bearerToken(header string) string {

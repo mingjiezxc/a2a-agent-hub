@@ -24,6 +24,7 @@ const KubeConfigPage = lazy(() => import('./pages/KubeConfigPage'))
 const KubeMcpPage = lazy(() => import('./pages/KubeMcpPage'))
 const LarkAppsPage = lazy(() => import('./pages/LarkAppsPage'))
 const CredentialsPage = lazy(() => import('./pages/CredentialsPage'))
+const VirtualTokensPage = lazy(() => import('./pages/VirtualTokensPage'))
 const GroupsPage = lazy(() => import('./pages/GroupsPage'))
 const UsersPage = lazy(() => import('./pages/UsersPage'))
 const AuditPage = lazy(() => import('./pages/AuditPage'))
@@ -107,6 +108,7 @@ export default function App() {
                 <Route path="kagent" element={<Navigate to="/kube" replace />} />
                 <Route path="lark" element={<LarkAppsPage />} />
                 <Route path="credentials" element={<CredentialsPage />} />
+                <Route path="virtual-tokens" element={<VirtualTokensPage />} />
                 <Route path="groups" element={<GroupsPage />} />
                 <Route path="users" element={<UsersPage />} />
                 <Route path="audit" element={<AuditPage />} />

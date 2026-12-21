@@ -22,6 +22,7 @@ type AgentDTO struct {
 	Status          string          `json:"status"`
 	StatusDetail    string          `json:"status_detail"`
 	AccessMode      string          `json:"access_mode"`
+	A2ACLIEnabled   bool            `json:"a2a_cli_enabled"`
 	AuthType        string          `json:"auth_type"`
 	AuthHeaderName  string          `json:"auth_header_name"`
 	HasAuth         bool            `json:"has_auth"`

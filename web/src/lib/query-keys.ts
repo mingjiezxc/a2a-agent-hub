@@ -41,6 +41,7 @@ export const queryKeys = {
   conversation: (id: string) => ['conversation', id] as const,
   larkApps: ['lark-apps'] as const,
   credentials: ['credentials'] as const,
+  virtualTokens: ['virtual-tokens'] as const,
   users: (query: string) => ['users', query] as const,
   audit: (query: string) => ['audit', query] as const,
   usageSummary: (query: string) => ['usage-summary', query] as const,

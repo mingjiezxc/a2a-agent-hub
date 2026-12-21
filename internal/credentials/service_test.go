@@ -119,6 +119,14 @@ func TestCreateTokenFormatAndHash(t *testing.T) {
 	}
 }
 
+func TestVerifyRejectsVirtualTokenPrefix(t *testing.T) {
+	svc, _, _, _ := newService(t)
+	token := "ahubvt_deadbeef_" + strings.Repeat("a", 43)
+	if _, err := svc.Verify(context.Background(), token); !errors.Is(err, ErrInvalidToken) {
+		t.Fatalf("PAT verifier accepted a virtual-token-shaped credential: %v", err)
+	}
+}
+
 func TestCreateValidation(t *testing.T) {
 	svc, user, _, _ := newService(t)
 	ctx := context.Background()

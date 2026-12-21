@@ -790,3 +790,23 @@ func TestMCPUpstreamToolsRespectUserACL(t *testing.T) {
 		t.Fatal("admin must still see upstream tools of the restricted agent")
 	}
 }
+
+func TestMCPRejectsVirtualTokenPrefix(t *testing.T) {
+	f := newFixture(t)
+	token := "ahubvt_deadbeef_" + strings.Repeat("a", 43)
+	req, err := http.NewRequest(http.MethodPost, f.srv.URL, strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := f.srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("MCP virtual token status = %d, want 401", resp.StatusCode)
+	}
+}

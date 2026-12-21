@@ -235,8 +235,8 @@ func ListUserGroupMembers(ctx context.Context, q DBTX, groupID string) ([]domain
 	rows, err := q.QueryContext(ctx, `SELECT `+userGroupMemberColumns+`
 		FROM user_group_members m
 		JOIN users u ON u.id = m.user_id
-		WHERE m.group_id = ?
-		ORDER BY u.name ASC, u.id ASC`, groupID)
+		WHERE m.group_id = ? AND u.source <> ?
+		ORDER BY u.name ASC, u.id ASC`, groupID, domain.UserSourceVirtual)
 	if err != nil {
 		return nil, fmt.Errorf("list user group members %s: %w", groupID, err)
 	}

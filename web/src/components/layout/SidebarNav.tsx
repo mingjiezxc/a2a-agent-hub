@@ -10,6 +10,7 @@ import {
   Settings,
   UserCog,
   Users,
+  Webhook,
   type LucideIcon,
 } from 'lucide-react'
 import { cn } from '../../lib/utils'
@@ -43,6 +44,7 @@ const NAV_GROUPS: NavGroup[] = [
     title: '安全与洞察',
     items: [
       { to: '/credentials', label: '访问令牌', icon: KeyRound },
+      { to: '/virtual-tokens', label: '虚拟令牌', icon: Webhook, adminOnly: true },
       { to: '/groups', label: '用户组', icon: Users, adminOnly: true },
       { to: '/users', label: '用户', icon: UserCog, adminOnly: true },
       { to: '/audit', label: '审计日志', icon: ScrollText, adminOnly: true },

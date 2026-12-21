@@ -25,11 +25,25 @@ const KUBE_AUDIT_ACTIONS = [
   'kube.mcp.delete',
 ]
 
+const VIRTUAL_TOKEN_AUDIT_ACTIONS = [
+  'virtual_token.create',
+  'virtual_token.update',
+  'virtual_token.revoke',
+]
+
 describe('audit labels', () => {
   it('maps every kube audit action to a readable label and keeps filter options unique', () => {
     const values = AUDIT_ACTION_OPTIONS.map((option) => option.value)
     expect(new Set(values).size).toBe(values.length)
     for (const action of KUBE_AUDIT_ACTIONS) {
+      expect(values).toContain(action)
+      expect(auditActionLabel(action)).not.toBe(action)
+    }
+  })
+
+  it('maps virtual-token lifecycle actions to readable labels', () => {
+    const values = AUDIT_ACTION_OPTIONS.map((option) => option.value)
+    for (const action of VIRTUAL_TOKEN_AUDIT_ACTIONS) {
       expect(values).toContain(action)
       expect(auditActionLabel(action)).not.toBe(action)
     }

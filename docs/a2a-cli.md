@@ -3,16 +3,36 @@
 Hub 可以把已开放的 Agent 作为 **A2A v1.0 JSON-RPC 服务端** 暴露给官方
 [`a2a` CLI](https://github.com/a2aproject/a2a-cli)。CLI 的每条消息仍由 Hub
 的对话服务执行，因此会进入现有会话历史、用量与 trace，并继续受 Agent ACL 和
-个人访问令牌约束。
+个人访问令牌或虚拟令牌约束。
 
 ## 前置条件
 
 1. 管理员在 **Agents → 选择 Agent → A2A CLI** 打开「允许通过 a2a CLI 访问」。
    开关默认关闭；已有 Agent 升级后也保持关闭。
 2. 在 **访问令牌** 创建个人访问令牌，勾选 `agents:read`、`chat:write`、
-   `tasks:read`。如只需要操作某个 Agent，可把令牌的 Agent 范围限制到它。
+   `tasks:read`。如只需要操作某个 Agent，可把令牌的 Agent 范围限制到它。机器集成
+   也可以改由管理员在 **虚拟令牌** 页面创建并授权，见下文。
 3. 部署的 `PUBLIC_BASE_URL` 必须是 CLI 可访问的外部地址。页面上的 Card URL
    由该地址生成。确保你的反向代理把 `/a2a/` 路径转发到 Hub。
+
+### Ops / Webhook 虚拟令牌
+
+机器集成不应使用某个管理员的个人访问令牌。管理员可在 **虚拟令牌** 页面创建
+有名称的虚拟令牌，并显式授权一个或多个 Agent：
+
+- 令牌密钥格式为 `ahubvt_<prefix>_<secret>`，只在创建时显示一次；服务端只保存
+  前缀和哈希。令牌不属于创建者，创建者被降级或禁用不会使其失效。
+- 虚拟令牌只能通过 A2A Card/RPC 使用，固定具备 `agents:read`、`chat:write`、
+  `tasks:read`；不能调用 `/mcp` 或控制台管理 API。
+- 管理员对令牌的 Agent 授权就是该令牌的权限：不检查用户的 `open`/`restricted`
+  模式、用户直配 ACL 或用户组。Agent 的 A2A CLI 开关仍需开启，否则返回 404。
+- 每个虚拟令牌有独立的隐藏服务身份，因此同一 Agent 上不同令牌的会话和任务互相
+  隔离。撤销后新请求立即返回 401，已有运行中回合收尾，历史记录保留。
+- 管理页支持修改名称、全量替换 Agent 授权和撤销；不支持 scope 配置、过期时间
+  或密钥轮换。需要更换密钥时撤销后重建。
+
+在下面的命令中把 `$A2A_TOKEN` 换成虚拟令牌，并选择其已授权的 Agent 的 Card URL
+即可，无需另外配置用户 ACL。令牌只应保存在 Webhook 平台的密钥管理中。
 
 ## 命令
 
@@ -54,12 +74,12 @@ Hub 会把续聊绑定到同一条上游任务。继续前不需要指定 `--con
 
 | 操作 | 必需 scope | 额外校验 |
 |---|---|---|
-| 获取 Agent Card | `agents:read` | Agent 已开启、令牌 Agent 范围、用户 ACL |
+| 获取 Agent Card | `agents:read` | Agent 已开启、令牌 Agent 范围；个人令牌还检查用户 ACL，虚拟令牌只检查显式授权 |
 | 发送消息 / 流式发送 | `chat:write` | 同上 |
-| 查询任务 / 列出任务 / 订阅任务 | `tasks:read` | 同上；任务还必须属于当前用户和该 Agent 端点 |
+| 查询任务 / 列出任务 / 订阅任务 | `tasks:read` | 同上；任务还必须属于当前调用身份（用户或虚拟令牌）和该 Agent 端点 |
 | 取消任务 | `chat:write` | 同上 |
 
-认证只接受 `Authorization: Bearer <PAT>`，浏览器会话 Cookie 不适用于 `/a2a/`。
+认证只接受 `Authorization: Bearer <PAT 或虚拟令牌>`，浏览器会话 Cookie 不适用于 `/a2a/`。
 缺少或无效令牌返回 401；令牌 Agent 范围或 ACL 不通过返回 403；Agent 不存在或
 未开启返回 404。Card 请求缺少 `agents:read` 返回 HTTP 403；JSON-RPC 方法缺少
 所需 scope 时按 A2A 协议返回 JSON-RPC `UNAUTHORIZED` 错误（HTTP 200，消息包含
@@ -102,7 +122,7 @@ Hub 会把续聊绑定到同一条上游任务。继续前不需要指定 `--con
 |---|---|
 | `401 Unauthorized` / 提示检查凭据 | 确认每条 a2a 命令都带 `--auth "Bearer $A2A_TOKEN"`，令牌未撤销/未过期 |
 | Card 返回 `403` 或 RPC 返回 `UNAUTHORIZED` 并提示缺少 scope | 在访问令牌页面确认包含所需 scope |
-| `403` 且提示 Agent | 检查令牌的 Agent 范围以及 Agent 访问控制 |
+| `403` 且提示 Agent | 个人令牌检查 Agent 范围、用户 ACL/用户组；虚拟令牌检查管理页的显式 Agent 授权。两者都要求 Agent 存在 |
 | `404` | Agent 未开启 A2A CLI，或 Card URL 拼接错误；应使用页面显示的完整 `.well-known/agent-card.json` 地址 |
 | `a2a send` 等待较久 | Hub 不设回合超时；任务结束后可 `a2a task get --wait`，或按需 `task cancel` |
 | `a2a send` 报超时但任务仍在执行 | CLI 默认请求超时约 30 秒；长任务建议先用 `--async`，再用 `task get --wait`，或将 `--timeout` 调大。不要直接重试无 task/context 的 send，否则会新建任务 |

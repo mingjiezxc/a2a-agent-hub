@@ -39,6 +39,10 @@ const (
 	RoleAdmin  = "admin"
 	RoleMember = "member"
 
+	// UserSourceVirtual marks a hidden service identity owned by a virtual
+	// token. These identities own conversations/tasks but never log in.
+	UserSourceVirtual = "virtual"
+
 	SourceWeb   = "web"
 	SourceLark  = "lark"
 	SourceMCP   = "mcp"
@@ -111,6 +115,10 @@ type User struct {
 }
 
 func (u User) IsAdmin() bool { return u.Role == RoleAdmin }
+
+// IsServiceIdentity reports whether the row is a hidden virtual-token actor
+// rather than a human user.
+func (u User) IsServiceIdentity() bool { return u.Source == UserSourceVirtual }
 
 // UserBrief is the compact user projection used by ACL lists and the admin user
 // picker: enough to render a chip and label admins/members and Lark accounts,
@@ -344,6 +352,23 @@ type APIToken struct {
 	ExpiresAt  *time.Time `json:"expires_at,omitempty"`
 	LastUsedAt *time.Time `json:"last_used_at,omitempty"`
 	RevokedAt  *time.Time `json:"revoked_at,omitempty"`
+}
+
+// VirtualToken is an admin-managed, locally verified token for machine
+// integrations. It belongs to a hidden service identity and grants only the
+// explicitly listed agents.
+type VirtualToken struct {
+	ID          string     `json:"id"`
+	Name        string     `json:"name"`
+	Prefix      string     `json:"prefix"`
+	TokenHash   string     `json:"-"`
+	ActorUserID string     `json:"-"`
+	CreatedBy   string     `json:"-"`
+	AgentIDs    []string   `json:"agent_ids"`
+	CreatedAt   time.Time  `json:"created_at"`
+	UpdatedAt   time.Time  `json:"updated_at"`
+	LastUsedAt  *time.Time `json:"last_used_at,omitempty"`
+	RevokedAt   *time.Time `json:"revoked_at,omitempty"`
 }
 
 // LarkChatBinding optionally overrides the agent for a Lark chat.

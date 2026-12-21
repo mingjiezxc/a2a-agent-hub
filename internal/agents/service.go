@@ -377,7 +377,8 @@ func (s *Service) SetAccess(ctx context.Context, actor Actor, agentID string, in
 
 // CanUseAgent reports whether userID may use agentID: active admins always may,
 // missing or disabled users never may, otherwise a deny entry wins over an allow
-// entry and an open mode only denies explicit entries.
+// entry and an open mode only denies explicit entries. Virtual-token service
+// identities are governed solely by their token's explicit grants.
 func (s *Service) CanUseAgent(ctx context.Context, userID, agentID string) (bool, error) {
 	user, err := s.activeUser(ctx, userID)
 	if err != nil {
@@ -385,6 +386,13 @@ func (s *Service) CanUseAgent(ctx context.Context, userID, agentID string) (bool
 	}
 	if user == nil {
 		return false, nil
+	}
+	if user.IsServiceIdentity() {
+		allowed, err := db.VirtualTokenAllowsAgent(ctx, s.db, user.ID, agentID)
+		if err != nil {
+			return false, apperr.Internal(err)
+		}
+		return allowed, nil
 	}
 	if user.IsAdmin() {
 		return true, nil
@@ -418,6 +426,22 @@ func (s *Service) FilterAllowed(ctx context.Context, userID string, agents []dom
 		return nil, err
 	}
 	if user == nil {
+		return out, nil
+	}
+	if user.IsServiceIdentity() {
+		allowedIDs, err := db.VirtualTokenAllowedAgentIDs(ctx, s.db, user.ID)
+		if err != nil {
+			return nil, apperr.Internal(err)
+		}
+		allowed := make(map[string]struct{}, len(allowedIDs))
+		for _, id := range allowedIDs {
+			allowed[id] = struct{}{}
+		}
+		for _, agent := range agents {
+			if _, ok := allowed[agent.ID]; ok {
+				out = append(out, agent)
+			}
+		}
 		return out, nil
 	}
 	if user.IsAdmin() {
@@ -971,6 +995,7 @@ func (s *Service) ToDTO(ctx context.Context, agent domain.Agent, withCard bool) 
 		Status:          agent.Status,
 		StatusDetail:    agent.StatusDetail,
 		AccessMode:      normalizeAccessMode(agent.AccessMode),
+		A2ACLIEnabled:   agent.A2ACLIEnabled,
 		AuthType:        agent.AuthType,
 		AuthHeaderName:  agent.AuthHeaderName,
 		HasAuth:         agent.AuthSecretEnc != "",

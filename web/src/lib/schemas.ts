@@ -142,6 +142,7 @@ export const agentSchema = z.object({
   status: z.string().default('unknown'),
   status_detail: z.string().default(''),
   access_mode: z.enum(['open', 'restricted']).catch('open'),
+  a2a_cli_enabled: boolField,
   auth_type: z.string().default('none'),
   auth_header_name: z.string().default(''),
   has_auth: boolField,
@@ -442,6 +443,25 @@ export const createdCredentialSchema = credentialSchema.extend({
 
 export type CreatedCredential = z.infer<typeof createdCredentialSchema>
 
+export const virtualTokenSchema = z.object({
+  id: z.string(),
+  name: z.string().default(''),
+  prefix: z.string().default(''),
+  agent_ids: z.preprocess(jsonValue, z.array(z.string()).default([])),
+  created_at: timestamp,
+  updated_at: timestamp,
+  last_used_at: timestamp,
+  revoked_at: timestamp,
+})
+
+export type VirtualToken = z.infer<typeof virtualTokenSchema>
+
+export const createdVirtualTokenSchema = virtualTokenSchema.extend({
+  token: z.string().min(1, '响应缺少虚拟令牌'),
+})
+
+export type CreatedVirtualToken = z.infer<typeof createdVirtualTokenSchema>
+
 export const auditItemSchema = z.object({
   id: z.string(),
   created_at: timestamp,
@@ -711,6 +731,12 @@ export const credentialListSchema = z.union([
   z.object({ credentials: z.array(credentialSchema) }).transform((value) => value.credentials),
 ])
 
+export const virtualTokenListSchema = z.union([
+  z.array(virtualTokenSchema),
+  z.object({ items: z.array(virtualTokenSchema) }).transform((value) => value.items),
+  z.object({ virtual_tokens: z.array(virtualTokenSchema) }).transform((value) => value.virtual_tokens),
+])
+
 export const usageEventListSchema = listSchema(usageEventSchema)
 
 /* ── form schemas ───────────────────────────────────────────────────────── */
@@ -778,3 +804,10 @@ export const credentialFormSchema = z.object({
 })
 
 export type CredentialFormValues = z.infer<typeof credentialFormSchema>
+
+export const virtualTokenFormSchema = z.object({
+  name: z.string().trim().min(1, '请输入名称').max(100, '名称最多 100 个字符'),
+  agentIds: z.array(z.string()).min(1, '请至少选择一个 Agent'),
+})
+
+export type VirtualTokenFormValues = z.infer<typeof virtualTokenFormSchema>

@@ -460,6 +460,9 @@ func (s *Service) UpdateUser(ctx context.Context, actor domain.User, id string,
 	if err != nil {
 		return domain.UserBrief{}, apperr.Internal(err)
 	}
+	if current.IsServiceIdentity() {
+		return domain.UserBrief{}, apperr.NotFound("用户不存在")
+	}
 
 	if id == actor.ID {
 		// The caller administers the console; losing the role or the active

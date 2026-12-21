@@ -359,9 +359,11 @@ func SetUserStatus(ctx context.Context, q DBTX, id, status string) error {
 	return nil
 }
 
-// MissingUserIDs returns the ids from userIDs that do not exist, preserving the
-// caller's order. It reads only the id column and is bounded by the request size,
-// so validating a large ACL does not scan the whole user directory.
+// MissingUserIDs returns the ids from userIDs that are not human users,
+// preserving the caller's order. Hidden virtual-token service identities are
+// deliberately reported as missing so groups and ACLs cannot reference them.
+// It reads only the id column and is bounded by the request size, so validating
+// a large ACL does not scan the whole user directory.
 func MissingUserIDs(ctx context.Context, q DBTX, userIDs []string) ([]string, error) {
 	ids := uniqueNonEmpty(userIDs)
 	if len(ids) == 0 {
@@ -374,7 +376,8 @@ func MissingUserIDs(ctx context.Context, q DBTX, userIDs []string) ([]string, er
 		args[i] = id
 	}
 	rows, err := q.QueryContext(ctx,
-		`SELECT id FROM users WHERE id IN (`+strings.Join(placeholders, ",")+`)`, args...)
+		`SELECT id FROM users WHERE id IN (`+strings.Join(placeholders, ",")+`) AND source <> ?`,
+		append(args, domain.UserSourceVirtual)...)
 	if err != nil {
 		return nil, fmt.Errorf("missing user ids: %w", err)
 	}
@@ -399,9 +402,10 @@ func MissingUserIDs(ctx context.Context, q DBTX, userIDs []string) ([]string, er
 	return missing, nil
 }
 
-// ListUsers returns all users ordered by creation time (oldest first).
+// ListUsers returns human users ordered by creation time (oldest first).
+// Hidden virtual-token service identities are excluded from admin-facing lists.
 func ListUsers(ctx context.Context, q DBTX) ([]domain.User, error) {
-	rows, err := q.QueryContext(ctx, `SELECT `+userColumns+` FROM users ORDER BY created_at ASC, id ASC`)
+	rows, err := q.QueryContext(ctx, `SELECT `+userColumns+` FROM users WHERE source <> ? ORDER BY created_at ASC, id ASC`, domain.UserSourceVirtual)
 	if err != nil {
 		return nil, fmt.Errorf("list users: %w", err)
 	}

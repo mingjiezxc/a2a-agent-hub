@@ -114,7 +114,7 @@ export function A2ACLIPanel({
           <SwitchField
             id="a2a-cli-enabled"
             label="允许通过 a2a CLI 访问"
-            description="默认关闭。开启后仍需有效的个人访问令牌和此 Agent 的访问权限。"
+            description="默认关闭。开启后仍需有效的访问令牌（个人访问令牌或虚拟令牌）和此 Agent 的访问权限。"
             checked={config.enabled}
             disabled={toggleMutation.isPending}
             onCheckedChange={(checked) => toggleMutation.mutate(checked)}
@@ -152,8 +152,13 @@ export function A2ACLIPanel({
                 <Link to="/credentials" className="mx-1 text-accent hover:text-accent-strong">
                   访问令牌
                 </Link>
-                页面创建包含上述 scope 的令牌，并替换命令中的{' '}
-                <code className="font-mono">$A2A_TOKEN</code>。令牌和 Agent ACL 都会生效。
+                页面创建包含上述 scope 的个人访问令牌，或在
+                <Link to="/virtual-tokens" className="mx-1 text-accent hover:text-accent-strong">
+                  虚拟令牌
+                </Link>
+                页面创建仅授权此 Agent 的虚拟令牌，并替换命令中的{' '}
+                <code className="font-mono">$A2A_TOKEN</code>
+                。个人访问令牌还会受 Agent ACL 约束；虚拟令牌只使用显式授权。
               </p>
             </div>
             <div className="space-y-3 border-t border-line pt-4">

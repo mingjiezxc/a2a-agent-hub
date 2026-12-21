@@ -52,6 +52,7 @@ func TestMigratePostgres(t *testing.T) {
 	for _, table := range []string{
 		"users", "sessions", "oauth_states", "agents", "lark_apps",
 		"conversations", "messages", "turns", "api_tokens",
+		"virtual_tokens", "virtual_token_agents",
 		"agent_access_entries", "lark_chat_bindings", "lark_events", "mcp_servers",
 		"audit_logs", "usage_events", "tool_calls",
 		"user_groups", "user_group_members", "agent_group_access_entries",

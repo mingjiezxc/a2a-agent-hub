@@ -9,6 +9,10 @@ import (
 	"github.com/mingjiezxc/a2a-agent-hub/internal/httpx"
 )
 
+// ViaVirtualToken marks a caller authenticated by an admin-managed virtual
+// token. Its User is a hidden service identity, never a human user.
+const ViaVirtualToken = "virtual_token"
+
 // Principal is the authenticated caller for an HTTP request.
 type Principal struct {
 	User     domain.User
@@ -20,6 +24,9 @@ type Principal struct {
 
 func (p Principal) IsAdmin() bool { return p.User.IsAdmin() }
 
+// IsVirtualToken reports whether the caller authenticated with a virtual token.
+func (p Principal) IsVirtualToken() bool { return p.Via == ViaVirtualToken }
+
 func (p Principal) HasScope(scope string) bool {
 	for _, s := range p.Scopes {
 		if s == scope {
@@ -29,11 +36,12 @@ func (p Principal) HasScope(scope string) bool {
 	return false
 }
 
-// AllowsAgent reports whether the principal may use the agent.
-// An empty AgentIDs list means all agents.
+// AllowsAgent reports whether the principal may use the agent. For personal
+// tokens an empty AgentIDs list means all agents; virtual tokens always require
+// an explicit grant, so an empty list denies everything.
 func (p Principal) AllowsAgent(agentID string) bool {
 	if len(p.AgentIDs) == 0 {
-		return true
+		return !p.IsVirtualToken()
 	}
 	for _, id := range p.AgentIDs {
 		if id == agentID {

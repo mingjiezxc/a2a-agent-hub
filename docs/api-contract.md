@@ -81,6 +81,7 @@ Agent object (never includes secrets):
   "status": "online",
   "status_detail": "",
   "access_mode": "open",
+  "a2a_cli_enabled": false,
   "auth_type": "none",
   "auth_header_name": "",
   "has_auth": false,
@@ -643,6 +644,45 @@ Credential object (never includes secret):
 Scopes: `agents:read`, `chat:write`, `tasks:read`, `mcp:tools`.
 `mcp:tools` is required for upstream MCP proxy tools.
 
+## Virtual tokens (Ops / Webhooks)
+
+Virtual tokens are admin-managed, locally verified bearer credentials for
+machine integrations. They are not owned by a human user, do not inherit the
+creator's permissions, and are accepted only by the inbound A2A endpoints.
+They cannot call `/mcp` or browser/admin APIs.
+
+Each token has a name and an explicit set of agent grants. Grants are
+authoritative for that token: the agent's human `open`/`restricted` mode,
+direct user ACLs and user groups are not consulted. The per-agent A2A CLI
+switch is still a separate gate. A token's conversations and A2A tasks belong
+to its hidden service identity, so two tokens cannot read or cancel each
+other's tasks even when both are authorized for the same agent.
+
+Create, update and revoke accept only an admin browser session and return
+`Cache-Control: no-store`. The view shape is:
+
+```json
+{ "id": "vt_...", "name": "Ops Webhook", "prefix": "ahubvt_1234abcd",
+  "agent_ids": ["ag_..."], "created_at": "...", "updated_at": "...",
+  "last_used_at": null, "revoked_at": null }
+```
+
+| Method | Path | Body |
+|---|---|---|
+| GET | `/api/virtual-tokens` | — (all records, including revoked) |
+| POST | `/api/virtual-tokens` | `{ "name", "agent_ids" }` (`agent_ids` non-empty) |
+| PATCH | `/api/virtual-tokens/{id}` | `{ "name"?, "agent_ids"? }`; `agent_ids` replaces the full grant set, at least one field, revoked tokens cannot be edited |
+| DELETE | `/api/virtual-tokens/{id}` | — (revoke; existing records and service identity are retained) |
+
+Create returns the view plus `"token": "ahubvt_<prefix>_<secret>"` exactly once.
+Only the prefix and SHA-256 digest are stored. Names are trimmed, at most 100
+characters, and not required to be unique. Agent lists are deduplicated, sorted
+and capped at 100; every listed agent must exist. A deleted agent removes its
+grant; a token with no remaining grants denies all agent access (an empty
+virtual-token grant never means all agents). There is no expiry or secret
+rotation endpoint: revoke and create a replacement. Revocation blocks new
+requests immediately; already-running turns finish and history remains.
+
 ## Audit
 
 `GET /api/audit?action=&outcome=&actor=&from=&to=&limit=&cursor=` (admin)
@@ -657,6 +697,7 @@ returns `{ "items": [...], "next_cursor": "" }`. Audit item:
 
 Actions include `auth.login.start`, `auth.login.success`, `auth.login.failure`,
 `auth.logout`, `auth.admin.bootstrap`, `credential.create`, `credential.revoke`,
+`virtual_token.create`, `virtual_token.update`, `virtual_token.revoke`,
 `agent.create/update/delete/refresh`, `lark_app.create/update/delete/enable/disable/test`,
 `mcp.authenticate.success`, `mcp.authenticate.failure`, `mcp.tool.call`,
 `lark.bot.message`, `lark.card.error`.
@@ -715,14 +756,18 @@ Each opted-in agent exposes:
   `SendStreamingMessage`, `GetTask`, `ListTasks`, `CancelTask`,
   `SubscribeToTask`. Push-config and extended-card methods are unsupported.
 
-Both endpoints require `Authorization: Bearer <PAT>` (browser cookies are not
-accepted). The token's agent range, the user's Agent ACL and the per-agent
-switch must all pass. Scope mapping: card → `agents:read`; send/stream/cancel →
-`chat:write`; get/list/subscribe → `tasks:read`. Missing/invalid tokens return
-401; token-range/ACL failures 403; a missing or disabled agent 404. A card
-request missing `agents:read` returns HTTP 403. JSON-RPC methods missing a
-required scope return a JSON-RPC `UNAUTHORIZED` error (HTTP 200) whose message
-names the missing scope.
+Both endpoints require `Authorization: Bearer <PAT or virtual token>` (browser
+cookies are not accepted). For a personal token, the token's agent range, the
+user's Agent ACL and the per-agent switch must all pass. A virtual token uses
+its explicit agent grant and the per-agent switch instead; human ACLs and
+groups do not apply. Virtual tokens get fixed `agents:read`, `chat:write` and
+`tasks:read` scopes and never have `mcp:tools`. Scope mapping: card →
+`agents:read`; send/stream/cancel → `chat:write`; get/list/subscribe →
+`tasks:read`. Missing/invalid/revoked tokens return 401; token-range/grant/ACL
+failures 403; a missing or disabled agent 404. A card request missing
+`agents:read` returns HTTP 403. JSON-RPC methods missing a required scope
+return a JSON-RPC `UNAUTHORIZED` error (HTTP 200) whose message names the
+missing scope.
 
 Admin endpoints:
 
@@ -734,7 +779,8 @@ Admin endpoints:
 Switching an agent on/off is admin-only and independent of Agent PATCH (it does
 not re-resolve the card). Default is off. Protocol calls create normal Hub
 conversations with `source=a2a`, and A2A tasks are stored in `a2a_tasks` scoped
-to the calling user and agent. A2A `contextId` is the Hub conversation id.
+to the calling user (or the virtual token's hidden service identity) and agent.
+A2A `contextId` is the Hub conversation id.
 The upstream A2A task id and context id are kept in task metadata under
 `a2a_agent_hub` and associated DB columns so `INPUT_REQUIRED` continuation
 resumes the exact upstream task and context. Only `INPUT_REQUIRED` tasks with a

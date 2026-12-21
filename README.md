@@ -24,9 +24,10 @@ MCP clients ──┘        │                  └─ upstream MCP tools
   key when the gateway requires one.
 - **Inbound A2A CLI** — admins can opt individual agents into an A2A v1.0
   JSON-RPC endpoint from **Agents → A2A CLI** and use the official `a2a` CLI
-  with a personal token. Sends run through the Hub chat pipeline (history,
-  source `a2a`, usage, observability, cancellation); tasks are persisted and
-  scoped per user/agent. See [docs/a2a-cli.md](docs/a2a-cli.md).
+  with a personal token or an admin-created virtual token. Sends run through
+  the Hub chat pipeline (history, source `a2a`, usage, observability,
+  cancellation); tasks are persisted and scoped per caller/agent. See
+  [docs/a2a-cli.md](docs/a2a-cli.md).
 - **Kube Admin multi-cluster** — manage the built-in in-cluster connection plus
   external clusters added on the `/kube/clusters` page (kubeconfig or API Server
   + Token; credentials encrypted at rest and write-only). Each cluster has its
@@ -71,6 +72,11 @@ MCP clients ──┘        │                  └─ upstream MCP tools
 - **Personal tokens + MCP** — users issue scoped PATs and connect any MCP client
   to `/mcp`: core tools (`list_agents`, `get_agent_card`, `send_message`,
   `get_task`, `cancel_task`) plus agent-linked upstream MCP tools.
+- **Virtual tokens for Ops / Webhooks** — admins create named, locally
+  authenticated bearer tokens with explicit per-agent grants. They are
+  independent of the creator's account and human ACLs, work only through the
+  A2A inbound endpoint, can be re-authorized or revoked without changing the
+  secret, and keep each token's conversations and tasks isolated.
 - **OTLP observability** — `chat.turn`, `a2a.send_streaming_message`,
   `agent.tool` and `mcp.tool.call` spans with the required `user_id`, `agent_id`,
   `tool.name` and `gen_ai.usage.*` attributes; metrics for turns, tokens and

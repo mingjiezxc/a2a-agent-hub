@@ -125,6 +125,34 @@ func TestUpdateUserRole(t *testing.T) {
 	}
 }
 
+func TestUpdateUserRejectsVirtualServiceIdentity(t *testing.T) {
+	env := newTestEnv(t, envOptions{})
+	ctx := context.Background()
+	admin := testutil.SeedUser(t, env.db, domain.RoleAdmin)
+	now := domain.Now()
+	serviceID := domain.NewID("u")
+	if _, err := env.db.ExecContext(ctx, `INSERT INTO users
+		(id, lark_open_id, name, role, source, status, created_at)
+		VALUES (?,?,?,?,?,?,?)`,
+		serviceID, "virtual:vt_test", "Ops Webhook", domain.RoleMember,
+		domain.UserSourceVirtual, "active", domain.MS(now)); err != nil {
+		t.Fatalf("insert service identity: %v", err)
+	}
+
+	_, err := env.svc.UpdateUser(ctx, admin, serviceID,
+		auth.UpdateUserInput{Role: userStrPtr(domain.RoleAdmin)}, userUpdateMeta())
+	if appErr := apperr.From(err); appErr == nil || appErr.Status != http.StatusNotFound {
+		t.Fatalf("update service identity error = %v, want 404", err)
+	}
+	stored, err := db.GetUserByID(ctx, env.db, serviceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Role != domain.RoleMember || !stored.IsServiceIdentity() {
+		t.Fatalf("service identity changed: %+v", stored)
+	}
+}
+
 func TestUpdateUserValidation(t *testing.T) {
 	env := newTestEnv(t, envOptions{})
 	ctx := context.Background()
