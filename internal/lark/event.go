@@ -35,6 +35,14 @@ const (
 	MessageTypeText = "text"
 	// MessageTypePost is a rich-text (post) message.
 	MessageTypePost = "post"
+	// MessageTypeImage is a standalone image message.
+	MessageTypeImage = "image"
+	// MessageTypeFile is a standalone file message.
+	MessageTypeFile = "file"
+	// MessageTypeAudio is a standalone audio message.
+	MessageTypeAudio = "audio"
+	// MessageTypeMedia is a standalone video message (with a cover image).
+	MessageTypeMedia = "media"
 )
 
 // ParseEvent normalizes one im.message.receive_v1 event.
@@ -91,18 +99,27 @@ func ParseEvent(ev *larkim.P2MessageReceiveV1) (InboundMessage, error) {
 		}
 		msg.Mentions = append(msg.Mentions, mention)
 	}
-	msg.Text = extractMessageText(msg.MessageType, deref(m.Content))
+	msg.Text, msg.Attachments = parseMessageContent(msg.MessageType, deref(m.Content))
 	return msg, nil
 }
 
 // extractMessageText returns the plain text of a supported message. Text
 // messages carry {"text": "..."}; rich-text post messages are flattened to
 // text (links degrade to their href when no label is set, mentions become
-// <at> markup so the mention helpers keep working). Unsupported types
-// (image, file, ...) yield "".
+// <at> markup so the mention helpers keep working). Media-only messages yield
+// ""; their resources are reported through parseMessageContent.
 func extractMessageText(messageType, content string) string {
+	text, _ := parseMessageContent(messageType, content)
+	return text
+}
+
+// parseMessageContent extracts the plain text and downloadable resources of
+// one inbound message. Supported types are text, post (rich text, including
+// embedded images/media and the top-level attachment zone), image, file,
+// audio and media (video). Everything else yields no text and no resources.
+func parseMessageContent(messageType, content string) (string, []InboundAttachment) {
 	if content == "" {
-		return ""
+		return "", nil
 	}
 	switch messageType {
 	case MessageTypeText:
@@ -110,13 +127,64 @@ func extractMessageText(messageType, content string) string {
 			Text string `json:"text"`
 		}
 		if err := json.Unmarshal([]byte(content), &payload); err != nil {
-			return ""
+			return "", nil
 		}
-		return payload.Text
+		return payload.Text, nil
 	case MessageTypePost:
-		return extractPostText(content)
+		return parsePostContent(content)
+	case MessageTypeImage:
+		var payload struct {
+			ImageKey string `json:"image_key"`
+		}
+		if err := json.Unmarshal([]byte(content), &payload); err != nil {
+			return "", nil
+		}
+		if key := strings.TrimSpace(payload.ImageKey); key != "" {
+			return "", []InboundAttachment{{FileKey: key, ResourceType: "image", Kind: "image"}}
+		}
+		return "", nil
+	case MessageTypeFile:
+		var payload struct {
+			FileKey  string `json:"file_key"`
+			FileName string `json:"file_name"`
+		}
+		if err := json.Unmarshal([]byte(content), &payload); err != nil {
+			return "", nil
+		}
+		if key := strings.TrimSpace(payload.FileKey); key != "" {
+			return "", []InboundAttachment{{FileKey: key, ResourceType: "file", Kind: "file", Name: strings.TrimSpace(payload.FileName)}}
+		}
+		return "", nil
+	case MessageTypeAudio:
+		var payload struct {
+			FileKey string `json:"file_key"`
+		}
+		if err := json.Unmarshal([]byte(content), &payload); err != nil {
+			return "", nil
+		}
+		if key := strings.TrimSpace(payload.FileKey); key != "" {
+			return "", []InboundAttachment{{FileKey: key, ResourceType: "file", Kind: "audio"}}
+		}
+		return "", nil
+	case MessageTypeMedia:
+		var payload struct {
+			FileKey  string `json:"file_key"`
+			ImageKey string `json:"image_key"`
+			FileName string `json:"file_name"`
+		}
+		if err := json.Unmarshal([]byte(content), &payload); err != nil {
+			return "", nil
+		}
+		var out []InboundAttachment
+		if key := strings.TrimSpace(payload.FileKey); key != "" {
+			out = append(out, InboundAttachment{FileKey: key, ResourceType: "file", Kind: "video", Name: strings.TrimSpace(payload.FileName)})
+		}
+		if key := strings.TrimSpace(payload.ImageKey); key != "" {
+			out = append(out, InboundAttachment{FileKey: key, ResourceType: "image", Kind: "video_cover"})
+		}
+		return "", out
 	default:
-		return ""
+		return "", nil
 	}
 }
 
@@ -127,6 +195,8 @@ type postElement struct {
 	Href     string `json:"href"`
 	UserID   string `json:"user_id"`
 	UserName string `json:"user_name"`
+	ImageKey string `json:"image_key"`
+	FileKey  string `json:"file_key"`
 }
 
 // postDocument is one locale body of a rich-text post. content_v2 is the
@@ -135,6 +205,15 @@ type postDocument struct {
 	Title     string          `json:"title"`
 	Content   [][]postElement `json:"content"`
 	ContentV2 [][]postElement `json:"content_v2"`
+	Files     []postFile      `json:"files"`
+}
+
+// postFile is one entry of the top-level attachment zone a post carries when
+// files were sent with a caption or several at once.
+type postFile struct {
+	FileKey  string `json:"key"`
+	IsFolder bool   `json:"is_folder"`
+	FileName string `json:"file_name"`
 }
 
 // extractPostText flattens a Feishu rich-text post body. The payload is either
@@ -142,16 +221,28 @@ type postDocument struct {
 // ({zh_cn: {...}, en_us: {...}}); the first non-empty rendering wins, with
 // zh_cn / en_us preferred when both locales are present.
 func extractPostText(content string) string {
+	text, _ := parsePostContent(content)
+	return text
+}
+
+// parsePostContent returns the plain text and downloadable resources of a
+// rich-text post. Text and resources are taken from the same document/locale
+// so an image-only post keeps its attachments even though its text is empty.
+// Embedded img / media / file nodes and the top-level files attachment zone are
+// both collected; resources are de-duplicated by (resource type, file key)
+// while preserving order.
+func parsePostContent(content string) (string, []InboundAttachment) {
 	var doc postDocument
-	if err := json.Unmarshal([]byte(content), &doc); err != nil {
-		return ""
-	}
-	if text := renderPostDocument(doc); text != "" {
-		return text
+	if err := json.Unmarshal([]byte(content), &doc); err == nil {
+		text := renderPostDocument(doc)
+		atts := dedupeAttachments(collectPostAttachments(doc, false))
+		if text != "" || len(atts) > 0 {
+			return text, atts
+		}
 	}
 	var locales map[string]postDocument
 	if err := json.Unmarshal([]byte(content), &locales); err != nil {
-		return ""
+		return "", nil
 	}
 	keys := make([]string, 0, len(locales))
 	for key := range locales {
@@ -173,12 +264,86 @@ func extractPostText(content string) string {
 		}
 		return keys[i] < keys[j]
 	})
+	// Prefer the first locale that yields text (zh_cn / en_us first), then the
+	// first locale that yields only resources so image-only posts keep their
+	// attachments.
 	for _, key := range keys {
-		if text := renderPostDocument(locales[key]); text != "" {
-			return text
+		text := renderPostDocument(locales[key])
+		atts := dedupeAttachments(collectPostAttachments(locales[key], false))
+		if text != "" {
+			return text, atts
 		}
 	}
-	return ""
+	for _, key := range keys {
+		atts := dedupeAttachments(collectPostAttachments(locales[key], false))
+		if len(atts) > 0 {
+			return "", atts
+		}
+	}
+	return "", nil
+}
+
+// collectPostAttachments gathers media nodes (from content and content_v2)
+// and the top-level files array.
+func collectPostAttachments(doc postDocument, _ bool) []InboundAttachment {
+	var out []InboundAttachment
+	for _, paragraphs := range [][][]postElement{doc.Content, doc.ContentV2} {
+		for _, paragraph := range paragraphs {
+			for _, element := range paragraph {
+				switch element.Tag {
+				case "img":
+					if key := strings.TrimSpace(element.ImageKey); key != "" {
+						out = append(out, InboundAttachment{FileKey: key, ResourceType: "image", Kind: "image"})
+					}
+				case "media":
+					if key := strings.TrimSpace(element.FileKey); key != "" {
+						out = append(out, InboundAttachment{FileKey: key, ResourceType: "file", Kind: "video"})
+					}
+					if key := strings.TrimSpace(element.ImageKey); key != "" {
+						out = append(out, InboundAttachment{FileKey: key, ResourceType: "image", Kind: "video_cover"})
+					}
+				case "file":
+					if key := strings.TrimSpace(element.FileKey); key != "" {
+						out = append(out, InboundAttachment{FileKey: key, ResourceType: "file", Kind: "file"})
+					}
+				}
+			}
+		}
+	}
+	for _, f := range doc.Files {
+		key := strings.TrimSpace(f.FileKey)
+		if key == "" {
+			continue
+		}
+		out = append(out, InboundAttachment{
+			FileKey:      key,
+			ResourceType: "file",
+			Kind:         "file",
+			Name:         strings.TrimSpace(f.FileName),
+			IsFolder:     f.IsFolder,
+		})
+	}
+	return out
+}
+
+// dedupeAttachments removes duplicate (resource type, file key) entries while
+// preserving first-seen order. Rich-text payloads occasionally repeat an image
+// in both content and content_v2 or reference one file twice.
+func dedupeAttachments(in []InboundAttachment) []InboundAttachment {
+	if len(in) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(in))
+	out := make([]InboundAttachment, 0, len(in))
+	for _, att := range in {
+		key := att.ResourceType + "\x00" + att.FileKey
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, att)
+	}
+	return out
 }
 
 // renderPostDocument turns one post document into plain text paragraphs. The
@@ -304,11 +469,16 @@ func ShouldHandle(msg InboundMessage, botOpenID string) bool {
 	if !isSupportedMessageType(msg.MessageType) {
 		return false
 	}
-	// A post without any text (e.g. an image-only rich-text message) has
-	// nothing to route; dropping it early avoids provisioning users for
-	// messages the bot cannot answer.
-	if msg.MessageType == MessageTypePost && strings.TrimSpace(msg.Text) == "" {
-		return false
+	// Rich-text posts and media messages with neither text nor a downloadable
+	// attachment (for example an image-only post whose resource failed to
+	// parse) have nothing to route; dropping them early avoids provisioning
+	// users for unroutable messages. Plain text messages keep their previous
+	// behavior (an empty text message is accepted here and ignored by the
+	// handler).
+	if strings.TrimSpace(msg.Text) == "" && len(msg.Attachments) == 0 {
+		if msg.MessageType == MessageTypePost || isMediaMessageType(msg.MessageType) {
+			return false
+		}
 	}
 	if msg.ChatID == "" || msg.MessageID == "" {
 		return false
@@ -325,10 +495,21 @@ func ShouldHandle(msg InboundMessage, botOpenID string) bool {
 	return true
 }
 
-// isSupportedMessageType reports whether the bot can extract text from this
-// message type.
+// isSupportedMessageType reports whether the bot handles this message type
+// (text, rich text, or a media message carrying downloadable resources).
 func isSupportedMessageType(messageType string) bool {
-	return messageType == MessageTypeText || messageType == MessageTypePost
+	return messageType == MessageTypeText || messageType == MessageTypePost || isMediaMessageType(messageType)
+}
+
+// isMediaMessageType reports whether a message type is a standalone media
+// message whose payload carries downloadable resources.
+func isMediaMessageType(messageType string) bool {
+	switch messageType {
+	case MessageTypeImage, MessageTypeFile, MessageTypeAudio, MessageTypeMedia:
+		return true
+	default:
+		return false
+	}
 }
 
 func deref[T any](p *T) T {

@@ -119,6 +119,7 @@ type Manager struct {
 	factory    ClientFactory
 	ws         WSFactory
 	baseURL    string
+	openBase   string
 	pruneEvery time.Duration
 	disableBot bool
 
@@ -172,6 +173,7 @@ func NewManager(o ManagerOptions) (*Manager, error) {
 		factory:    o.ClientFactory,
 		ws:         o.WSFactory,
 		baseURL:    baseURL,
+		openBase:   baseURL,
 		pruneEvery: o.PruneInterval,
 		handler:    o.Handler,
 		disableBot: o.DisableBot,
@@ -580,10 +582,12 @@ func (m *Manager) dispatchEvent(appRecordID string, ev *larkim.P2MessageReceiveV
 	h := m.handler
 	var app domain.LarkApp
 	var client *sdkClient
+	var secret string
 	var turnCtx context.Context
 	if b != nil {
 		app = b.app
 		client = b.client
+		secret = b.secret
 	}
 	if turns := m.turns[appRecordID]; turns != nil {
 		turnCtx = turns.ctx
@@ -597,7 +601,7 @@ func (m *Manager) dispatchEvent(appRecordID string, ev *larkim.P2MessageReceiveV
 		m.log.Warn("lark event parse failed", "err", err)
 		return
 	}
-	rt := &AppRuntime{App: app, Cards: NewOpenAPI(client), Client: client}
+	rt := &AppRuntime{App: app, Cards: NewOpenAPI(client), Client: client, Secret: secret, OpenBaseURL: m.openBase}
 	if turnCtx == nil {
 		turnCtx = context.Background()
 	}
@@ -654,7 +658,7 @@ func (m *Manager) dispatchCardAction(ctx context.Context, appRecordID string, ev
 		action.MessageID = c.OpenMessageID
 	}
 
-	rt := &AppRuntime{App: b.app, Cards: NewOpenAPI(b.client), Client: b.client}
+	rt := &AppRuntime{App: b.app, Cards: NewOpenAPI(b.client), Client: b.client, Secret: b.secret, OpenBaseURL: m.openBase}
 	actionCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
 	defer cancel()
 	out, err := handler.HandleCardAction(actionCtx, rt, action)

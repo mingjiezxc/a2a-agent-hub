@@ -56,6 +56,24 @@ type Input struct {
 	LarkChatID    string
 	LarkThreadID  string
 	LarkMessageID string
+
+	// Attachments carries inbound files already saved to object storage.
+	// Empty for entry points without attachments.
+	Attachments []Attachment
+}
+
+// Attachment is one saved inbound file attached to a turn. URL is the
+// authenticated hub download path; ObjectKey is the object-store key.
+type Attachment struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Kind      string `json:"kind"`
+	MIME      string `json:"mime"`
+	SizeBytes int64  `json:"size_bytes"`
+	SHA256    string `json:"sha256"`
+	Bucket    string `json:"bucket,omitempty"`
+	ObjectKey string `json:"object_key,omitempty"`
+	URL       string `json:"url,omitempty"`
 }
 
 // Usage is token usage reported by an agent. Source is "reported" or "unknown".

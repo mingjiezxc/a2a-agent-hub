@@ -16,6 +16,7 @@ import (
 	"github.com/mingjiezxc/a2a-agent-hub/internal/a2ainbound"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/agents"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/apperr"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/attachments"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/audit"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/auth"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/chat"
@@ -130,6 +131,19 @@ func run() error {
 	agentSvc := agents.NewService(agents.Deps{
 		DB: sqlDB, Box: box, A2A: a2aFactory, Audit: auditSvc, Config: cfg,
 	})
+	attachmentSvc, err := attachments.New(attachments.Deps{
+		DB: sqlDB, Config: cfg, Audit: auditSvc, Logger: log,
+	})
+	if err != nil {
+		return fmt.Errorf("attachments: %w", err)
+	}
+	if cfg.AttachmentsConfigured() {
+		log.Info("attachment storage configured",
+			"endpoint", cfg.AttachmentsS3Endpoint, "bucket", cfg.AttachmentsS3Bucket,
+			"max_bytes", cfg.AttachmentsMaxBytes)
+	} else {
+		log.Info("attachment storage disabled; set ATTACHMENTS_S3_ENDPOINT to enable")
+	}
 	kagentSvc := kagent.NewService(kagent.Deps{
 		DB: sqlDB, Agents: agentSvc, Audit: auditSvc, Config: cfg, Logger: log, Clusters: clusterSvc,
 	})
@@ -137,7 +151,11 @@ func run() error {
 		DB: sqlDB, Clusters: clusterSvc, Kagent: kagentSvc, Audit: auditSvc, Config: cfg, Logger: log,
 	})
 	chatSvc := chat.NewService(chat.Deps{
-		DB: sqlDB, Agents: agentSvc, Access: agentSvc, A2A: a2aFactory, Usage: usageSvc, Audit: auditSvc,
+		DB: sqlDB, Agents: agentSvc, Access: agentSvc,
+		Attachments:                attachmentServiceOrNil(attachmentSvc),
+		AttachmentInlineMaxBytes:   cfg.AttachmentsInlineMaxBytes,
+		AttachmentInlineTotalBytes: cfg.AttachmentsInlineTotalSize,
+		A2A:                        a2aFactory, Usage: usageSvc, Audit: auditSvc,
 		TracerProvider: tel.TracerProvider(), Metrics: tel.Metrics(),
 	})
 	credSvc := credentials.New(sqlDB, authSvc, auditSvc)
@@ -173,6 +191,7 @@ func run() error {
 		Config: cfg, DB: sqlDB, Store: larkRepo, Conversations: larkConvs, Events: larkEvents,
 		Box: box, Audit: auditSvc, Users: authSvc, Agents: agentCatalog, Access: agentSvc,
 		Runner: chatSvc, Inputs: chatSvc, Manager: larkManager, Logger: log,
+		Attachments: attachmentSaverOrNil(attachmentSvc),
 	})
 	if err != nil {
 		return fmt.Errorf("lark service: %w", err)
@@ -207,6 +226,7 @@ func run() error {
 	kagentSvc.Register(mux)
 	kubeSvc.Register(mux)
 	chatSvc.Register(mux)
+	attachmentSvc.Register(mux)
 	larkSvc.Register(mux)
 	credSvc.Register(mux)
 	virtualTokenSvc.Register(mux)
@@ -335,4 +355,23 @@ func newLogger(level string) *slog.Logger {
 		lv = slog.LevelInfo
 	}
 	return slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: lv}))
+}
+
+// attachmentServiceOrNil returns the attachment service only when storage is
+// configured, so a typed nil never reaches the chat service interface.
+func attachmentServiceOrNil(svc *attachments.Service) chat.AttachmentService {
+	if svc == nil || !svc.Configured() {
+		return nil
+	}
+	return svc
+}
+
+// attachmentSaverOrNil returns the attachment saver only when storage is
+// configured; an unconfigured hub replies with a clear message instead of
+// failing on a missing bucket.
+func attachmentSaverOrNil(svc *attachments.Service) lark.AttachmentSaver {
+	if svc == nil || !svc.Configured() {
+		return nil
+	}
+	return svc
 }

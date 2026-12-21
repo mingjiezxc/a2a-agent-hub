@@ -69,6 +69,14 @@ MCP clients ──┘        │                  └─ upstream MCP tools
   CardKit card with a typewriter effect. Bot users are keyed by the tenant-wide
   `union_id` and agent reasoning/tool calls fold into a collapsed
   **思考与工具** panel so only the final answer is shown.
+- **Lark attachments** — images, files, audio, video and rich-text embedded or
+  attachment-zone files sent to a bot are downloaded and streamed into an
+  S3-compatible object store (RustFS; dedicated bucket and credentials) with a
+  metadata row in PostgreSQL. The turn text gets the attachment description
+  (name, kind, MIME, size, object key, console link); small files are also
+  inlined into the A2A message as raw file parts with `a2a_hub.attachments`
+  metadata. The Web console lists attachments on the user message and serves
+  them through the owner/admin-only `GET /api/attachments/{id}/content`.
 - **Personal tokens + MCP** — users issue scoped PATs and connect any MCP client
   to `/mcp`: core tools (`list_agents`, `get_agent_card`, `send_message`,
   `get_task`, `cancel_task`) plus agent-linked upstream MCP tools.
@@ -188,6 +196,13 @@ hub's MCP gateway. See [docs/otlp-conventions.md](docs/otlp-conventions.md).
 | `LARK_OAUTH_SCOPES` | `contact:user.base:readonly` | space/comma separated |
 | `BOOTSTRAP_LARK_APP_ID/SECRET` | empty | optional first-run app seeding |
 | `LARK_BOT_ENABLED` | `true` | `false` keeps OAuth login but opens no bot long connection |
+| `ATTACHMENTS_S3_ENDPOINT` | empty | empty disables Lark attachment storage; set to an http(s) S3 endpoint (e.g. RustFS) to enable |
+| `ATTACHMENTS_S3_BUCKET` | `a2a-hub-attachments` | dedicated bucket for hub attachments |
+| `ATTACHMENTS_S3_REGION` | `us-east-1` | SigV4 region |
+| `ATTACHMENTS_S3_PREFIX` | `lark` | object key prefix |
+| `ATTACHMENTS_S3_ACCESS_KEY` / `ATTACHMENTS_S3_SECRET_KEY` | empty | required when the endpoint is set; scope to the bucket only |
+| `ATTACHMENTS_MAX_BYTES` | `52428800` | per-file cap (max 100 MB, the platform download limit); supports `K/M/G` suffixes |
+| `ATTACHMENTS_INLINE_MAX_BYTES` / `ATTACHMENTS_INLINE_TOTAL_BYTES` | `2097152` / `6291456` | per-file / per-message inline budget for A2A raw file parts |
 | `A2A_ALLOW_PRIVATE_HOSTS` | `true` | allow LAN A2A URLs |
 | `A2A_CARD_TIMEOUT` | `15s` | Agent Card resolution timeout; chat turns have no hub-side timeout |
 | `MCP_ALLOW_PRIVATE_HOSTS` | `true` | allow LAN upstream MCP URLs |

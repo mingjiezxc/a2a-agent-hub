@@ -497,6 +497,17 @@ turn. `error_code` follows the error-code table above; `error_message` is the
 human-readable reason (bounded and persisted for reloads). Both are omitted for
 successful messages.
 
+User messages that carried inbound Lark attachments include one `parts` entry
+per attachment (other messages keep `"parts": []`):
+
+```json
+[{ "type": "attachment", "id": "att_...", "name": "report.pdf", "kind": "file",
+   "mime": "application/pdf", "size_bytes": 1536, "sha256": "...",
+   "url": "/api/attachments/att_.../content" }]
+```
+
+`kind` is `image`, `file`, `audio`, `video` or `video_cover`.
+
 | Method | Path | Body | Notes |
 |---|---|---|---|
 | GET | `/api/conversations?agent_id=` | — | own conversations, newest first |
@@ -508,6 +519,7 @@ successful messages.
 | POST | `/api/turns/{id}/cancel` | — | own running turn |
 | POST | `/api/input-requests/{id}/answer` | `{ "kind", "approvals"?, "answers"? }` | own paused request; claims the request and streams the resumed turn over SSE |
 | POST | `/api/input-requests/{id}/cancel` | — | own open request; closes it and best-effort cancels the upstream task |
+| GET | `/api/attachments/{id}/content` | — | owner or admin; streams the stored bytes with `Content-Type`, `Content-Disposition` and `Cache-Control: private, no-store`; 401 unauthenticated, 404 for another user's or unknown attachment |
 
 SSE events use `event:` names and one JSON object per `data:`. See plan §5.3.
 The stream always ends with `done` or `error`; heartbeat comments `: ping`
@@ -799,13 +811,28 @@ See [docs/a2a-cli.md](a2a-cli.md) for the CLI workflow and limitations.
     "user_id": "u_...",
     "agent_id": "ag_...",
     "trace_id": "4bf92f...",
-    "traceparent": "00-4bf92f...-00f067aa0ba902b7-01"
+    "traceparent": "00-4bf92f...-00f067aa0ba902b7-01",
+    "attachments": [
+      { "id": "att_...", "name": "report.pdf", "kind": "file", "mime": "application/pdf",
+        "size_bytes": 1536, "sha256": "...", "bucket": "a2a-hub-attachments",
+        "key": "lark/cli_.../2026/12/att_.../report.pdf",
+        "url": "https://hub.example.com/api/attachments/att_.../content" }
+    ]
   }
 }
 ```
 
 HTTP headers also carry `traceparent`, `x-a2a-hub-user-id`,
 `x-a2a-hub-agent-id`, `x-a2a-hub-turn-id`.
+
+`attachments` is omitted when the turn had none. For attachment turns the
+outbound A2A message also carries the human-readable attachment description in
+its text part and, for files within the inline budget (default 2 MiB each /
+6 MiB per message), one raw file part per inlined file (filename, media type
+and `a2a_hub/attachment_id` / `a2a_hub/attachment_kind` part metadata). Larger
+files are delivered as metadata only. Attachment bytes themselves are never
+returned by the JSON API or logged; the `url` requires the owner's or an
+admin's login session.
 
 Agents may report usage/tools back on any Task/Status/Artifact event metadata:
 

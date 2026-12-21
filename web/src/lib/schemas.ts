@@ -65,6 +65,19 @@ export const artifactSchema = z.object({
 
 export type Artifact = z.infer<typeof artifactSchema>
 
+export const attachmentPartSchema = z.object({
+  type: z.literal('attachment'),
+  id: z.string().default(''),
+  name: z.string().default(''),
+  kind: z.string().default('file'),
+  mime: z.string().default(''),
+  size_bytes: z.coerce.number().default(0),
+  sha256: z.string().default(''),
+  url: z.string().default(''),
+})
+
+export type AttachmentPart = z.infer<typeof attachmentPartSchema>
+
 const toolsField = z.preprocess(jsonValue, z.array(toolCallSchema).default([]))
 const usageField = z.preprocess(jsonValue, usageSchema.nullable()).nullable().default(null)
 

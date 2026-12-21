@@ -202,6 +202,11 @@ type AppRuntime struct {
 	Cards CardAPI
 	// Client is the raw SDK client, nil in tests.
 	Client *sdkClient
+	// Secret is the decrypted app secret, used only to mint a tenant token for
+	// streaming resource downloads. Never logged or serialized.
+	Secret string
+	// OpenBaseURL overrides the OpenAPI base URL for direct requests (tests).
+	OpenBaseURL string
 }
 
 // CardAPI is the subset of the Lark API used to render answers.
@@ -268,6 +273,17 @@ type Mention struct {
 	MentionedType string
 }
 
+// InboundAttachment is one downloadable resource referenced by a Lark
+// message. FileKey is the image_key (resource type image) or file_key
+// (resource type file) that GetMessageResource takes.
+type InboundAttachment struct {
+	FileKey      string
+	ResourceType string // image | file
+	Kind         string // image | file | audio | video | video_cover
+	Name         string // optional file_name from the event
+	IsFolder     bool
+}
+
 // InboundMessage is a normalized im.message.receive_v1 event.
 type InboundMessage struct {
 	AppID        string // Lark app id (cli_*) from the event header
@@ -285,6 +301,7 @@ type InboundMessage struct {
 	SenderType    string // user | bot
 	MessageType   string // text | post | image | ...
 	Text          string // extracted plain text (mentions still embedded)
+	Attachments   []InboundAttachment
 	Mentions      []Mention
 	CreateTime    int64 // milliseconds
 }

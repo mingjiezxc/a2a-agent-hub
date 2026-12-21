@@ -290,6 +290,9 @@ func (r *recordingUsage) snapshot() ([]usage.TurnUsage, []domain.ToolCall) {
 type envOptions struct {
 	tracerProvider trace.TracerProvider
 	metrics        *telemetry.Metrics
+	attachments    chat.AttachmentService
+	inlineMax      int64
+	inlineTotal    int64
 }
 
 func newTestEnv(t *testing.T, agentURL string) *testEnv {
@@ -322,13 +325,16 @@ func newTestEnvWithOptions(t *testing.T, agentURL string, opts envOptions) *test
 	})
 	recorder := &recordingUsage{}
 	chatSvc := chat.NewService(chat.Deps{
-		DB:             sqlDB,
-		Agents:         agentsSvc,
-		Access:         agentsSvc,
-		A2A:            factory,
-		Usage:          recorder,
-		TracerProvider: opts.tracerProvider,
-		Metrics:        opts.metrics,
+		DB:                         sqlDB,
+		Agents:                     agentsSvc,
+		Access:                     agentsSvc,
+		Attachments:                opts.attachments,
+		AttachmentInlineMaxBytes:   opts.inlineMax,
+		AttachmentInlineTotalBytes: opts.inlineTotal,
+		A2A:                        factory,
+		Usage:                      recorder,
+		TracerProvider:             opts.tracerProvider,
+		Metrics:                    opts.metrics,
 	})
 	mux := http.NewServeMux()
 	chatSvc.Register(mux)

@@ -422,3 +422,167 @@ func TestShouldHandleAllowsPost(t *testing.T) {
 		t.Error("group post message without a bot mention must be ignored")
 	}
 }
+
+func TestParseMessageContentMedia(t *testing.T) {
+	cases := []struct {
+		name     string
+		msgType  string
+		content  string
+		wantText string
+		wantAtts []InboundAttachment
+	}{
+		{"image", MessageTypeImage, `{"image_key":"img_1"}`, "", []InboundAttachment{{FileKey: "img_1", ResourceType: "image", Kind: "image"}}},
+		{"file", MessageTypeFile, `{"file_key":"file_1","file_name":"报告.pdf"}`, "", []InboundAttachment{{FileKey: "file_1", ResourceType: "file", Kind: "file", Name: "报告.pdf"}}},
+		{"audio", MessageTypeAudio, `{"file_key":"file_a","duration":3000}`, "", []InboundAttachment{{FileKey: "file_a", ResourceType: "file", Kind: "audio"}}},
+		{"media", MessageTypeMedia, `{"file_key":"file_v","image_key":"img_cover","file_name":"v.mp4"}`, "", []InboundAttachment{
+			{FileKey: "file_v", ResourceType: "file", Kind: "video", Name: "v.mp4"},
+			{FileKey: "img_cover", ResourceType: "image", Kind: "video_cover"},
+		}},
+		{"image missing key", MessageTypeImage, `{}`, "", nil},
+		{"file bad json", MessageTypeFile, `not-json`, "", nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			text, atts := parseMessageContent(tc.msgType, tc.content)
+			if text != tc.wantText {
+				t.Errorf("text = %q, want %q", text, tc.wantText)
+			}
+			if len(atts) != len(tc.wantAtts) {
+				t.Fatalf("attachments = %+v, want %+v", atts, tc.wantAtts)
+			}
+			for i := range atts {
+				if atts[i] != tc.wantAtts[i] {
+					t.Errorf("att[%d] = %+v, want %+v", i, atts[i], tc.wantAtts[i])
+				}
+			}
+		})
+	}
+}
+
+func TestParsePostContentAttachments(t *testing.T) {
+	// Embedded img + media elements, plus top-level files with a folder.
+	raw := `{"title":"见附件","content":[[{"tag":"text","text":"看这个"}],[{"tag":"img","image_key":"img_1"}],[{"tag":"media","file_key":"file_v","image_key":"img_cover"}]],"files":[{"key":"file_f1","is_folder":false,"file_name":"a.pdf"},{"key":"file_dir","is_folder":true,"file_name":"dir"}]}`
+	text, atts := parsePostContent(raw)
+	if text != "见附件\n看这个" {
+		t.Errorf("text = %q", text)
+	}
+	want := []InboundAttachment{
+		{FileKey: "img_1", ResourceType: "image", Kind: "image"},
+		{FileKey: "file_v", ResourceType: "file", Kind: "video"},
+		{FileKey: "img_cover", ResourceType: "image", Kind: "video_cover"},
+		{FileKey: "file_f1", ResourceType: "file", Kind: "file", Name: "a.pdf"},
+		{FileKey: "file_dir", ResourceType: "file", Kind: "file", Name: "dir", IsFolder: true},
+	}
+	if len(atts) != len(want) {
+		t.Fatalf("atts = %+v", atts)
+	}
+	for i := range atts {
+		if atts[i] != want[i] {
+			t.Errorf("att[%d] = %+v, want %+v", i, atts[i], want[i])
+		}
+	}
+}
+
+func TestParsePostContentImageOnlyAndLocales(t *testing.T) {
+	imageOnly := `{"content":[[{"tag":"img","image_key":"img_1"}],[{"tag":"img","image_key":"img_1"}]]}`
+	text, atts := parsePostContent(imageOnly)
+	if text != "" {
+		t.Errorf("image-only text = %q", text)
+	}
+	if len(atts) != 1 || atts[0].FileKey != "img_1" {
+		t.Fatalf("image-only atts = %+v (expected dedupe)", atts)
+	}
+
+	localized := `{"zh_cn":{"content":[[{"tag":"img","image_key":"img_zh"}]]},"en_us":{"content":[[{"tag":"text","text":"english"}],[{"tag":"img","image_key":"img_en"}]]}}`
+	text, atts = parsePostContent(localized)
+	if text != "english" || len(atts) != 1 || atts[0].FileKey != "img_en" {
+		t.Fatalf("localized = text %q atts %+v", text, atts)
+	}
+	imageOnlyLocales := `{"zh_cn":{"content":[[{"tag":"img","image_key":"img_zh"}]]},"en_us":{"content":[[{"tag":"img","image_key":"img_en"}]]}}`
+	text, atts = parsePostContent(imageOnlyLocales)
+	if text != "" || len(atts) != 1 || atts[0].FileKey != "img_zh" {
+		t.Fatalf("image-only locales = text %q atts %+v", text, atts)
+	}
+
+	// content_v2 carries markdown text and files; content is empty.
+	v2 := `{"content":[[{"tag":"img","image_key":"img_1"}]],"content_v2":[[{"tag":"md","text":"**hello**"}],[{"tag":"img","image_key":"img_2"}]],"files":[{"key":"file_1"}]}`
+	text, atts = parsePostContent(v2)
+	if text != "**hello**" {
+		t.Errorf("v2 text = %q", text)
+	}
+	if len(atts) != 3 || atts[0].FileKey != "img_1" || atts[1].FileKey != "img_2" || atts[2].FileKey != "file_1" {
+		t.Errorf("v2 atts = %+v", atts)
+	}
+}
+
+func TestShouldHandleMediaMessages(t *testing.T) {
+	base := InboundMessage{
+		MessageID: "om_media", ChatID: "oc_media", ChatType: ChatTypeP2P,
+		SenderOpenID: "ou_user", SenderType: SenderTypeUser,
+	}
+	image := base
+	image.MessageType = MessageTypeImage
+	image.Attachments = []InboundAttachment{{FileKey: "img_1", ResourceType: "image", Kind: "image"}}
+	if !ShouldHandle(image, "ou_bot") {
+		t.Error("p2p image message must be handled")
+	}
+	file := base
+	file.MessageType = MessageTypeFile
+	file.Attachments = []InboundAttachment{{FileKey: "file_1", ResourceType: "file", Kind: "file"}}
+	if !ShouldHandle(file, "ou_bot") {
+		t.Error("p2p file message must be handled")
+	}
+	// An image message with no parsed attachment and no text is unroutable.
+	empty := base
+	empty.MessageType = MessageTypeImage
+	if ShouldHandle(empty, "ou_bot") {
+		t.Error("image message without attachment must be ignored")
+	}
+	// A rich-text post with only an embedded image is now handled.
+	post := base
+	post.MessageType = MessageTypePost
+	post.Attachments = []InboundAttachment{{FileKey: "img_1", ResourceType: "image", Kind: "image"}}
+	if !ShouldHandle(post, "ou_bot") {
+		t.Error("image-only post must be handled")
+	}
+	// Group media still needs a mention.
+	group := image
+	group.ChatType = ChatTypeGroup
+	if ShouldHandle(group, "ou_bot") {
+		t.Error("unmentioned group image must be ignored")
+	}
+	group.Mentions = []Mention{{Key: "@_user_1", OpenID: "ou_bot", MentionedType: "bot"}}
+	if !ShouldHandle(group, "ou_bot") {
+		t.Error("mentioned group image must be handled")
+	}
+	// Stickers/unknown types stay ignored.
+	sticker := base
+	sticker.MessageType = "sticker"
+	if ShouldHandle(sticker, "ou_bot") {
+		t.Error("sticker message must be ignored")
+	}
+}
+
+func TestParseEventImageAttachments(t *testing.T) {
+	raw := `{
+	  "schema": "2.0",
+	  "header": {"event_id": "ev_img", "event_type": "im.message.receive_v1", "app_id": "cli_test"},
+	  "event": {
+	    "sender": {"sender_id": {"open_id": "ou_user_img"}, "sender_type": "user"},
+	    "message": {
+	      "message_id": "om_img",
+	      "chat_id": "oc_p2p_img",
+	      "chat_type": "p2p",
+	      "message_type": "image",
+	      "content": "{\"image_key\":\"img_v3_1\"}"
+	    }
+	  }
+	}`
+	msg := parseTestEvent(t, raw)
+	if len(msg.Attachments) != 1 || msg.Attachments[0].FileKey != "img_v3_1" || msg.Attachments[0].ResourceType != "image" {
+		t.Fatalf("attachments = %+v", msg.Attachments)
+	}
+	if msg.Text != "" {
+		t.Errorf("text = %q", msg.Text)
+	}
+}

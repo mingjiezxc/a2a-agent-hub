@@ -32,3 +32,68 @@ describe('MessageItem failure state', () => {
     expect(alert).toHaveTextContent('未记录失败原因')
   })
 })
+
+describe('MessageItem attachments', () => {
+  it('renders saved attachment parts with a download link and metadata', () => {
+    const message = messageSchema.parse({
+      id: 'msg_att',
+      role: 'user',
+      content: '用户发送了 1 个附件：\n1. report.pdf — 文件，application/pdf，1.5 KB',
+      parts: [
+        {
+          type: 'attachment',
+          id: 'att_1',
+          name: 'report.pdf',
+          kind: 'file',
+          mime: 'application/pdf',
+          size_bytes: 1536,
+          url: '/api/attachments/att_1/content',
+        },
+      ],
+    })
+    render(<MessageItem message={message} agentName="sre-dev-agent" />)
+    const link = screen.getByRole('link', { name: 'report.pdf' })
+    expect(link).toHaveAttribute('href', '/api/attachments/att_1/content')
+    expect(link).toHaveAttribute('target', '_blank')
+    expect(screen.getByText('1 个附件')).toBeInTheDocument()
+    expect(screen.getByText('1.5 KB')).toBeInTheDocument()
+    expect(screen.getByText('application/pdf')).toBeInTheDocument()
+  })
+
+  it('shows attachment-only messages without the empty-message placeholder', () => {
+    const message = messageSchema.parse({
+      id: 'msg_att_only',
+      role: 'user',
+      content: '',
+      parts: [
+        {
+          type: 'attachment',
+          id: 'att_2',
+          name: 'photo.png',
+          kind: 'image',
+          mime: 'image/png',
+          size_bytes: 2048,
+          url: '/api/attachments/att_2/content',
+        },
+      ],
+    })
+    render(<MessageItem message={message} agentName="sre-dev-agent" />)
+    expect(screen.queryByText('（空消息）')).not.toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'photo.png' })).toHaveAttribute(
+      'href',
+      '/api/attachments/att_2/content',
+    )
+  })
+
+  it('ignores malformed parts and keeps the plain user message', () => {
+    const message = messageSchema.parse({
+      id: 'msg_bad_parts',
+      role: 'user',
+      content: 'plain text',
+      parts: [{ type: 'attachment' }, 'junk', null, { type: 'other', id: 'x' }],
+    })
+    render(<MessageItem message={message} agentName="sre-dev-agent" />)
+    expect(screen.getByText('plain text')).toBeInTheDocument()
+    expect(screen.queryByRole('list', { name: '附件' })).not.toBeInTheDocument()
+  })
+})

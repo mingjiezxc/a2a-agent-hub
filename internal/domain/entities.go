@@ -390,6 +390,30 @@ type LarkEvent struct {
 	ExpiresAt  time.Time `json:"expires_at"`
 }
 
+// Attachment is one inbound Lark file saved to object storage. The bytes live
+// under Bucket/ObjectKey; this row is the ownership and lookup record.
+type Attachment struct {
+	ID             string    `json:"id"`
+	UserID         string    `json:"user_id"`
+	ConversationID string    `json:"conversation_id,omitempty"`
+	MessageID      string    `json:"message_id,omitempty"`
+	Source         string    `json:"source"`
+	LarkAppID      string    `json:"-"`
+	LarkChatID     string    `json:"-"`
+	LarkThreadID   string    `json:"-"`
+	LarkMessageID  string    `json:"-"`
+	LarkFileKey    string    `json:"-"`
+	ResourceType   string    `json:"resource_type"`
+	Kind           string    `json:"kind"`
+	Name           string    `json:"name"`
+	MIME           string    `json:"mime"`
+	SizeBytes      int64     `json:"size_bytes"`
+	SHA256         string    `json:"sha256"`
+	Bucket         string    `json:"-"`
+	ObjectKey      string    `json:"object_key"`
+	CreatedAt      time.Time `json:"created_at"`
+}
+
 // MCPServer is an upstream MCP server linked to an agent.
 type MCPServer struct {
 	ID               string     `json:"id"`

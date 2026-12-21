@@ -70,12 +70,68 @@ func (m CallMeta) TraceHeaders() map[string]string {
 
 // NewUserMessage builds the outbound user message including hub metadata.
 func NewUserMessage(text, contextID, taskID string, meta CallMeta) *a2a.Message {
-	parts := a2a.ContentParts{a2a.NewTextPart(text)}
+	return NewUserMessageWithAttachments(text, contextID, taskID, meta, nil)
+}
+
+// MessageAttachment is one inbound attachment sent with a user message. Data,
+// when non-empty, is inlined as an A2A raw file part; the metadata entry is
+// always included so an agent can reach the original object.
+type MessageAttachment struct {
+	ID        string
+	Name      string
+	Kind      string
+	MIME      string
+	SizeBytes int64
+	SHA256    string
+	Bucket    string
+	ObjectKey string
+	URL       string
+	Data      []byte
+}
+
+// NewUserMessageWithAttachments builds the outbound user message including
+// hub metadata and any saved attachments. Text is always the first part; each
+// attachment with inline bytes follows as a raw file part. The attachment
+// metadata is recorded under a2a_hub.attachments so metadata-only delivery and
+// larger files remain visible to the agent.
+func NewUserMessageWithAttachments(text, contextID, taskID string, meta CallMeta, attachments []MessageAttachment) *a2a.Message {
+	parts := make(a2a.ContentParts, 0, len(attachments)+1)
+	parts = append(parts, a2a.NewTextPart(text))
+	for _, att := range attachments {
+		if len(att.Data) == 0 {
+			continue
+		}
+		part := a2a.NewRawPart(att.Data)
+		part.Filename = attachmentFilename(att)
+		part.MediaType = attachmentMediaType(att)
+		part.Metadata = map[string]any{
+			"a2a_hub/attachment_id":   att.ID,
+			"a2a_hub/attachment_kind": att.Kind,
+		}
+		parts = append(parts, part)
+	}
 	msg := a2a.NewMessage(a2a.MessageRoleUser, parts...)
 	msg.ContextID = contextID
 	msg.TaskID = a2a.TaskID(taskID)
-	msg.Metadata = HubMetadata(meta.UserID, meta.AgentID, meta.TraceID, meta.Traceparent)
+	msg.Metadata = hubMetadataWithAttachments(meta, attachments)
 	return msg
+}
+
+func attachmentFilename(att MessageAttachment) string {
+	if name := strings.TrimSpace(att.Name); name != "" {
+		return name
+	}
+	if kind := strings.TrimSpace(att.Kind); kind != "" {
+		return kind
+	}
+	return "file"
+}
+
+func attachmentMediaType(att MessageAttachment) string {
+	if mimeType := strings.TrimSpace(att.MIME); mimeType != "" {
+		return mimeType
+	}
+	return "application/octet-stream"
 }
 
 // serviceParams merges agent auth and trace headers for a single call.

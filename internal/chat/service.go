@@ -47,15 +47,31 @@ type AgentAccess interface {
 	CanUseAgent(ctx context.Context, userID, agentID string) (bool, error)
 }
 
+// AttachmentService links saved attachments to messages and reads their bytes
+// for inline A2A delivery (implemented by attachments.Service). A nil
+// dependency keeps the text-only behavior.
+type AttachmentService interface {
+	AttachToMessage(ctx context.Context, ids []string, conversationID, messageID string) error
+	Read(ctx context.Context, att domain.Attachment, maxBytes int64) ([]byte, error)
+}
+
 // Deps are the chat service collaborators.
 type Deps struct {
 	DB     *sql.DB
 	Agents AgentProvider
 	// Access enforces the per-agent user ACL. Nil disables the check.
 	Access AgentAccess
-	A2A    *a2a.Factory
-	Usage  usage.Recorder
-	Audit  audit.Recorder
+	// Attachments links inbound attachments and reads small files for inline
+	// A2A delivery. Nil keeps text-only turns.
+	Attachments AttachmentService
+	// AttachmentInlineMaxBytes / AttachmentInlineTotalBytes bound how much of
+	// one attachment and one turn is inlined into the A2A message. Zero uses
+	// the defaults (2 MiB per file, 6 MiB per message).
+	AttachmentInlineMaxBytes   int64
+	AttachmentInlineTotalBytes int64
+	A2A                        *a2a.Factory
+	Usage                      usage.Recorder
+	Audit                      audit.Recorder
 	// TracerProvider receives the chat.turn spans. Defaults to the global
 	// provider, which is a no-op when OTLP is disabled.
 	TracerProvider trace.TracerProvider
@@ -65,16 +81,19 @@ type Deps struct {
 
 // Service runs chat turns and manages conversations for every entry point.
 type Service struct {
-	db      *sql.DB
-	repo    repo
-	agents  AgentProvider
-	access  AgentAccess
-	a2a     *a2a.Factory
-	usage   usage.Recorder
-	audit   audit.Recorder
-	now     func() time.Time
-	tracer  trace.Tracer
-	metrics *telemetry.Metrics
+	db               *sql.DB
+	repo             repo
+	agents           AgentProvider
+	access           AgentAccess
+	attachments      AttachmentService
+	inlineMaxBytes   int64
+	inlineTotalBytes int64
+	a2a              *a2a.Factory
+	usage            usage.Recorder
+	audit            audit.Recorder
+	now              func() time.Time
+	tracer           trace.Tracer
+	metrics          *telemetry.Metrics
 
 	mu      sync.Mutex
 	running map[string]*runningTurn
@@ -97,18 +116,47 @@ func NewService(d Deps) *Service {
 		tp = otel.GetTracerProvider()
 	}
 	return &Service{
-		db:      d.DB,
-		repo:    repo{db: d.DB},
-		agents:  d.Agents,
-		access:  d.Access,
-		a2a:     d.A2A,
-		usage:   recorder,
-		audit:   log,
-		now:     domain.Now,
-		tracer:  tp.Tracer(telemetry.InstrumentationName),
-		metrics: d.Metrics,
-		running: make(map[string]*runningTurn),
+		db:               d.DB,
+		repo:             repo{db: d.DB},
+		agents:           d.Agents,
+		access:           d.Access,
+		attachments:      d.Attachments,
+		inlineMaxBytes:   inlineMaxBytes(d.AttachmentInlineMaxBytes),
+		inlineTotalBytes: inlineTotalBytes(d.AttachmentInlineTotalBytes, d.AttachmentInlineMaxBytes),
+		a2a:              d.A2A,
+		usage:            recorder,
+		audit:            log,
+		now:              domain.Now,
+		tracer:           tp.Tracer(telemetry.InstrumentationName),
+		metrics:          d.Metrics,
+		running:          make(map[string]*runningTurn),
 	}
+}
+
+// Default attachment inline limits for A2A delivery. kagent's ADK A2A server
+// caps one JSON-RPC body at 10 MiB and base64 expands bytes by ~4/3, so 2 MiB
+// per file and 6 MiB per message leave room for text, metadata and JSON
+// framing.
+const (
+	defaultAttachmentInlineMaxBytes   = int64(2 << 20)
+	defaultAttachmentInlineTotalBytes = int64(6 << 20)
+)
+
+func inlineMaxBytes(v int64) int64 {
+	if v <= 0 {
+		return defaultAttachmentInlineMaxBytes
+	}
+	return v
+}
+
+func inlineTotalBytes(total, perFile int64) int64 {
+	if total <= 0 {
+		total = defaultAttachmentInlineTotalBytes
+	}
+	if per := inlineMaxBytes(perFile); total < per {
+		total = per
+	}
+	return total
 }
 
 // runningTurn is the in-process cancel handle for one executing turn.
@@ -509,7 +557,7 @@ func (s *Service) begin(ctx context.Context, in turn.Input) (*turnState, error) 
 		ConversationID: conversation.ID,
 		Role:           "user",
 		Content:        in.Text,
-		PartsJSON:      "[]",
+		PartsJSON:      userMessagePartsJSON(in.Attachments),
 		TraceID:        traceID,
 		CreatedAt:      now,
 	}
@@ -517,6 +565,20 @@ func (s *Service) begin(ctx context.Context, in turn.Input) (*turnState, error) 
 		s.unregister(turnID)
 		s.abortBegin(cancel, span, err)
 		return nil, apperr.Internal(err)
+	}
+	if s.attachments != nil && len(in.Attachments) > 0 {
+		ids := make([]string, 0, len(in.Attachments))
+		for _, att := range in.Attachments {
+			if id := strings.TrimSpace(att.ID); id != "" {
+				ids = append(ids, id)
+			}
+		}
+		if err := s.attachments.AttachToMessage(writeCtx, ids, conversation.ID, userMsg.ID); err != nil {
+			// The attachment bytes are already stored; a failed link only
+			// loses the message association, so the turn proceeds.
+			slog.Warn("chat: link attachments to message failed",
+				"conversation_id", conversation.ID, "message_id", userMsg.ID, "error", err)
+		}
 	}
 
 	record := domain.Turn{
@@ -741,7 +803,8 @@ func (s *Service) execute(st *turnState, sink turn.Sink) (res turn.Result, err e
 			return s.fail(st, sink, apperr.Invalid(err.Error()))
 		}
 	} else {
-		msg = a2a.NewUserMessage(st.input.Text, st.running.contextID, st.running.taskID, meta)
+		attachments := s.buildA2AAttachments(execCtx, st.input.Attachments)
+		msg = a2a.NewUserMessageWithAttachments(st.input.Text, st.running.contextID, st.running.taskID, meta, attachments)
 	}
 	tracked := instrumentSink(sink, s.tracer, st.input.UserID, st.agent.ID, st.running.setTask)
 	usageSink := newCumulativeUsageSink(tracked)

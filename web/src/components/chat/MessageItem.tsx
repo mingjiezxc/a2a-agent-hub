@@ -1,10 +1,72 @@
-import { Bot } from 'lucide-react'
-import type { ChatMessage } from '../../lib/schemas'
-import { formatDateTime } from '../../lib/format'
+import { Bot, FileText, Image as ImageIcon, Paperclip } from 'lucide-react'
+import type { AttachmentPart, ChatMessage } from '../../lib/schemas'
+import { attachmentPartSchema } from '../../lib/schemas'
+import { formatBytes, formatDateTime } from '../../lib/format'
 import { cn } from '../../lib/utils'
 import { ChatMarkdown } from './Markdown'
 import { MessageMeta, ToolTimeline } from './MessageParts'
 import { InlineAlert } from '../ui/Feedback'
+
+/** Parses attachment entries out of the loose `parts` payload, ignoring anything malformed. */
+function parseAttachmentParts(parts: unknown): AttachmentPart[] {
+  if (!Array.isArray(parts)) return []
+  const out: AttachmentPart[] = []
+  for (const item of parts) {
+    if (!item || typeof item !== 'object') continue
+    const parsed = attachmentPartSchema.safeParse(item)
+    if (parsed.success && parsed.data.id) out.push(parsed.data)
+  }
+  return out
+}
+
+function attachmentKindLabel(kind: string): string {
+  switch (kind) {
+    case 'image':
+      return '图片'
+    case 'video':
+      return '视频'
+    case 'video_cover':
+      return '视频封面'
+    case 'audio':
+      return '音频'
+    default:
+      return '文件'
+  }
+}
+
+function AttachmentList({ attachments }: { attachments: AttachmentPart[] }) {
+  if (!attachments.length) return null
+  return (
+    <ul className="mt-2 space-y-1.5" aria-label="附件">
+      {attachments.map((att) => {
+        const href = att.url || `/api/attachments/${encodeURIComponent(att.id)}/content`
+        const Icon = att.kind === 'image' || att.kind === 'video_cover' ? ImageIcon : FileText
+        return (
+          <li
+            key={att.id}
+            className="flex items-center gap-2 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-xs"
+          >
+            <Icon aria-hidden className="h-3.5 w-3.5 shrink-0 text-accent" />
+            <a
+              href={href}
+              target="_blank"
+              rel="noreferrer noopener"
+              className="min-w-0 flex-1 truncate font-medium text-ink underline underline-offset-2 hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              title={att.name || '附件'}
+            >
+              {att.name || '附件'}
+            </a>
+            <span className="shrink-0 text-subtle">{attachmentKindLabel(att.kind)}</span>
+            {att.mime ? <span className="hidden shrink-0 font-mono text-subtle sm:inline">{att.mime}</span> : null}
+            {att.size_bytes > 0 ? (
+              <span className="shrink-0 text-subtle">{formatBytes(att.size_bytes)}</span>
+            ) : null}
+          </li>
+        )
+      })}
+    </ul>
+  )
+}
 
 export function MessageItem({
   message,
@@ -24,10 +86,18 @@ export function MessageItem({
   }
 
   if (message.role === 'user') {
+    const attachments = parseAttachmentParts(message.parts)
     return (
       <div className="flex flex-col items-end gap-1">
         <div className="max-w-2xl whitespace-pre-wrap break-words rounded-2xl rounded-br-md bg-accent-soft px-4 py-2.5 text-sm leading-6 text-ink">
-          {message.content || '（空消息）'}
+          {message.content || (attachments.length ? null : '（空消息）')}
+          {attachments.length ? (
+            <div className="flex items-center gap-1 text-xs font-medium text-muted">
+              <Paperclip aria-hidden className="h-3.5 w-3.5" />
+              <span>{attachments.length} 个附件</span>
+            </div>
+          ) : null}
+          <AttachmentList attachments={attachments} />
         </div>
         <time
           dateTime={message.created_at ?? undefined}

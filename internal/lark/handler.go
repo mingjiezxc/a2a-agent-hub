@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/mingjiezxc/a2a-agent-hub/internal/apperr"
+	"github.com/mingjiezxc/a2a-agent-hub/internal/attachments"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/audit"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/db"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/domain"
@@ -54,6 +55,12 @@ type HandlerOptions struct {
 	ActivityAnimationInterval time.Duration
 	// OnCardError observes degraded card rendering.
 	OnCardError func(app domain.LarkApp, op string, err error)
+	// Attachments saves inbound message attachments (optional; nil means
+	// attachment storage is disabled and attachment messages are rejected).
+	Attachments AttachmentSaver
+	// Resources downloads message resources (optional; nil uses the default
+	// streaming downloader).
+	Resources ResourceDownloader
 }
 
 // runningTurn identifies one in-flight turn so /cancel and supersede can target
@@ -104,6 +111,9 @@ func NewHandler(opts HandlerOptions) (*Handler, error) {
 	}
 	if opts.Profiles == nil {
 		opts.Profiles = defaultProfileResolver{}
+	}
+	if opts.Resources == nil {
+		opts.Resources = newDefaultResourceDownloader()
 	}
 	return &Handler{opts: opts, running: make(map[string]runningTurn)}, nil
 }
@@ -755,6 +765,28 @@ func (h *Handler) unregister(key string, token uint64) {
 
 func (h *Handler) runTurn(ctx context.Context, rt *AppRuntime, msg InboundMessage, user domain.User, text string) error {
 	text = strings.TrimSpace(text)
+	var saved []domain.Attachment
+	if len(msg.Attachments) > 0 {
+		if h.opts.Attachments == nil {
+			return h.reply(ctx, rt, msg, "附件保存功能未启用，请联系管理员配置存储。")
+		}
+		originalText := text
+		var failures []attachmentFailure
+		saved, failures = h.saveAttachments(ctx, rt, msg, user)
+		desc := attachmentDescription(saved, failures, h.opts.BaseURL)
+		switch {
+		case text == "":
+			text = desc
+		case desc != "":
+			text = text + "\n\n" + desc
+		}
+		if len(saved) == 0 && originalText == "" {
+			if desc == "" {
+				desc = "附件保存失败，请稍后重试。"
+			}
+			return h.reply(ctx, rt, msg, desc)
+		}
+	}
 	if text == "" {
 		return nil
 	}
@@ -785,8 +817,254 @@ func (h *Handler) runTurn(ctx context.Context, rt *AppRuntime, msg InboundMessag
 		LarkChatID:     msg.ChatID,
 		LarkThreadID:   msg.ThreadID,
 		LarkMessageID:  msg.MessageID,
+		Attachments:    turnAttachments(saved, h.opts.BaseURL),
 	}
 	return h.runInputTurn(ctx, rt, targetFromMessage(msg), user, agent, in, webURL)
+}
+
+// maxAttachmentsPerMessage bounds how many resources one message saves.
+const maxAttachmentsPerMessage = 10
+
+// AttachmentSaver stores one inbound attachment. *attachments.Service
+// implements it; tests use a fake.
+type AttachmentSaver interface {
+	Save(ctx context.Context, in attachments.SaveInput) (domain.Attachment, error)
+}
+
+// attachmentFailure is one attachment that could not be saved.
+type attachmentFailure struct {
+	Name   string
+	Reason string
+}
+
+// saveAttachments downloads and stores each attachment of a message, in
+// order. Failures are collected instead of aborting the message so the text
+// part still reaches the agent.
+func (h *Handler) saveAttachments(ctx context.Context, rt *AppRuntime, msg InboundMessage, user domain.User) ([]domain.Attachment, []attachmentFailure) {
+	var (
+		saved    []domain.Attachment
+		failures []attachmentFailure
+	)
+	atts := msg.Attachments
+	if len(atts) > maxAttachmentsPerMessage {
+		for _, extra := range atts[maxAttachmentsPerMessage:] {
+			failures = append(failures, attachmentFailure{
+				Name:   attachmentDisplayName(extra),
+				Reason: fmt.Sprintf("单条消息最多保存 %d 个附件，已跳过", maxAttachmentsPerMessage),
+			})
+		}
+		atts = atts[:maxAttachmentsPerMessage]
+	}
+	for _, att := range atts {
+		name := attachmentDisplayName(att)
+		if att.IsFolder {
+			failures = append(failures, attachmentFailure{Name: name, Reason: "文件夹暂不支持下载"})
+			continue
+		}
+		dl, err := h.opts.Resources.DownloadResource(ctx, rt, msg.MessageID, att.FileKey, att.ResourceType)
+		if err != nil {
+			h.opts.Logger.Warn("lark attachment download failed",
+				"message_id", msg.MessageID, "kind", att.Kind, "err", err)
+			failures = append(failures, attachmentFailure{Name: name, Reason: truncateReason(err.Error())})
+			h.recordAttachmentAudit(ctx, rt, msg, user, att, domain.Attachment{}, err)
+			continue
+		}
+		displayName := dl.Name
+		if strings.TrimSpace(displayName) == "" {
+			displayName = att.Name
+		}
+		stored, saveErr := h.opts.Attachments.Save(ctx, attachments.SaveInput{
+			UserID:        user.ID,
+			Source:        domain.SourceLark,
+			LarkAppID:     rt.App.ID,
+			LarkAppRef:    rt.App.AppID,
+			LarkChatID:    msg.ChatID,
+			LarkThreadID:  msg.ThreadID,
+			LarkMessageID: msg.MessageID,
+			LarkFileKey:   att.FileKey,
+			ResourceType:  att.ResourceType,
+			Kind:          att.Kind,
+			Name:          displayName,
+			MIME:          dl.MIME,
+			Body:          dl.Body,
+		})
+		_ = dl.Body.Close()
+		if saveErr != nil {
+			h.opts.Logger.Warn("lark attachment save failed",
+				"message_id", msg.MessageID, "kind", att.Kind, "err", saveErr)
+			failures = append(failures, attachmentFailure{Name: name, Reason: truncateReason(saveErr.Error())})
+			h.recordAttachmentAudit(ctx, rt, msg, user, att, domain.Attachment{}, saveErr)
+			continue
+		}
+		saved = append(saved, stored)
+		h.recordAttachmentAudit(ctx, rt, msg, user, att, stored, nil)
+	}
+	return saved, failures
+}
+
+// recordAttachmentAudit records one lark.attachment.save outcome. The detail
+// carries metadata only (never the file bytes or Lark file key).
+func (h *Handler) recordAttachmentAudit(ctx context.Context, rt *AppRuntime, msg InboundMessage, user domain.User, att InboundAttachment, stored domain.Attachment, saveErr error) {
+	if h.opts.Audit == nil {
+		return
+	}
+	outcome := domain.AuditOutcomeSuccess
+	reason := ""
+	if saveErr != nil {
+		outcome = domain.AuditOutcomeFailure
+		reason = truncateReason(saveErr.Error())
+	}
+	detail := map[string]any{
+		"op":              "attachment.save",
+		"lark_message_id": msg.MessageID,
+		"kind":            att.Kind,
+		"resource_type":   att.ResourceType,
+	}
+	if stored.ID != "" {
+		detail["attachment_id"] = stored.ID
+		detail["name"] = stored.Name
+		detail["mime"] = stored.MIME
+		detail["size_bytes"] = stored.SizeBytes
+		detail["bucket"] = stored.Bucket
+		detail["object_key"] = stored.ObjectKey
+	}
+	auditCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	_ = h.opts.Audit.Record(auditCtx, audit.Event{
+		ActorUserID: user.ID,
+		ActorType:   "user",
+		Action:      audit.ActionLarkAttachmentSave,
+		TargetType:  "lark_app",
+		TargetID:    rt.App.ID,
+		Outcome:     outcome,
+		Reason:      reason,
+		DetailJSON:  mustJSON(detail),
+	})
+}
+
+// attachmentDisplayName names an attachment before it is downloaded.
+func attachmentDisplayName(att InboundAttachment) string {
+	if name := strings.TrimSpace(att.Name); name != "" {
+		return name
+	}
+	switch att.Kind {
+	case "image":
+		return "图片"
+	case "video":
+		return "视频"
+	case "video_cover":
+		return "视频封面"
+	case "audio":
+		return "音频"
+	default:
+		return "文件"
+	}
+}
+
+const (
+	descriptionMaxListed = 10
+	descriptionMaxWidth  = 40
+)
+
+// attachmentDescription renders the user-facing summary injected into the turn
+// text. It names each saved file with its kind, MIME, size, object key and
+// console link so agents can refer to attachments in text-only environments.
+func attachmentDescription(saved []domain.Attachment, failures []attachmentFailure, baseURL string) string {
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	var b strings.Builder
+	if len(saved) > 0 {
+		fmt.Fprintf(&b, "用户发送了 %d 个附件：\n", len(saved))
+		listed := saved
+		if len(listed) > descriptionMaxListed {
+			listed = listed[:descriptionMaxListed]
+		}
+		for i, att := range listed {
+			fmt.Fprintf(&b, "%d. %s — %s，%s，%s", i+1,
+				oneLineTruncate(att.Name, descriptionMaxWidth),
+				attachmentKindLabel(att.Kind),
+				att.MIME,
+				humanSize(att.SizeBytes))
+			if att.Bucket != "" && att.ObjectKey != "" {
+				fmt.Fprintf(&b, "；对象键 %s/%s", att.Bucket, att.ObjectKey)
+			}
+			if att.ID != "" {
+				fmt.Fprintf(&b, "；链接 %s/api/attachments/%s/content", base, att.ID)
+			}
+			b.WriteString("\n")
+		}
+		if len(saved) > descriptionMaxListed {
+			fmt.Fprintf(&b, "…另有 %d 个附件未列出\n", len(saved)-descriptionMaxListed)
+		}
+	}
+	if len(failures) > 0 {
+		b.WriteString("未能保存的附件：\n")
+		listed := failures
+		if len(listed) > descriptionMaxListed {
+			listed = listed[:descriptionMaxListed]
+		}
+		for _, f := range listed {
+			fmt.Fprintf(&b, "- %s：%s\n", oneLineTruncate(f.Name, descriptionMaxWidth), f.Reason)
+		}
+		if len(failures) > descriptionMaxListed {
+			fmt.Fprintf(&b, "- …另有 %d 个失败未列出\n", len(failures)-descriptionMaxListed)
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func attachmentKindLabel(kind string) string {
+	switch kind {
+	case "image":
+		return "图片"
+	case "video":
+		return "视频"
+	case "video_cover":
+		return "视频封面"
+	case "audio":
+		return "音频"
+	default:
+		return "文件"
+	}
+}
+
+// humanSize renders a byte count as B/KB/MB/GB with one decimal.
+func humanSize(n int64) string {
+	if n < 0 {
+		n = 0
+	}
+	const unit = 1024
+	if n < unit {
+		return fmt.Sprintf("%d B", n)
+	}
+	div, exp := int64(unit), 0
+	for key := n / unit; key >= unit && exp < 3; key /= unit {
+		div *= unit
+		exp++
+	}
+	return fmt.Sprintf("%.1f %cB", float64(n)/float64(div), "KMG"[exp])
+}
+
+// turnAttachments converts saved rows into the turn contract shape.
+func turnAttachments(saved []domain.Attachment, baseURL string) []turn.Attachment {
+	if len(saved) == 0 {
+		return nil
+	}
+	out := make([]turn.Attachment, 0, len(saved))
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	for _, att := range saved {
+		out = append(out, turn.Attachment{
+			ID:        att.ID,
+			Name:      att.Name,
+			Kind:      att.Kind,
+			MIME:      att.MIME,
+			SizeBytes: att.SizeBytes,
+			SHA256:    att.SHA256,
+			Bucket:    att.Bucket,
+			ObjectKey: att.ObjectKey,
+			URL:       base + "/api/attachments/" + att.ID + "/content",
+		})
+	}
+	return out
 }
 
 // larkTurnTarget is the chat location and audit identity of one turn. It is

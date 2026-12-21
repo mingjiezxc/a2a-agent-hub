@@ -367,6 +367,54 @@ func HubMetadata(userID, agentID string, traceID, traceparent string) map[string
 	return map[string]any{hubMetadataKey: block}
 }
 
+// hubMetadataWithAttachments extends HubMetadata with the a2a_hub.attachments
+// list. With no attachments it returns exactly HubMetadata's result so turns
+// without files keep their existing wire shape.
+func hubMetadataWithAttachments(meta CallMeta, attachments []MessageAttachment) map[string]any {
+	out := HubMetadata(meta.UserID, meta.AgentID, meta.TraceID, meta.Traceparent)
+	if len(attachments) == 0 {
+		return out
+	}
+	if out == nil {
+		out = map[string]any{hubMetadataKey: map[string]any{}}
+	}
+	block := out[hubMetadataKey].(map[string]any)
+	items := make([]map[string]any, 0, len(attachments))
+	for _, att := range attachments {
+		item := map[string]any{}
+		if att.ID != "" {
+			item["id"] = att.ID
+		}
+		if att.Name != "" {
+			item["name"] = att.Name
+		}
+		if att.Kind != "" {
+			item["kind"] = att.Kind
+		}
+		if att.MIME != "" {
+			item["mime"] = att.MIME
+		}
+		if att.SizeBytes > 0 {
+			item["size_bytes"] = att.SizeBytes
+		}
+		if att.SHA256 != "" {
+			item["sha256"] = att.SHA256
+		}
+		if att.Bucket != "" {
+			item["bucket"] = att.Bucket
+		}
+		if att.ObjectKey != "" {
+			item["key"] = att.ObjectKey
+		}
+		if att.URL != "" {
+			item["url"] = att.URL
+		}
+		items = append(items, item)
+	}
+	block["attachments"] = items
+	return out
+}
+
 func firstNonNil(values ...any) any {
 	for _, v := range values {
 		if v != nil {

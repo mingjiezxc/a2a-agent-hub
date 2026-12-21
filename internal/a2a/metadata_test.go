@@ -337,3 +337,60 @@ func withType(value string) *a2a.Part {
 	part.SetMeta(kagentPartTypeKey, value)
 	return part
 }
+
+func TestNewUserMessageWithAttachments(t *testing.T) {
+	meta := CallMeta{UserID: "u1", AgentID: "a1", TurnID: "t1", TraceID: "trace"}
+	atts := []MessageAttachment{{
+		ID: "att_1", Name: "report.pdf", Kind: "file", MIME: "application/pdf",
+		SizeBytes: 12, SHA256: "abc", Bucket: "a2a-hub-attachments",
+		ObjectKey: "lark/app/2026/12/att_1/report.pdf", URL: "/api/attachments/att_1/content",
+		Data: []byte("hello world!"),
+	}}
+	msg := NewUserMessageWithAttachments("see attached", "", "", meta, atts)
+	if len(msg.Parts) != 2 {
+		t.Fatalf("parts = %d, want text + raw file", len(msg.Parts))
+	}
+	if msg.Parts[0].Text() != "see attached" {
+		t.Fatalf("first part text = %q", msg.Parts[0].Text())
+	}
+	filePart := msg.Parts[1]
+	if string(filePart.Raw()) != "hello world!" {
+		t.Fatalf("raw = %q", filePart.Raw())
+	}
+	if filePart.Filename != "report.pdf" || filePart.MediaType != "application/pdf" {
+		t.Fatalf("filename=%q mediatype=%q", filePart.Filename, filePart.MediaType)
+	}
+	if filePart.Metadata["a2a_hub/attachment_id"] != "att_1" || filePart.Metadata["a2a_hub/attachment_kind"] != "file" {
+		t.Fatalf("part metadata = %+v", filePart.Metadata)
+	}
+	hub, ok := msg.Metadata["a2a_hub"].(map[string]any)
+	if !ok {
+		t.Fatalf("metadata = %+v", msg.Metadata)
+	}
+	list, ok := hub["attachments"].([]map[string]any)
+	if !ok || len(list) != 1 {
+		t.Fatalf("attachments metadata = %+v", hub["attachments"])
+	}
+	item := list[0]
+	if item["id"] != "att_1" || item["key"] != "lark/app/2026/12/att_1/report.pdf" || item["url"] != "/api/attachments/att_1/content" {
+		t.Fatalf("attachment item = %+v", item)
+	}
+	// A metadata-only attachment (no bytes) produces the text part and metadata.
+	metaOnlyAtt := atts[0]
+	metaOnlyAtt.Data = nil
+	metaOnly := NewUserMessageWithAttachments("big file", "", "", meta, []MessageAttachment{metaOnlyAtt})
+	if len(metaOnly.Parts) != 1 {
+		t.Fatalf("metadata-only parts = %d, want 1", len(metaOnly.Parts))
+	}
+	if list, _ := metaOnly.Metadata["a2a_hub"].(map[string]any)["attachments"].([]map[string]any); len(list) != 1 {
+		t.Fatalf("metadata-only attachments = %+v", metaOnly.Metadata)
+	}
+	// Without attachments the wire shape matches NewUserMessage.
+	plain := NewUserMessage("hi", "", "", meta)
+	if len(plain.Parts) != 1 || plain.Parts[0].Text() != "hi" {
+		t.Fatalf("plain parts = %+v", plain.Parts)
+	}
+	if _, has := plain.Metadata["a2a_hub"].(map[string]any)["attachments"]; has {
+		t.Fatalf("plain metadata unexpectedly has attachments: %+v", plain.Metadata)
+	}
+}

@@ -61,6 +61,7 @@ const (
 	ActionMCPToolCall           = "mcp.tool.call"
 	ActionLarkBotMessage        = "lark.bot.message"
 	ActionLarkCardError         = "lark.card.error"
+	ActionLarkAttachmentSave    = "lark.attachment.save"
 )
 
 // Event is one audit entry. DetailJSON must already be redacted.

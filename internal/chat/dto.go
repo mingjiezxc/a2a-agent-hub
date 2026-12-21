@@ -150,3 +150,42 @@ func titleFromText(text string) string {
 	}
 	return text
 }
+
+// attachmentPart is the message part persisted for an inbound attachment so
+// the console can render and link it without another lookup.
+type attachmentPart struct {
+	Type      string `json:"type"`
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Kind      string `json:"kind"`
+	MIME      string `json:"mime"`
+	SizeBytes int64  `json:"size_bytes"`
+	SHA256    string `json:"sha256,omitempty"`
+	URL       string `json:"url"`
+}
+
+// userMessagePartsJSON renders the stored user-message parts for inbound
+// attachments. Turns without attachments keep the historical "[]".
+func userMessagePartsJSON(atts []turn.Attachment) string {
+	if len(atts) == 0 {
+		return "[]"
+	}
+	parts := make([]attachmentPart, 0, len(atts))
+	for _, att := range atts {
+		url := att.URL
+		if url == "" && att.ID != "" {
+			url = "/api/attachments/" + att.ID + "/content"
+		}
+		parts = append(parts, attachmentPart{
+			Type:      "attachment",
+			ID:        att.ID,
+			Name:      att.Name,
+			Kind:      att.Kind,
+			MIME:      att.MIME,
+			SizeBytes: att.SizeBytes,
+			SHA256:    att.SHA256,
+			URL:       url,
+		})
+	}
+	return marshalJSON(parts)
+}

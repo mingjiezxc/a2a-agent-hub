@@ -83,12 +83,39 @@ as a normal message — the bot parses text commands.
 
 ## What the bot posts
 
-- **Inbound message types**: plain `text` and rich-text `post` messages are
-  answered. A `post` body is flattened to text (link labels are kept, a link
-  without a label falls back to its URL, mentions become `@` markup), so the
-  same commands and agent routing apply. Media-only or other message types
-  (`image`, `file`, ...) are ignored; a rich-text message with no text at all
-  is ignored as well.
+- **Inbound message types**: plain `text`, rich-text `post`, and media messages
+  (`image`, `file`, `audio`, `media`/video) are handled. A `post` body is
+  flattened to text (link labels are kept, a link without a label falls back to
+  its URL, mentions become `@` markup), so the same commands and agent routing
+  apply. Rich-text messages with no text but with attachments (or only an
+  embedded image) are handled too; messages with neither text nor a
+  downloadable attachment (for example a sticker or an empty post) stay
+  ignored. In group chats every message, media included, still requires
+  @mentioning the bot.
+- **Attachments are saved automatically**: every downloadable resource on a
+  handled message is streamed from
+  `GET /open-apis/im/v1/messages/{message_id}/resources/{file_key}` into the
+  configured object store (RustFS, dedicated bucket `a2a-hub-attachments` by
+  default; see `ATTACHMENTS_*` in `.env.example`). Supported resources:
+  standalone `image`/`file`/`audio`/`media` messages, `post` embedded
+  `img`/`media`/`file` nodes, and the `post` top-level `files` attachment zone
+  (sent when files accompany a caption or several files are sent at once).
+  Each saved attachment gets a durable row in `attachments` (owner, name, kind,
+  MIME, size, SHA-256, bucket/object key) and the file name/kind/size/object
+  key/console link is appended to the turn text; small files (≤2 MiB each, ≤6
+  MiB per message by default) are also inlined into the A2A message as raw
+  file parts plus `a2a_hub.attachments` metadata. Larger files reach the agent
+  as metadata and description only. The bot replies with a clear error when
+  storage is not configured or when every attachment of an attachment-only
+  message fails; a text-plus-attachment message still runs with a
+  "未能保存的附件" note. Limits: 10 attachments per message; one saved file may
+  be at most `ATTACHMENTS_MAX_BYTES` (default 50 MiB; the platform caps an
+  unsplit download at 100 MB). Not supported: stickers, folders (reported with
+  a clear note), sub-messages of merged-forward messages and resources embedded
+  in cards (the platform refuses these downloads). Attachments on slash
+  commands (`/help`, ...) are not saved. Downloading needs no extra scope
+  beyond the existing `im:message` (or `im:message:readonly` /
+  `im:message.history:readonly`) and the bot must still be in the chat.
 - Every reply is an interactive CardKit card. Turn cards keep the agent header,
   a **collapsed** `思考与工具` panel above the streamed answer, and a footer with
   state, duration, tokens, trace id and a web-console link.
@@ -143,8 +170,21 @@ as a normal message — the bot parses text commands.
 - The bot connects (long-connection status `active`) but never replies: confirm
   `im.message.receive_v1` is subscribed, the app version is published and
   approved, and the bot is in the chat (group messages require @mention). Check
-  that the message type is supported: rich-text `post` and plain `text` are
-  handled, while images, files and other media are intentionally ignored.
+  that the message type is supported: plain `text`, rich-text `post`, and
+  media messages (`image`, `file`, `audio`, `media`) are handled. A media
+  message that the bot ignores (no text, no parsed attachment, for example a
+  sticker) is expected.
+- Attachment message gets 「附件保存功能未启用」: `ATTACHMENTS_S3_ENDPOINT` is
+  empty or the S3 settings are incomplete (check the startup log line
+  `attachment storage configured` / `disabled`).
+- Attachment message gets 「未能保存的附件」 or 「附件保存失败」: check the hub log
+  for `lark attachment download failed` / `lark attachment save failed`.
+  Common Lark codes: `234038` (message restricted/not visible to the bot),
+  `234043` (resource in a merged-forward sub-message or card is not
+  downloadable via the API), permission errors when `im:message` /
+  `im:message:readonly` / `im:message.history:readonly` is missing or the bot
+  left the chat; files over `ATTACHMENTS_MAX_BYTES` or 100 MB are refused.
+  A folder attachment is reported as 「文件夹暂不支持下载」 by design.
 - Card replies (including `/help`) arrive as plain text: grant
   `cardkit:card:write`, publish a new app version, and use the admin
   **发送测试消息** button to confirm the card path.

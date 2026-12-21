@@ -61,6 +61,12 @@ type ServiceOptions struct {
 	ClientFactory ClientFactory
 	// Handler overrides the default message handler.
 	Handler *Handler
+	// Attachments saves inbound message attachments (optional; nil disables
+	// attachment storage for bot messages).
+	Attachments AttachmentSaver
+	// Resources downloads message resources (optional; nil uses the default
+	// streaming downloader).
+	Resources ResourceDownloader
 }
 
 // Service owns Lark app CRUD, the bot manager lifecycle and the webhook route.
@@ -116,6 +122,8 @@ func NewService(o ServiceOptions) (*Service, error) {
 			Events:                    o.Events,
 			Runner:                    o.Runner,
 			Inputs:                    o.Inputs,
+			Attachments:               o.Attachments,
+			Resources:                 o.Resources,
 			Audit:                     o.Audit,
 			Logger:                    o.Logger,
 			BaseURL:                   o.Config.PublicBaseURL,

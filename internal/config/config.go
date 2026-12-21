@@ -39,6 +39,19 @@ type Config struct {
 	// working when it is false, which is what a staged cutover needs.
 	LarkBotEnabled bool
 
+	// AttachmentsS3* configure the object store for inbound Lark attachments.
+	// An empty endpoint disables attachment storage; when set, bucket, access
+	// key and secret key are required.
+	AttachmentsS3Endpoint      string
+	AttachmentsS3Bucket        string
+	AttachmentsS3Region        string
+	AttachmentsS3Prefix        string
+	AttachmentsS3AccessKey     string
+	AttachmentsS3SecretKey     string
+	AttachmentsMaxBytes        int64
+	AttachmentsInlineMaxBytes  int64
+	AttachmentsInlineTotalSize int64
+
 	A2AAllowPrivate bool
 	A2ACardTimeout  time.Duration
 
@@ -89,6 +102,16 @@ func Load() (*Config, error) {
 		BootstrapLarkUseForLogin: getBool("BOOTSTRAP_LARK_USE_FOR_LOGIN", true),
 		LarkBotEnabled:           getBool("LARK_BOT_ENABLED", true),
 
+		AttachmentsS3Endpoint:      strings.TrimRight(strings.TrimSpace(get("ATTACHMENTS_S3_ENDPOINT", "")), "/"),
+		AttachmentsS3Bucket:        strings.TrimSpace(get("ATTACHMENTS_S3_BUCKET", defaultAttachmentsBucket)),
+		AttachmentsS3Region:        strings.TrimSpace(get("ATTACHMENTS_S3_REGION", "us-east-1")),
+		AttachmentsS3Prefix:        strings.Trim(strings.TrimSpace(get("ATTACHMENTS_S3_PREFIX", "lark")), "/"),
+		AttachmentsS3AccessKey:     strings.TrimSpace(get("ATTACHMENTS_S3_ACCESS_KEY", "")),
+		AttachmentsS3SecretKey:     strings.TrimSpace(get("ATTACHMENTS_S3_SECRET_KEY", "")),
+		AttachmentsMaxBytes:        getBytes("ATTACHMENTS_MAX_BYTES", defaultAttachmentsMaxBytes),
+		AttachmentsInlineMaxBytes:  getBytes("ATTACHMENTS_INLINE_MAX_BYTES", defaultAttachmentsInlineMaxBytes),
+		AttachmentsInlineTotalSize: getBytes("ATTACHMENTS_INLINE_TOTAL_BYTES", defaultAttachmentsInlineTotalBytes),
+
 		A2AAllowPrivate: getBool("A2A_ALLOW_PRIVATE_HOSTS", true),
 		A2ACardTimeout:  getDuration("A2A_CARD_TIMEOUT", 15*time.Second),
 
@@ -126,6 +149,9 @@ func Load() (*Config, error) {
 	c.KagentSourceControllerURL = strings.TrimRight(strings.TrimSpace(c.KagentSourceControllerURL), "/")
 	if c.KagentSourceSyncInterval < time.Minute {
 		c.KagentSourceSyncInterval = time.Minute
+	}
+	if err := validateAttachmentConfig(c); err != nil {
+		return nil, err
 	}
 
 	c.AdminOpenIDs = splitList(get("ADMIN_OPEN_IDS", ""))
@@ -189,6 +215,62 @@ func (c *Config) LarkTenantTokenURL() string {
 	return c.LarkOpenBaseURL + "/open-apis/auth/v3/tenant_access_token/internal"
 }
 
+// Attachment defaults. The platform caps one downloadable resource at 100 MB;
+// 50 MiB leaves comfortable headroom while keeping one streaming GET and one
+// bounded object store as the only memory cost.
+const (
+	defaultAttachmentsBucket           = "a2a-hub-attachments"
+	defaultAttachmentsMaxBytes         = int64(50 << 20)
+	defaultAttachmentsInlineMaxBytes   = int64(2 << 20)
+	defaultAttachmentsInlineTotalBytes = int64(6 << 20)
+	// maxAttachmentsMaxBytes is the platform ceiling for an unsplit download.
+	maxAttachmentsMaxBytes = int64(100 << 20)
+)
+
+// AttachmentsConfigured reports whether inbound attachment storage is enabled
+// (an endpoint is configured; validation ensures the rest of the settings).
+func (c *Config) AttachmentsConfigured() bool {
+	return strings.TrimSpace(c.AttachmentsS3Endpoint) != ""
+}
+
+// validateAttachmentConfig checks the S3 settings. An empty endpoint disables
+// attachment storage and ignores the remaining values; a configured endpoint
+// requires a bucket and credentials.
+func validateAttachmentConfig(c *Config) error {
+	if c.AttachmentsMaxBytes <= 0 {
+		c.AttachmentsMaxBytes = defaultAttachmentsMaxBytes
+	}
+	if c.AttachmentsMaxBytes > maxAttachmentsMaxBytes {
+		return fmt.Errorf("ATTACHMENTS_MAX_BYTES must be <= %d (platform download limit)", maxAttachmentsMaxBytes)
+	}
+	if c.AttachmentsInlineMaxBytes <= 0 {
+		c.AttachmentsInlineMaxBytes = defaultAttachmentsInlineMaxBytes
+	}
+	if c.AttachmentsInlineTotalSize <= 0 {
+		c.AttachmentsInlineTotalSize = defaultAttachmentsInlineTotalBytes
+	}
+	if c.AttachmentsInlineMaxBytes > c.AttachmentsInlineTotalSize {
+		c.AttachmentsInlineMaxBytes = c.AttachmentsInlineTotalSize
+	}
+	if !c.AttachmentsConfigured() {
+		return nil
+	}
+	if !strings.HasPrefix(strings.ToLower(c.AttachmentsS3Endpoint), "http://") &&
+		!strings.HasPrefix(strings.ToLower(c.AttachmentsS3Endpoint), "https://") {
+		return fmt.Errorf("ATTACHMENTS_S3_ENDPOINT must be an http:// or https:// URL")
+	}
+	if strings.TrimSpace(c.AttachmentsS3Bucket) == "" {
+		return fmt.Errorf("ATTACHMENTS_S3_BUCKET is required when ATTACHMENTS_S3_ENDPOINT is set")
+	}
+	if strings.TrimSpace(c.AttachmentsS3AccessKey) == "" || strings.TrimSpace(c.AttachmentsS3SecretKey) == "" {
+		return fmt.Errorf("ATTACHMENTS_S3_ACCESS_KEY and ATTACHMENTS_S3_SECRET_KEY are required when ATTACHMENTS_S3_ENDPOINT is set")
+	}
+	if strings.TrimSpace(c.AttachmentsS3Region) == "" {
+		c.AttachmentsS3Region = "us-east-1"
+	}
+	return nil
+}
+
 func get(key, def string) string {
 	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
 		return v
@@ -221,6 +303,32 @@ func getDuration(key string, def time.Duration) time.Duration {
 		return def
 	}
 	return d
+}
+
+// getBytes parses a positive byte count. Plain integers are bytes; a K/M/G
+// suffix multiplies by 1024. Invalid or non-positive values fall back to def.
+func getBytes(key string, def int64) int64 {
+	v := strings.TrimSpace(strings.ToLower(os.Getenv(key)))
+	if v == "" {
+		return def
+	}
+	mult := int64(1)
+	switch {
+	case strings.HasSuffix(v, "g"):
+		mult = 1 << 30
+		v = strings.TrimSuffix(v, "g")
+	case strings.HasSuffix(v, "m"):
+		mult = 1 << 20
+		v = strings.TrimSuffix(v, "m")
+	case strings.HasSuffix(v, "k"):
+		mult = 1 << 10
+		v = strings.TrimSuffix(v, "k")
+	}
+	n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+	if err != nil || n <= 0 {
+		return def
+	}
+	return n * mult
 }
 
 func splitList(v string) []string {
