@@ -30,6 +30,15 @@ const (
 	invalidTenantTokenCode = 99991663
 )
 
+func isInvalidTokenCode(code int) bool {
+	switch code {
+	case 99991661, 99991663, 99991664, 99991665:
+		return true
+	default:
+		return false
+	}
+}
+
 // DownloadedResource is one streaming message resource from the Lark API.
 type DownloadedResource struct {
 	Body io.ReadCloser
@@ -209,7 +218,7 @@ func (d *defaultResourceDownloader) DownloadResource(ctx context.Context, rt *Ap
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxResourceErrorBody))
 		_ = resp.Body.Close()
 		code, msg := parseLarkError(raw)
-		if attempt == 0 && code == invalidTenantTokenCode {
+		if attempt == 0 && isInvalidTokenCode(code) {
 			d.invalidateToken(key)
 			continue
 		}

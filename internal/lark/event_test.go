@@ -461,7 +461,7 @@ func TestParseMessageContentMedia(t *testing.T) {
 
 func TestParsePostContentAttachments(t *testing.T) {
 	// Embedded img + media elements, plus top-level files with a folder.
-	raw := `{"title":"见附件","content":[[{"tag":"text","text":"看这个"}],[{"tag":"img","image_key":"img_1"}],[{"tag":"media","file_key":"file_v","image_key":"img_cover"}]],"files":[{"key":"file_f1","is_folder":false,"file_name":"a.pdf"},{"key":"file_dir","is_folder":true,"file_name":"dir"}]}`
+	raw := `{"title":"见附件","content":[[{"tag":"text","text":"看这个"}],[{"tag":"img","image_key":"img_1"}],[{"tag":"media","file_key":"file_v","image_key":"img_cover"}]],"files":[{"file_key":"file_f1","is_folder":false,"file_name":"a.pdf"},{"file_key":"file_dir","is_folder":true,"file_name":"dir"}]}`
 	text, atts := parsePostContent(raw)
 	if text != "见附件\n看这个" {
 		t.Errorf("text = %q", text)
@@ -495,17 +495,17 @@ func TestParsePostContentImageOnlyAndLocales(t *testing.T) {
 
 	localized := `{"zh_cn":{"content":[[{"tag":"img","image_key":"img_zh"}]]},"en_us":{"content":[[{"tag":"text","text":"english"}],[{"tag":"img","image_key":"img_en"}]]}}`
 	text, atts = parsePostContent(localized)
-	if text != "english" || len(atts) != 1 || atts[0].FileKey != "img_en" {
+	if text != "english" || len(atts) != 2 || atts[0].FileKey != "img_zh" || atts[1].FileKey != "img_en" {
 		t.Fatalf("localized = text %q atts %+v", text, atts)
 	}
 	imageOnlyLocales := `{"zh_cn":{"content":[[{"tag":"img","image_key":"img_zh"}]]},"en_us":{"content":[[{"tag":"img","image_key":"img_en"}]]}}`
 	text, atts = parsePostContent(imageOnlyLocales)
-	if text != "" || len(atts) != 1 || atts[0].FileKey != "img_zh" {
+	if text != "" || len(atts) != 2 || atts[0].FileKey != "img_zh" || atts[1].FileKey != "img_en" {
 		t.Fatalf("image-only locales = text %q atts %+v", text, atts)
 	}
 
 	// content_v2 carries markdown text and files; content is empty.
-	v2 := `{"content":[[{"tag":"img","image_key":"img_1"}]],"content_v2":[[{"tag":"md","text":"**hello**"}],[{"tag":"img","image_key":"img_2"}]],"files":[{"key":"file_1"}]}`
+	v2 := `{"content":[[{"tag":"img","image_key":"img_1"}]],"content_v2":[[{"tag":"md","text":"**hello**"}],[{"tag":"img","image_key":"img_2"}]],"files":[{"file_key":"file_1"}]}`
 	text, atts = parsePostContent(v2)
 	if text != "**hello**" {
 		t.Errorf("v2 text = %q", text)
@@ -584,5 +584,35 @@ func TestParseEventImageAttachments(t *testing.T) {
 	}
 	if msg.Text != "" {
 		t.Errorf("text = %q", msg.Text)
+	}
+}
+
+func TestParsePostContentFilesFieldAndFolderWithoutKey(t *testing.T) {
+	// Real Feishu payload uses file_key; legacy key remains accepted.
+	raw := `{"content":[[{"tag":"text","text":"hi"}]],"files":[{"file_key":"file_new","file_name":"new.pdf"},{"key":"file_old","file_name":"old.pdf"},{"is_folder":true,"file_name":"shared"},{"file_key":"file_new","file_name":"dup.pdf"}]}`
+	_, atts := parsePostContent(raw)
+	want := []InboundAttachment{
+		{FileKey: "file_new", ResourceType: "file", Kind: "file", Name: "new.pdf"},
+		{FileKey: "file_old", ResourceType: "file", Kind: "file", Name: "old.pdf"},
+		{ResourceType: "file", Kind: "file", Name: "shared", IsFolder: true},
+	}
+	if len(atts) != len(want) {
+		t.Fatalf("atts = %+v", atts)
+	}
+	for i := range want {
+		if atts[i] != want[i] {
+			t.Errorf("att[%d] = %+v, want %+v", i, atts[i], want[i])
+		}
+	}
+}
+
+func TestParsePostContentMergesAttachmentsAcrossLocales(t *testing.T) {
+	raw := `{"zh_cn":{"content":[[{"tag":"text","text":"中文"}]],"files":[{"file_key":"file_zh"}]},"en_us":{"content":[[{"tag":"text","text":"english"}],[{"tag":"img","image_key":"img_en"}]],"files":[{"file_key":"file_en"}]}}`
+	text, atts := parsePostContent(raw)
+	if text != "中文" {
+		t.Errorf("text = %q", text)
+	}
+	if len(atts) != 3 || atts[0].FileKey != "file_zh" || atts[1].FileKey != "img_en" || atts[2].FileKey != "file_en" {
+		t.Fatalf("merged atts = %+v", atts)
 	}
 }

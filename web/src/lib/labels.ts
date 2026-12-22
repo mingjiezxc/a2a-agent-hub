@@ -238,6 +238,7 @@ export const AUDIT_ACTION_OPTIONS = [
   { value: 'mcp.tool.call', label: 'MCP 工具调用' },
   { value: 'lark.bot.message', label: '飞书机器人消息' },
   { value: 'lark.card.error', label: '飞书卡片错误' },
+  { value: 'lark.attachment.save', label: '飞书附件保存' },
 ] as const
 
 const AUDIT_ACTION_LABELS = new Map<string, string>(

@@ -51,8 +51,11 @@ type AgentAccess interface {
 // for inline A2A delivery (implemented by attachments.Service). A nil
 // dependency keeps the text-only behavior.
 type AttachmentService interface {
-	AttachToMessage(ctx context.Context, ids []string, conversationID, messageID string) error
-	Read(ctx context.Context, att domain.Attachment, maxBytes int64) ([]byte, error)
+	// AttachToMessage links attachments owned by userID to the message.
+	AttachToMessage(ctx context.Context, userID string, ids []string, conversationID, messageID string) error
+	// Read returns at most maxBytes of one attachment owned by userID; an
+	// attachment owned by someone else is reported as not found.
+	Read(ctx context.Context, userID string, att domain.Attachment, maxBytes int64) ([]byte, error)
 }
 
 // Deps are the chat service collaborators.
@@ -573,7 +576,7 @@ func (s *Service) begin(ctx context.Context, in turn.Input) (*turnState, error) 
 				ids = append(ids, id)
 			}
 		}
-		if err := s.attachments.AttachToMessage(writeCtx, ids, conversation.ID, userMsg.ID); err != nil {
+		if err := s.attachments.AttachToMessage(writeCtx, in.UserID, ids, conversation.ID, userMsg.ID); err != nil {
 			// The attachment bytes are already stored; a failed link only
 			// loses the message association, so the turn proceeds.
 			slog.Warn("chat: link attachments to message failed",
@@ -803,7 +806,7 @@ func (s *Service) execute(st *turnState, sink turn.Sink) (res turn.Result, err e
 			return s.fail(st, sink, apperr.Invalid(err.Error()))
 		}
 	} else {
-		attachments := s.buildA2AAttachments(execCtx, st.input.Attachments)
+		attachments := s.buildA2AAttachments(execCtx, st.input.UserID, st.input.Attachments)
 		msg = a2a.NewUserMessageWithAttachments(st.input.Text, st.running.contextID, st.running.taskID, meta, attachments)
 	}
 	tracked := instrumentSink(sink, s.tracer, st.input.UserID, st.agent.ID, st.running.setTask)

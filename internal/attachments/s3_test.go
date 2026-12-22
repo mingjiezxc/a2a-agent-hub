@@ -170,6 +170,51 @@ func TestS3StoreSurfacesErrors(t *testing.T) {
 	}
 }
 
+func TestS3StoreEndpointWithPathPrefix(t *testing.T) {
+	fake, srv := newS3Fake(t)
+	store, err := NewS3Store(S3Options{
+		Endpoint: srv.URL + "/s3prefix", Region: "us-east-1", AccessKey: "AK", SecretKey: "SK",
+		Now: func() time.Time { return time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC) },
+	})
+	if err != nil {
+		t.Fatalf("NewS3Store: %v", err)
+	}
+	payload := []byte("prefix bytes")
+	if err := store.Put(context.Background(), "bkt", "k/x.txt", strings.NewReader(string(payload)), int64(len(payload)), emptyPayloadSHA256, "text/plain"); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	fake.mu.Lock()
+	req := fake.requests[0]
+	fake.mu.Unlock()
+	if req.Path != "/s3prefix/bkt/k/x.txt" {
+		t.Fatalf("wire path = %q, want /s3prefix/bkt/k/x.txt", req.Path)
+	}
+	if !strings.Contains(req.Auth, "Signature=") {
+		t.Fatalf("missing signature: %q", req.Auth)
+	}
+}
+
+func TestS3StorePutZeroBytesUsesExplicitLength(t *testing.T) {
+	var gotLen int64 = -1
+	var gotChunked bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotLen = r.ContentLength
+		gotChunked = len(r.TransferEncoding) > 0
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	store, err := NewS3Store(S3Options{Endpoint: srv.URL, AccessKey: "AK", SecretKey: "SK"})
+	if err != nil {
+		t.Fatalf("NewS3Store: %v", err)
+	}
+	if err := store.Put(context.Background(), "b", "empty", strings.NewReader(""), 0, emptyPayloadSHA256, "text/plain"); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	if gotLen != 0 || gotChunked {
+		t.Fatalf("content-length=%d chunked=%v, want 0 / false", gotLen, gotChunked)
+	}
+}
+
 func TestNewS3StoreRejectsBadEndpoint(t *testing.T) {
 	if _, err := NewS3Store(S3Options{Endpoint: "ftp://x"}); err == nil {
 		t.Fatal("accepted non-http endpoint")

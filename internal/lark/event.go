@@ -209,11 +209,20 @@ type postDocument struct {
 }
 
 // postFile is one entry of the top-level attachment zone a post carries when
-// files were sent with a caption or several at once.
+// files were sent with a caption or several at once. Feishu delivers the
+// identifier as file_key; key is accepted as a legacy alias.
 type postFile struct {
-	FileKey  string `json:"key"`
+	FileKey  string `json:"file_key"`
+	Key      string `json:"key"`
 	IsFolder bool   `json:"is_folder"`
 	FileName string `json:"file_name"`
+}
+
+func (f postFile) identifier() string {
+	if key := strings.TrimSpace(f.FileKey); key != "" {
+		return key
+	}
+	return strings.TrimSpace(f.Key)
 }
 
 // extractPostText flattens a Feishu rich-text post body. The payload is either
@@ -264,23 +273,18 @@ func parsePostContent(content string) (string, []InboundAttachment) {
 		}
 		return keys[i] < keys[j]
 	})
-	// Prefer the first locale that yields text (zh_cn / en_us first), then the
-	// first locale that yields only resources so image-only posts keep their
-	// attachments.
+	// Text comes from the first locale that yields any (zh_cn / en_us first);
+	// attachments are merged across all locales so a text-only zh_cn body
+	// cannot hide files that only another locale carries.
+	var text string
+	var atts []InboundAttachment
 	for _, key := range keys {
-		text := renderPostDocument(locales[key])
-		atts := dedupeAttachments(collectPostAttachments(locales[key], false))
-		if text != "" {
-			return text, atts
+		if text == "" {
+			text = renderPostDocument(locales[key])
 		}
+		atts = append(atts, collectPostAttachments(locales[key], false)...)
 	}
-	for _, key := range keys {
-		atts := dedupeAttachments(collectPostAttachments(locales[key], false))
-		if len(atts) > 0 {
-			return "", atts
-		}
-	}
-	return "", nil
+	return text, dedupeAttachments(atts)
 }
 
 // collectPostAttachments gathers media nodes (from content and content_v2)
@@ -311,8 +315,8 @@ func collectPostAttachments(doc postDocument, _ bool) []InboundAttachment {
 		}
 	}
 	for _, f := range doc.Files {
-		key := strings.TrimSpace(f.FileKey)
-		if key == "" {
+		key := f.identifier()
+		if key == "" && !f.IsFolder {
 			continue
 		}
 		out = append(out, InboundAttachment{

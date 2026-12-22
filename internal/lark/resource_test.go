@@ -46,16 +46,20 @@ func newResourceFakeServer(t *testing.T) *resourceFakeServer {
 		f.downloads = append(f.downloads, r.PathValue("messageID")+":"+r.PathValue("fileKey")+":"+r.URL.Query().Get("type")+":"+r.Header.Get("Authorization"))
 		errCode, errMsg := f.errCode, f.errMsg
 		failFirst := f.failFirst && !f.firstFailed
+		failCode := errCode
+		if failCode == 0 {
+			failCode = 99991663
+		}
 		if failFirst {
 			f.firstFailed = true
 		}
 		f.mu.Unlock()
 		if failFirst {
 			w.WriteHeader(http.StatusUnauthorized)
-			writeJSONBody(w, map[string]any{"code": 99991663, "msg": "invalid tenant token"})
+			writeJSONBody(w, map[string]any{"code": failCode, "msg": "invalid tenant token"})
 			return
 		}
-		if errCode != 0 {
+		if errCode != 0 && !f.failFirst {
 			w.WriteHeader(http.StatusBadRequest)
 			writeJSONBody(w, map[string]any{"code": errCode, "msg": errMsg})
 			return
@@ -139,6 +143,24 @@ func TestDefaultResourceDownloaderRetriesInvalidToken(t *testing.T) {
 	}
 	if srv.tokens != 2 {
 		t.Fatalf("tokens minted = %d, want 2 after invalidation", srv.tokens)
+	}
+}
+
+func TestDefaultResourceDownloaderRetriesAlternateInvalidTokenCode(t *testing.T) {
+	srv := newResourceFakeServer(t)
+	srv.failFirst = true
+	srv.errCode = 99991661
+	srv.errMsg = "invalid tenant token"
+	client, _ := newSDKClient("cli_test", "test-secret", srv.URL, 0)
+	rt := &AppRuntime{App: domain.LarkApp{AppID: "cli_test"}, Client: client, Secret: "test-secret", OpenBaseURL: srv.URL}
+	d := newDefaultResourceDownloader()
+	res, err := d.DownloadResource(context.Background(), rt, "om_1", "file_1", "file")
+	if err != nil {
+		t.Fatalf("DownloadResource: %v", err)
+	}
+	_ = res.Body.Close()
+	if len(srv.downloads) != 2 {
+		t.Fatalf("download attempts = %d, want 2", len(srv.downloads))
 	}
 }
 

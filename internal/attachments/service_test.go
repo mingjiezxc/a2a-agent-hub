@@ -194,12 +194,16 @@ func TestReadEnforcesLimit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Save: %v", err)
 	}
-	buf, err := svc.Read(context.Background(), att, 20)
+	buf, err := svc.Read(context.Background(), user.ID, att, 20)
 	if err != nil || string(buf) != "0123456789" {
 		t.Fatalf("Read = %q, %v", buf, err)
 	}
-	if _, err := svc.Read(context.Background(), att, 4); !errors.Is(err, ErrTooLarge) {
+	if _, err := svc.Read(context.Background(), user.ID, att, 4); !errors.Is(err, ErrTooLarge) {
 		t.Fatalf("Read oversize err = %v", err)
+	}
+	other := testutil.SeedUser(t, sqlDB, domain.RoleMember)
+	if _, err := svc.Read(context.Background(), other.ID, att, 20); err == nil {
+		t.Fatal("another user could read the attachment")
 	}
 }
 
@@ -300,6 +304,22 @@ func TestDownloadHandlerServesImagesInlineOnlyForSafeTypes(t *testing.T) {
 	}
 }
 
+func TestContentDispositionEscapesRFC5987(t *testing.T) {
+	got := contentDisposition("attachment", "a b;%中文:!@=.txt")
+	if !strings.HasPrefix(got, "attachment; filename=") || !strings.Contains(got, "filename*=UTF-8''") {
+		t.Fatalf("contentDisposition = %q", got)
+	}
+	star := got[strings.Index(got, "filename*=UTF-8''"):]
+	for _, bad := range []string{";", " ", ":", "@", "="} {
+		if strings.Contains(star[len("filename*=UTF-8''"):], bad) {
+			t.Errorf("filename* contains unescaped %q: %q", bad, star)
+		}
+	}
+	if !strings.Contains(got, "%E4%B8%AD%E6%96%87") {
+		t.Errorf("filename* missing UTF-8 encoding: %q", got)
+	}
+}
+
 func TestAttachToMessage(t *testing.T) {
 	sqlDB := testutil.NewDB(t)
 	seedLarkApp(t, sqlDB, "la_1")
@@ -327,7 +347,7 @@ func TestAttachToMessage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Save: %v", err)
 	}
-	if err := svc.AttachToMessage(context.Background(), []string{att.ID}, "cv_1", "msg_1"); err != nil {
+	if err := svc.AttachToMessage(context.Background(), user.ID, []string{att.ID}, "cv_1", "msg_1"); err != nil {
 		t.Fatalf("AttachToMessage: %v", err)
 	}
 	loaded, err := svc.Get(context.Background(), user.ID, false, att.ID)

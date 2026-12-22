@@ -86,26 +86,45 @@ func NewS3Store(o S3Options) (*S3Store, error) {
 	}, nil
 }
 
-// objectURL builds the path-style URL for bucket/key.
-func (s *S3Store) objectURL(bucket, key string, query url.Values) string {
-	base := strings.TrimRight(s.endpoint.String(), "/")
-	var b strings.Builder
-	b.WriteString(base)
-	b.WriteString("/")
-	b.WriteString(awsEscape(s.endpoint.Path))
-	if s.endpoint.Path != "" {
-		b.WriteString("/")
+// objectURL builds the path-style URL for bucket/key. The endpoint path (if
+// any) is preserved as a prefix; RawPath carries the AWS percent-encoding so
+// the wire path and the SigV4 canonical URI are byte-identical.
+func (s *S3Store) objectURL(bucket, key string, query url.Values) *url.URL {
+	prefix := strings.Trim(s.endpoint.Path, "/")
+	segments := make([]string, 0, 4)
+	if prefix != "" {
+		segments = append(segments, awsEscapePath(prefix))
 	}
-	b.WriteString(awsEscape(bucket))
+	segments = append(segments, awsEscape(bucket))
 	if key != "" {
-		b.WriteString("/")
-		b.WriteString(awsEscapePath(key))
+		segments = append(segments, awsEscapePath(key))
 	}
-	if len(query) > 0 {
-		b.WriteString("?")
-		b.WriteString(canonicalQuery(query))
+	rawPath := "/" + strings.Join(segments, "/")
+	decoded := "/" + strings.Join(append(append([]string{}, prefixComponents(prefix)...), bucket), "/")
+	if key != "" {
+		decoded += "/" + key
 	}
-	return b.String()
+	out := &url.URL{
+		Scheme:   s.endpoint.Scheme,
+		Host:     s.endpoint.Host,
+		Path:     decoded,
+		RawPath:  rawPath,
+		RawQuery: canonicalQuery(query),
+	}
+	if out.RawPath == "" || out.EscapedPath() != rawPath {
+		// Fall back to the decoded path when RawPath is not a valid encoding of
+		// Path; Go will then encode it consistently for the wire.
+		out.Path = decoded
+		out.RawPath = ""
+	}
+	return out
+}
+
+func prefixComponents(prefix string) []string {
+	if prefix == "" {
+		return nil
+	}
+	return strings.Split(prefix, "/")
 }
 
 // Put uploads one object with a signed request. body must yield exactly size
@@ -117,12 +136,17 @@ func (s *S3Store) Put(ctx context.Context, bucket, key string, body io.Reader, s
 	if sha256Hex == "" {
 		sha256Hex = emptyPayloadSHA256
 	}
-	target := s.objectURL(bucket, key, nil)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPut, target, body)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, s.objectURL(bucket, key, nil).String(), body)
 	if err != nil {
 		return fmt.Errorf("attachments: build put request: %w", err)
 	}
 	if size >= 0 {
+		if size == 0 {
+			// A zero-length body must not become chunked Transfer-Encoding;
+			// S3-compatible stores expect an explicit empty payload.
+			req.Body = http.NoBody
+			req.GetBody = func() (io.ReadCloser, error) { return http.NoBody, nil }
+		}
 		req.ContentLength = size
 	}
 	if contentType != "" {
@@ -144,8 +168,7 @@ func (s *S3Store) Put(ctx context.Context, bucket, key string, body io.Reader, s
 
 // Open streams one object.
 func (s *S3Store) Open(ctx context.Context, bucket, key string) (io.ReadCloser, error) {
-	target := s.objectURL(bucket, key, nil)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.objectURL(bucket, key, nil).String(), nil)
 	if err != nil {
 		return nil, fmt.Errorf("attachments: build get request: %w", err)
 	}
@@ -164,8 +187,7 @@ func (s *S3Store) Open(ctx context.Context, bucket, key string) (io.ReadCloser, 
 
 // Delete removes one object. A missing object is not an error.
 func (s *S3Store) Delete(ctx context.Context, bucket, key string) error {
-	target := s.objectURL(bucket, key, nil)
-	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, target, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, s.objectURL(bucket, key, nil).String(), nil)
 	if err != nil {
 		return fmt.Errorf("attachments: build delete request: %w", err)
 	}
@@ -198,10 +220,8 @@ func (s *S3Store) sign(req *http.Request, payloadHash string, now time.Time) {
 		"x-amz-date:" + amzDate + "\n"
 	signedHeaders := "host;x-amz-content-sha256;x-amz-date"
 
-	canonicalURI := ""
-	if trimmed := strings.TrimPrefix(req.URL.Path, "/"); trimmed != "" {
-		canonicalURI = "/" + awsEscapePath(trimmed)
-	} else {
+	canonicalURI := req.URL.EscapedPath()
+	if canonicalURI == "" {
 		canonicalURI = "/"
 	}
 	canonicalQuery := canonicalizeURLQuery(req.URL.Query())

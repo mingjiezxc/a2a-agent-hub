@@ -3,8 +3,8 @@ package attachments
 import (
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
-	"net/url"
 	"strings"
 
 	"github.com/mingjiezxc/a2a-agent-hub/internal/apperr"
@@ -70,7 +70,14 @@ func (s *Service) handleContent(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Length", fmt.Sprintf("%d", att.SizeBytes))
 	}
 	w.WriteHeader(http.StatusOK)
-	_, _ = io.Copy(w, body)
+	written, copyErr := io.Copy(w, body)
+	if copyErr != nil {
+		slog.Warn("attachments: download stream interrupted",
+			"attachment_id", att.ID, "written", written, "error", copyErr)
+	} else if att.SizeBytes > 0 && written != att.SizeBytes {
+		slog.Warn("attachments: stored object size differs from metadata",
+			"attachment_id", att.ID, "written", written, "metadata_size", att.SizeBytes)
+	}
 }
 
 // contentDisposition renders an ASCII fallback plus an RFC 5987 UTF-8 name.
@@ -88,5 +95,21 @@ func contentDisposition(kind, name string) string {
 	if ascii == "" {
 		ascii = "attachment"
 	}
-	return fmt.Sprintf("%s; filename=%q; filename*=UTF-8''%s", kind, ascii, url.PathEscape(name))
+	return fmt.Sprintf("%s; filename=%q; filename*=UTF-8''%s", kind, ascii, rfc5987Escape(name))
+}
+
+// rfc5987Escape encodes a file name for the filename* parameter with the
+// RFC 5987 attr-char set (only ALPHA / DIGIT and !#$&+-.^_`|~ stay literal).
+func rfc5987Escape(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+			strings.IndexByte("!#$&+-.^_`|~", c) >= 0 {
+			b.WriteByte(c)
+			continue
+		}
+		fmt.Fprintf(&b, "%%%02X", c)
+	}
+	return b.String()
 }

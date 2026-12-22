@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/mingjiezxc/a2a-agent-hub/internal/domain"
 )
@@ -76,10 +77,12 @@ func (r *AttachmentRepo) GetAttachment(ctx context.Context, id string) (domain.A
 // GetAttachmentByLarkKey loads an attachment previously saved for one Lark
 // message resource, or ErrAttachmentNotFound.
 func (r *AttachmentRepo) GetAttachmentByLarkKey(ctx context.Context, larkAppID, larkMessageID, larkFileKey string) (domain.Attachment, error) {
+	// COALESCE keeps the lookup working when lark_app_id is NULL (the FK's
+	// ON DELETE SET NULL) instead of comparing NULL with = and never matching.
 	out, err := scanAttachment(r.db.QueryRowContext(ctx, `SELECT `+attachmentColumns+`
 		FROM attachments
-		WHERE lark_app_id = ? AND lark_message_id = ? AND lark_file_key = ?`,
-		nullableString(larkAppID), larkMessageID, larkFileKey))
+		WHERE COALESCE(lark_app_id, '') = ? AND lark_message_id = ? AND lark_file_key = ?`,
+		strings.TrimSpace(larkAppID), larkMessageID, larkFileKey))
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.Attachment{}, ErrAttachmentNotFound
 	}
@@ -89,15 +92,18 @@ func (r *AttachmentRepo) GetAttachmentByLarkKey(ctx context.Context, larkAppID, 
 	return out, nil
 }
 
-// AttachToMessage links attachments to a conversation and user message.
-func (r *AttachmentRepo) AttachToMessage(ctx context.Context, ids []string, conversationID, messageID string) error {
+// AttachToMessage links attachments owned by userID to a conversation and
+// user message. IDs owned by another user are silently ignored (0 rows
+// affected) so a caller can never re-parent someone else's attachment.
+func (r *AttachmentRepo) AttachToMessage(ctx context.Context, userID string, ids []string, conversationID, messageID string) error {
 	if len(ids) == 0 {
 		return nil
 	}
 	for _, id := range ids {
 		if _, err := r.db.ExecContext(ctx, `UPDATE attachments
 			SET conversation_id = ?, message_id = ?
-			WHERE id = ?`, nullableString(conversationID), nullableString(messageID), id); err != nil {
+			WHERE id = ? AND user_id = ?`,
+			nullableString(conversationID), nullableString(messageID), id, userID); err != nil {
 			return fmt.Errorf("attach %s to message: %w", id, err)
 		}
 	}

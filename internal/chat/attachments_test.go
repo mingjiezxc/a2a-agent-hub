@@ -23,22 +23,23 @@ type fakeAttachmentService struct {
 }
 
 type linkedAttachment struct {
+	userID         string
 	ids            []string
 	conversationID string
 	messageID      string
 }
 
-func (f *fakeAttachmentService) AttachToMessage(_ context.Context, ids []string, conversationID, messageID string) error {
+func (f *fakeAttachmentService) AttachToMessage(_ context.Context, userID string, ids []string, conversationID, messageID string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.attachErr != nil {
 		return f.attachErr
 	}
-	f.linked = append(f.linked, linkedAttachment{ids: append([]string(nil), ids...), conversationID: conversationID, messageID: messageID})
+	f.linked = append(f.linked, linkedAttachment{userID: userID, ids: append([]string(nil), ids...), conversationID: conversationID, messageID: messageID})
 	return nil
 }
 
-func (f *fakeAttachmentService) Read(_ context.Context, att domain.Attachment, _ int64) ([]byte, error) {
+func (f *fakeAttachmentService) Read(_ context.Context, _ string, att domain.Attachment, _ int64) ([]byte, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.reads = append(f.reads, att.ID)

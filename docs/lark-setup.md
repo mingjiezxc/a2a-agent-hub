@@ -108,14 +108,17 @@ as a normal message — the bot parses text commands.
   as metadata and description only. The bot replies with a clear error when
   storage is not configured or when every attachment of an attachment-only
   message fails; a text-plus-attachment message still runs with a
-  "未能保存的附件" note. Limits: 10 attachments per message; one saved file may
-  be at most `ATTACHMENTS_MAX_BYTES` (default 50 MiB; the platform caps an
-  unsplit download at 100 MB). Not supported: stickers, folders (reported with
-  a clear note), sub-messages of merged-forward messages and resources embedded
-  in cards (the platform refuses these downloads). Attachments on slash
-  commands (`/help`, ...) are not saved. Downloading needs no extra scope
-  beyond the existing `im:message` (or `im:message:readonly` /
-  `im:message.history:readonly`) and the bot must still be in the chat.
+  "未能保存的附件" note. Limits: 10 attachments per message (folders are reported
+  first and do not consume a slot); one saved file may be at most
+  `ATTACHMENTS_MAX_BYTES` (default 50 MiB; the platform caps an unsplit
+  download at 100 MB). Not supported: stickers; folders (reported with a clear
+  note, including entries inside a `post` `files` array); sub-messages of
+  merged-forward messages and resources embedded in cards (the platform refuses
+  these downloads). Attachments on slash commands (`/help`, ...) are not saved.
+  Downloading needs no extra scope beyond the existing `im:message` (or
+  `im:message:readonly` / `im:message.history:readonly`) and the bot must
+  still be in the chat. A standalone `folder` message type is not subscribed at
+  this time; folder entries sent inside a `post` are handled as above.
 - Every reply is an interactive CardKit card. Turn cards keep the agent header,
   a **collapsed** `思考与工具` panel above the streamed answer, and a footer with
   state, duration, tokens, trace id and a web-console link.

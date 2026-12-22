@@ -137,6 +137,9 @@ func (s *Service) Save(ctx context.Context, in SaveInput) (domain.Attachment, er
 		maxBytes = s.cfg.AttachmentsMaxBytes
 	}
 	if existing, err := s.repo.GetAttachmentByLarkKey(ctx, in.LarkAppID, in.LarkMessageID, in.LarkFileKey); err == nil {
+		if existing.UserID != in.UserID {
+			return domain.Attachment{}, apperr.Conflict("该飞书资源已被其他用户保存")
+		}
 		return existing, nil
 	} else if !errors.Is(err, db.ErrAttachmentNotFound) {
 		return domain.Attachment{}, apperr.Internal(err)
@@ -206,7 +209,7 @@ func (s *Service) Save(ctx context.Context, in SaveInput) (domain.Attachment, er
 		_ = s.store.Delete(context.WithoutCancel(ctx), bucket, key)
 		if db.IsUniqueViolation(err) {
 			// A concurrent delivery stored the same Lark resource first.
-			if existing, gerr := s.repo.GetAttachmentByLarkKey(ctx, in.LarkAppID, in.LarkMessageID, in.LarkFileKey); gerr == nil {
+			if existing, gerr := s.repo.GetAttachmentByLarkKey(ctx, in.LarkAppID, in.LarkMessageID, in.LarkFileKey); gerr == nil && existing.UserID == in.UserID {
 				return existing, nil
 			}
 		}
@@ -263,16 +266,22 @@ func (s *Service) Open(ctx context.Context, att domain.Attachment) (io.ReadClose
 	return body, nil
 }
 
-// Read loads at most maxBytes of one attachment into memory. A larger
-// attachment (or a read failure) returns ErrTooLarge / an error so callers
-// can fall back to metadata-only delivery.
-func (s *Service) Read(ctx context.Context, att domain.Attachment, maxBytes int64) ([]byte, error) {
+// Read loads at most maxBytes of one attachment owned by userID into memory.
+// A larger attachment (or a read failure) returns ErrTooLarge / an error so
+// callers can fall back to metadata-only delivery. Ownership is re-checked
+// here so a forged attachment descriptor can never read another user's file.
+func (s *Service) Read(ctx context.Context, userID string, att domain.Attachment, maxBytes int64) ([]byte, error) {
 	if maxBytes <= 0 {
 		maxBytes = s.cfg.AttachmentsInlineMaxBytes
 	}
 	if att.SizeBytes > maxBytes {
 		return nil, ErrTooLarge
 	}
+	row, err := s.Get(ctx, userID, false, att.ID)
+	if err != nil {
+		return nil, err
+	}
+	att = row
 	body, err := s.Open(ctx, att)
 	if err != nil {
 		return nil, err
@@ -288,12 +297,13 @@ func (s *Service) Read(ctx context.Context, att domain.Attachment, maxBytes int6
 	return buf, nil
 }
 
-// AttachToMessage links saved attachments to a conversation and message.
-func (s *Service) AttachToMessage(ctx context.Context, ids []string, conversationID, messageID string) error {
+// AttachToMessage links saved attachments owned by userID to a conversation
+// and message.
+func (s *Service) AttachToMessage(ctx context.Context, userID string, ids []string, conversationID, messageID string) error {
 	if s == nil || s.repo == nil || len(ids) == 0 {
 		return nil
 	}
-	if err := s.repo.AttachToMessage(ctx, ids, conversationID, messageID); err != nil {
+	if err := s.repo.AttachToMessage(ctx, userID, ids, conversationID, messageID); err != nil {
 		return apperr.Internal(err)
 	}
 	return nil

@@ -17,7 +17,7 @@ const attachmentReadTimeout = 15 * time.Second
 // attachments. Small files are read into memory and inlined; larger files (or
 // files over the per-message budget, or read failures) are delivered as
 // metadata only so the turn still knows about them.
-func (s *Service) buildA2AAttachments(ctx context.Context, atts []turn.Attachment) []a2a.MessageAttachment {
+func (s *Service) buildA2AAttachments(ctx context.Context, userID string, atts []turn.Attachment) []a2a.MessageAttachment {
 	if len(atts) == 0 {
 		return nil
 	}
@@ -38,7 +38,7 @@ func (s *Service) buildA2AAttachments(ctx context.Context, atts []turn.Attachmen
 		if s.attachments != nil && att.ID != "" && att.SizeBytes > 0 &&
 			att.SizeBytes <= s.inlineMaxBytes && used+att.SizeBytes <= s.inlineTotalBytes {
 			readCtx, cancel := context.WithTimeout(ctx, attachmentReadTimeout)
-			data, err := s.attachments.Read(readCtx, domain.Attachment{
+			data, err := s.attachments.Read(readCtx, userID, domain.Attachment{
 				ID: att.ID, Bucket: att.Bucket, ObjectKey: att.ObjectKey, SizeBytes: att.SizeBytes,
 			}, s.inlineMaxBytes)
 			cancel()

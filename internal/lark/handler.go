@@ -765,11 +765,25 @@ func (h *Handler) unregister(key string, token uint64) {
 
 func (h *Handler) runTurn(ctx context.Context, rt *AppRuntime, msg InboundMessage, user domain.User, text string) error {
 	text = strings.TrimSpace(text)
-	var saved []domain.Attachment
-	if len(msg.Attachments) > 0 {
-		if h.opts.Attachments == nil {
-			return h.reply(ctx, rt, msg, "附件保存功能未启用，请联系管理员配置存储。")
+	hasAttachments := len(msg.Attachments) > 0
+	if hasAttachments && h.opts.Attachments == nil {
+		return h.reply(ctx, rt, msg, "附件保存功能未启用，请联系管理员配置存储。")
+	}
+	if text == "" {
+		if !hasAttachments {
+			return nil
 		}
+	}
+	// Resolve the routed agent and its access before downloading or storing
+	// anything: an unauthorized or unbound user must not be able to write
+	// attachments into the object store.
+	agent, err := h.resolveAgent(ctx, rt.App, msg.ChatID, user)
+	if err != nil {
+		_ = h.reply(ctx, rt, msg, agentUnavailableText(err))
+		return err
+	}
+	var saved []domain.Attachment
+	if hasAttachments {
 		originalText := text
 		var failures []attachmentFailure
 		saved, failures = h.saveAttachments(ctx, rt, msg, user)
@@ -786,14 +800,6 @@ func (h *Handler) runTurn(ctx context.Context, rt *AppRuntime, msg InboundMessag
 			}
 			return h.reply(ctx, rt, msg, desc)
 		}
-	}
-	if text == "" {
-		return nil
-	}
-	agent, err := h.resolveAgent(ctx, rt.App, msg.ChatID, user)
-	if err != nil {
-		_ = h.reply(ctx, rt, msg, agentUnavailableText(err))
-		return err
 	}
 	conv, _, err := h.conversation(ctx, rt, user, agent, msg, text)
 	if err != nil {
@@ -831,6 +837,9 @@ type AttachmentSaver interface {
 	Save(ctx context.Context, in attachments.SaveInput) (domain.Attachment, error)
 }
 
+// attachmentsSaveTimeout bounds the whole per-message download+store pass.
+const attachmentsSaveTimeout = 4 * time.Minute
+
 // attachmentFailure is one attachment that could not be saved.
 type attachmentFailure struct {
 	Name   string
@@ -844,28 +853,40 @@ func (h *Handler) saveAttachments(ctx context.Context, rt *AppRuntime, msg Inbou
 	var (
 		saved    []domain.Attachment
 		failures []attachmentFailure
+		workers  []InboundAttachment
 	)
-	atts := msg.Attachments
-	if len(atts) > maxAttachmentsPerMessage {
-		for _, extra := range atts[maxAttachmentsPerMessage:] {
+	// Folders cannot be downloaded; report them first so they never consume a
+	// save slot, then apply the per-message cap to the remaining resources.
+	for _, att := range msg.Attachments {
+		if att.IsFolder {
 			failures = append(failures, attachmentFailure{
-				Name:   attachmentDisplayName(extra),
+				Name:   cleanAttachmentText(attachmentDisplayName(att)),
+				Reason: "文件夹暂不支持下载",
+			})
+			continue
+		}
+		workers = append(workers, att)
+	}
+	if len(workers) > maxAttachmentsPerMessage {
+		for _, extra := range workers[maxAttachmentsPerMessage:] {
+			failures = append(failures, attachmentFailure{
+				Name:   cleanAttachmentText(attachmentDisplayName(extra)),
 				Reason: fmt.Sprintf("单条消息最多保存 %d 个附件，已跳过", maxAttachmentsPerMessage),
 			})
 		}
-		atts = atts[:maxAttachmentsPerMessage]
+		workers = workers[:maxAttachmentsPerMessage]
 	}
-	for _, att := range atts {
-		name := attachmentDisplayName(att)
-		if att.IsFolder {
-			failures = append(failures, attachmentFailure{Name: name, Reason: "文件夹暂不支持下载"})
-			continue
-		}
-		dl, err := h.opts.Resources.DownloadResource(ctx, rt, msg.MessageID, att.FileKey, att.ResourceType)
+	// Bound the whole save pass so a slow upstream cannot hold the message for
+	// (10 × per-download timeout).
+	saveCtx, cancelSave := context.WithTimeout(ctx, attachmentsSaveTimeout)
+	defer cancelSave()
+	for _, att := range workers {
+		name := cleanAttachmentText(attachmentDisplayName(att))
+		dl, err := h.opts.Resources.DownloadResource(saveCtx, rt, msg.MessageID, att.FileKey, att.ResourceType)
 		if err != nil {
 			h.opts.Logger.Warn("lark attachment download failed",
 				"message_id", msg.MessageID, "kind", att.Kind, "err", err)
-			failures = append(failures, attachmentFailure{Name: name, Reason: truncateReason(err.Error())})
+			failures = append(failures, attachmentFailure{Name: name, Reason: cleanAttachmentText(truncateReason(err.Error()))})
 			h.recordAttachmentAudit(ctx, rt, msg, user, att, domain.Attachment{}, err)
 			continue
 		}
@@ -873,7 +894,7 @@ func (h *Handler) saveAttachments(ctx context.Context, rt *AppRuntime, msg Inbou
 		if strings.TrimSpace(displayName) == "" {
 			displayName = att.Name
 		}
-		stored, saveErr := h.opts.Attachments.Save(ctx, attachments.SaveInput{
+		stored, saveErr := h.opts.Attachments.Save(saveCtx, attachments.SaveInput{
 			UserID:        user.ID,
 			Source:        domain.SourceLark,
 			LarkAppID:     rt.App.ID,
@@ -892,7 +913,7 @@ func (h *Handler) saveAttachments(ctx context.Context, rt *AppRuntime, msg Inbou
 		if saveErr != nil {
 			h.opts.Logger.Warn("lark attachment save failed",
 				"message_id", msg.MessageID, "kind", att.Kind, "err", saveErr)
-			failures = append(failures, attachmentFailure{Name: name, Reason: truncateReason(saveErr.Error())})
+			failures = append(failures, attachmentFailure{Name: name, Reason: cleanAttachmentText(truncateReason(saveErr.Error()))})
 			h.recordAttachmentAudit(ctx, rt, msg, user, att, domain.Attachment{}, saveErr)
 			continue
 		}
@@ -900,6 +921,12 @@ func (h *Handler) saveAttachments(ctx context.Context, rt *AppRuntime, msg Inbou
 		h.recordAttachmentAudit(ctx, rt, msg, user, att, stored, nil)
 	}
 	return saved, failures
+}
+
+// cleanAttachmentText flattens control characters and newlines so a hostile
+// file name or upstream error body cannot forge extra lines in the turn text.
+func cleanAttachmentText(s string) string {
+	return strings.Join(strings.Fields(s), " ")
 }
 
 // recordAttachmentAudit records one lark.attachment.save outcome. The detail

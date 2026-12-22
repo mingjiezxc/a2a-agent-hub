@@ -712,7 +712,7 @@ Actions include `auth.login.start`, `auth.login.success`, `auth.login.failure`,
 `virtual_token.create`, `virtual_token.update`, `virtual_token.revoke`,
 `agent.create/update/delete/refresh`, `lark_app.create/update/delete/enable/disable/test`,
 `mcp.authenticate.success`, `mcp.authenticate.failure`, `mcp.tool.call`,
-`lark.bot.message`, `lark.card.error`.
+`lark.bot.message`, `lark.card.error`, `lark.attachment.save`（detail: `lark_message_id`、`kind`、`resource_type`，成功时另有 `attachment_id`、`name`、`mime`、`size_bytes`、`bucket`、`object_key`；从不记录字节或 file key）。
 
 `GET /api/audit/export.csv` returns `text/csv` with the same filters.
 

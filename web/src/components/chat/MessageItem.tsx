@@ -39,7 +39,8 @@ function AttachmentList({ attachments }: { attachments: AttachmentPart[] }) {
   return (
     <ul className="mt-2 space-y-1.5" aria-label="附件">
       {attachments.map((att) => {
-        const href = att.url || `/api/attachments/${encodeURIComponent(att.id)}/content`
+        const safeUrl = att.url && (att.url.startsWith('/api/attachments/') || /^https?:\/\//i.test(att.url))
+        const href = safeUrl ? att.url : `/api/attachments/${encodeURIComponent(att.id)}/content`
         const Icon = att.kind === 'image' || att.kind === 'video_cover' ? ImageIcon : FileText
         return (
           <li
