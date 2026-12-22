@@ -32,7 +32,7 @@ const (
 
 func isInvalidTokenCode(code int) bool {
 	switch code {
-	case 99991661, 99991663, 99991664, 99991665:
+	case 99991661, invalidTenantTokenCode, 99991664, 99991665:
 		return true
 	default:
 		return false

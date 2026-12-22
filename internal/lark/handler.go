@@ -886,7 +886,10 @@ func (h *Handler) saveAttachments(ctx context.Context, rt *AppRuntime, msg Inbou
 		if err != nil {
 			h.opts.Logger.Warn("lark attachment download failed",
 				"message_id", msg.MessageID, "kind", att.Kind, "err", err)
-			failures = append(failures, attachmentFailure{Name: name, Reason: cleanAttachmentText(truncateReason(err.Error()))})
+			// Keep the upstream detail in the log/audit only; the chat message
+			// gets a short user-safe reason (it may be shown to other group
+			// members and injected into the agent prompt).
+			failures = append(failures, attachmentFailure{Name: name, Reason: downloadFailureReason(err)})
 			h.recordAttachmentAudit(ctx, rt, msg, user, att, domain.Attachment{}, err)
 			continue
 		}
@@ -913,7 +916,7 @@ func (h *Handler) saveAttachments(ctx context.Context, rt *AppRuntime, msg Inbou
 		if saveErr != nil {
 			h.opts.Logger.Warn("lark attachment save failed",
 				"message_id", msg.MessageID, "kind", att.Kind, "err", saveErr)
-			failures = append(failures, attachmentFailure{Name: name, Reason: cleanAttachmentText(truncateReason(saveErr.Error()))})
+			failures = append(failures, attachmentFailure{Name: name, Reason: saveFailureReason(saveErr)})
 			h.recordAttachmentAudit(ctx, rt, msg, user, att, domain.Attachment{}, saveErr)
 			continue
 		}
@@ -927,6 +930,39 @@ func (h *Handler) saveAttachments(ctx context.Context, rt *AppRuntime, msg Inbou
 // file name or upstream error body cannot forge extra lines in the turn text.
 func cleanAttachmentText(s string) string {
 	return strings.Join(strings.Fields(s), " ")
+}
+
+// downloadFailureReason maps a download error to a short user-safe reason.
+// Upstream response bodies and transport details stay in the log/audit.
+func downloadFailureReason(err error) string {
+	if err == nil {
+		return "下载失败，请稍后重试"
+	}
+	msg := err.Error()
+	switch {
+	case strings.Contains(msg, "code=234038") || strings.Contains(msg, "code=230050"):
+		return "消息受保密或不可见限制，无法下载"
+	case strings.Contains(msg, "code=234043"):
+		return "合并转发或卡片内的资源暂不支持下载"
+	case strings.Contains(msg, "permission") || strings.Contains(msg, "forbidden") || strings.Contains(msg, "denied"):
+		return "缺少下载权限，请确认机器人仍在会话中"
+	case strings.Contains(msg, "too large"):
+		return "文件超过大小限制"
+	case strings.Contains(msg, "context deadline exceeded") || strings.Contains(msg, "timeout"):
+		return "下载超时，请稍后重试"
+	default:
+		return "下载失败，请稍后重试"
+	}
+}
+
+// saveFailureReason maps a save error to a short user-safe reason; wrapped
+// internal causes (DB/S3/filesystem) stay in the log/audit.
+func saveFailureReason(err error) string {
+	var appErr *apperr.Error
+	if errors.As(err, &appErr) && strings.TrimSpace(appErr.Message) != "" {
+		return cleanAttachmentText(truncateReason(appErr.Message))
+	}
+	return "保存失败，请稍后重试"
 }
 
 // recordAttachmentAudit records one lark.attachment.save outcome. The detail
@@ -1068,7 +1104,7 @@ func humanSize(n int64) string {
 		div *= unit
 		exp++
 	}
-	return fmt.Sprintf("%.1f %cB", float64(n)/float64(div), "KMG"[exp])
+	return fmt.Sprintf("%.1f %cB", float64(n)/float64(div), "KMGT"[exp])
 }
 
 // turnAttachments converts saved rows into the turn contract shape.

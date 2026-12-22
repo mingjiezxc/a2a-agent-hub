@@ -17,9 +17,9 @@ import (
 const (
 	// emptyPayloadSHA256 is the SHA-256 of an empty body.
 	emptyPayloadSHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-	// s3RequestTimeout bounds one object store request. Uploads of a bounded
-	// attachment (<=100 MB) over the cluster network fit comfortably.
-	s3RequestTimeout = 10 * time.Minute
+	// s3ResponseHeaderTimeout bounds waiting for response headers; the body
+	// transfer is bounded by the request context (or the caller's stream).
+	s3ResponseHeaderTimeout = 60 * time.Second
 )
 
 // Store is the narrow object-store surface the service needs. Tests provide
@@ -70,7 +70,13 @@ func NewS3Store(o S3Options) (*S3Store, error) {
 	}
 	client := o.HTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: s3RequestTimeout}
+		// An http.Client.Timeout also cancels reading the response body, which
+		// would truncate a slow streamed download of a large attachment. Only
+		// the response headers are bounded here; callers' contexts bound the
+		// body transfer.
+		transport := http.DefaultTransport.(*http.Transport).Clone()
+		transport.ResponseHeaderTimeout = s3ResponseHeaderTimeout
+		client = &http.Client{Transport: transport}
 	}
 	now := o.Now
 	if now == nil {

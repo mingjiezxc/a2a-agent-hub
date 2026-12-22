@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/mingjiezxc/a2a-agent-hub/internal/domain"
 )
@@ -77,12 +76,16 @@ func (r *AttachmentRepo) GetAttachment(ctx context.Context, id string) (domain.A
 // GetAttachmentByLarkKey loads an attachment previously saved for one Lark
 // message resource, or ErrAttachmentNotFound.
 func (r *AttachmentRepo) GetAttachmentByLarkKey(ctx context.Context, larkAppID, larkMessageID, larkFileKey string) (domain.Attachment, error) {
-	// COALESCE keeps the lookup working when lark_app_id is NULL (the FK's
-	// ON DELETE SET NULL) instead of comparing NULL with = and never matching.
+	// The dedupe key is (lark_message_id, lark_file_key): a Lark message id and
+	// file key identify one resource globally per tenant, and neither depends on
+	// the mutable lark_app_id FK (ON DELETE SET NULL). larkAppID is kept in the
+	// signature for callers; it must not narrow the match or a redelivered event
+	// after an app row deletion would store a duplicate object.
+	_ = larkAppID
 	out, err := scanAttachment(r.db.QueryRowContext(ctx, `SELECT `+attachmentColumns+`
 		FROM attachments
-		WHERE COALESCE(lark_app_id, '') = ? AND lark_message_id = ? AND lark_file_key = ?`,
-		strings.TrimSpace(larkAppID), larkMessageID, larkFileKey))
+		WHERE lark_message_id = ? AND lark_file_key = ?`,
+		larkMessageID, larkFileKey))
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.Attachment{}, ErrAttachmentNotFound
 	}
@@ -99,13 +102,21 @@ func (r *AttachmentRepo) AttachToMessage(ctx context.Context, userID string, ids
 	if len(ids) == 0 {
 		return nil
 	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin attach attachments tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
 	for _, id := range ids {
-		if _, err := r.db.ExecContext(ctx, `UPDATE attachments
+		if _, err := tx.ExecContext(ctx, `UPDATE attachments
 			SET conversation_id = ?, message_id = ?
 			WHERE id = ? AND user_id = ?`,
 			nullableString(conversationID), nullableString(messageID), id, userID); err != nil {
 			return fmt.Errorf("attach %s to message: %w", id, err)
 		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit attach attachments tx: %w", err)
 	}
 	return nil
 }

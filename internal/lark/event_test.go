@@ -616,3 +616,22 @@ func TestParsePostContentMergesAttachmentsAcrossLocales(t *testing.T) {
 		t.Fatalf("merged atts = %+v", atts)
 	}
 }
+
+func TestDedupeAttachmentsMergesMetadataAndKeepsFolders(t *testing.T) {
+	in := []InboundAttachment{
+		{FileKey: "file_1", ResourceType: "file", Kind: "file"},
+		{FileKey: "file_1", ResourceType: "file", Kind: "file", Name: "named.pdf"},
+		{ResourceType: "file", Kind: "file", Name: "dirA", IsFolder: true},
+		{ResourceType: "file", Kind: "file", Name: "dirB", IsFolder: true},
+	}
+	out := dedupeAttachments(in)
+	if len(out) != 3 {
+		t.Fatalf("out = %+v", out)
+	}
+	if out[0].Name != "named.pdf" {
+		t.Errorf("merged name = %q, want named.pdf", out[0].Name)
+	}
+	if !out[1].IsFolder || out[1].Name != "dirA" || !out[2].IsFolder || out[2].Name != "dirB" {
+		t.Errorf("folders = %+v %+v", out[1], out[2])
+	}
+}

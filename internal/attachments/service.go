@@ -178,7 +178,7 @@ func (s *Service) Save(ctx context.Context, in SaveInput) (domain.Attachment, er
 	bucket := s.cfg.AttachmentsS3Bucket
 
 	if err := s.store.Put(ctx, bucket, key, tmp, written, sum, ctype); err != nil {
-		_ = s.store.Delete(context.WithoutCancel(ctx), bucket, key)
+		s.deleteBestEffort(ctx, bucket, key)
 		return domain.Attachment{}, apperr.Wrap(apperr.CodeUpstream, 502, "附件存储失败，请稍后重试", err)
 	}
 
@@ -206,7 +206,7 @@ func (s *Service) Save(ctx context.Context, in SaveInput) (domain.Attachment, er
 		CreatedAt:     now,
 	}
 	if err := s.repo.InsertAttachment(ctx, att); err != nil {
-		_ = s.store.Delete(context.WithoutCancel(ctx), bucket, key)
+		s.deleteBestEffort(ctx, bucket, key)
 		if db.IsUniqueViolation(err) {
 			// A concurrent delivery stored the same Lark resource first.
 			if existing, gerr := s.repo.GetAttachmentByLarkKey(ctx, in.LarkAppID, in.LarkMessageID, in.LarkFileKey); gerr == nil && existing.UserID == in.UserID {
@@ -216,6 +216,14 @@ func (s *Service) Save(ctx context.Context, in SaveInput) (domain.Attachment, er
 		return domain.Attachment{}, apperr.Internal(err)
 	}
 	return att, nil
+}
+
+// deleteBestEffort removes an object after a failed save with a short,
+// independent timeout so an unreachable store cannot stall the handler.
+func (s *Service) deleteBestEffort(ctx context.Context, bucket, key string) {
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	_ = s.store.Delete(cleanupCtx, bucket, key)
 }
 
 // copyBounded copies at most maxBytes from src to dst, failing with ErrTooLarge
@@ -342,11 +350,11 @@ func sanitizeSegment(s string) string {
 			b.WriteByte('_')
 		}
 	}
-	out := strings.Trim(b.String(), "._")
+	out := []rune(strings.Trim(b.String(), "._"))
 	if len(out) > 64 {
 		out = out[:64]
 	}
-	return out
+	return string(out)
 }
 
 // sanitizeName turns a caller-supplied file name into a safe base name. The

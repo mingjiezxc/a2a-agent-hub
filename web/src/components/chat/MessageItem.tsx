@@ -19,6 +19,13 @@ function parseAttachmentParts(parts: unknown): AttachmentPart[] {
   return out
 }
 
+function safeAttachmentHref(att: AttachmentPart): string {
+  const fallback = `/api/attachments/${encodeURIComponent(att.id)}/content`
+  if (!att.url) return fallback
+  if (att.url.startsWith('/api/attachments/') || /^https?:\/\//i.test(att.url)) return att.url
+  return fallback
+}
+
 function attachmentKindLabel(kind: string): string {
   switch (kind) {
     case 'image':
@@ -39,8 +46,7 @@ function AttachmentList({ attachments }: { attachments: AttachmentPart[] }) {
   return (
     <ul className="mt-2 space-y-1.5" aria-label="附件">
       {attachments.map((att) => {
-        const safeUrl = att.url && (att.url.startsWith('/api/attachments/') || /^https?:\/\//i.test(att.url))
-        const href = safeUrl ? att.url : `/api/attachments/${encodeURIComponent(att.id)}/content`
+        const href = safeAttachmentHref(att)
         const Icon = att.kind === 'image' || att.kind === 'video_cover' ? ImageIcon : FileText
         return (
           <li

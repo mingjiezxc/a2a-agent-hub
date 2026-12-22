@@ -123,3 +123,28 @@ func TestAttachmentInlineMaxIsCappedByTotal(t *testing.T) {
 		t.Fatalf("inline max = %d, want capped to total", cfg.AttachmentsInlineMaxBytes)
 	}
 }
+
+func TestAttachmentInlineTotalIsCappedByA2ABudget(t *testing.T) {
+	_, err := loadAttachmentConfig(t, map[string]string{
+		"ATTACHMENTS_S3_ENDPOINT":        "http://rustfs:9000",
+		"ATTACHMENTS_S3_ACCESS_KEY":      "ak",
+		"ATTACHMENTS_S3_SECRET_KEY":      "sk",
+		"ATTACHMENTS_INLINE_TOTAL_BYTES": "50M",
+	})
+	if err == nil {
+		t.Fatal("inline total above the A2A JSON-RPC budget was accepted")
+	}
+}
+
+func TestAttachmentOversizeMaxIgnoredWhenDisabled(t *testing.T) {
+	cfg, err := loadAttachmentConfig(t, map[string]string{
+		"ATTACHMENTS_S3_ENDPOINT": "",
+		"ATTACHMENTS_MAX_BYTES":   "200M",
+	})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.AttachmentsMaxBytes != 50<<20 {
+		t.Fatalf("max bytes = %d, want default when disabled", cfg.AttachmentsMaxBytes)
+	}
+}

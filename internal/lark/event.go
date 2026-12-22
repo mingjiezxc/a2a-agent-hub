@@ -225,15 +225,6 @@ func (f postFile) identifier() string {
 	return strings.TrimSpace(f.Key)
 }
 
-// extractPostText flattens a Feishu rich-text post body. The payload is either
-// a single document ({title, content, content_v2}) or a locale map
-// ({zh_cn: {...}, en_us: {...}}); the first non-empty rendering wins, with
-// zh_cn / en_us preferred when both locales are present.
-func extractPostText(content string) string {
-	text, _ := parsePostContent(content)
-	return text
-}
-
 // parsePostContent returns the plain text and downloadable resources of a
 // rich-text post. Text and resources are taken from the same document/locale
 // so an image-only post keeps its attachments even though its text is empty.
@@ -244,7 +235,7 @@ func parsePostContent(content string) (string, []InboundAttachment) {
 	var doc postDocument
 	if err := json.Unmarshal([]byte(content), &doc); err == nil {
 		text := renderPostDocument(doc)
-		atts := dedupeAttachments(collectPostAttachments(doc, false))
+		atts := dedupeAttachments(collectPostAttachments(doc))
 		if text != "" || len(atts) > 0 {
 			return text, atts
 		}
@@ -282,14 +273,14 @@ func parsePostContent(content string) (string, []InboundAttachment) {
 		if text == "" {
 			text = renderPostDocument(locales[key])
 		}
-		atts = append(atts, collectPostAttachments(locales[key], false)...)
+		atts = append(atts, collectPostAttachments(locales[key])...)
 	}
 	return text, dedupeAttachments(atts)
 }
 
 // collectPostAttachments gathers media nodes (from content and content_v2)
 // and the top-level files array.
-func collectPostAttachments(doc postDocument, _ bool) []InboundAttachment {
+func collectPostAttachments(doc postDocument) []InboundAttachment {
 	var out []InboundAttachment
 	for _, paragraphs := range [][][]postElement{doc.Content, doc.ContentV2} {
 		for _, paragraph := range paragraphs {
@@ -330,21 +321,38 @@ func collectPostAttachments(doc postDocument, _ bool) []InboundAttachment {
 	return out
 }
 
-// dedupeAttachments removes duplicate (resource type, file key) entries while
+// dedupeAttachments merges duplicate (resource type, file key) entries while
 // preserving first-seen order. Rich-text payloads occasionally repeat an image
-// in both content and content_v2 or reference one file twice.
+// in both content and content_v2 or reference one file twice; when the same
+// key appears again with a file name or folder flag, the first entry inherits
+// it instead of dropping the metadata. Entries without a key (for example a
+// keyless folder in a post's files array) are never collapsed together.
 func dedupeAttachments(in []InboundAttachment) []InboundAttachment {
 	if len(in) == 0 {
 		return nil
 	}
-	seen := make(map[string]struct{}, len(in))
+	index := make(map[string]int, len(in))
 	out := make([]InboundAttachment, 0, len(in))
 	for _, att := range in {
 		key := att.ResourceType + "\x00" + att.FileKey
-		if _, dup := seen[key]; dup {
+		if att.FileKey == "" {
+			out = append(out, att)
 			continue
 		}
-		seen[key] = struct{}{}
+		if pos, dup := index[key]; dup {
+			existing := &out[pos]
+			if existing.Name == "" && att.Name != "" {
+				existing.Name = att.Name
+			}
+			if att.IsFolder {
+				existing.IsFolder = true
+			}
+			if existing.Kind == "" && att.Kind != "" {
+				existing.Kind = att.Kind
+			}
+			continue
+		}
+		index[key] = len(out)
 		out = append(out, att)
 	}
 	return out

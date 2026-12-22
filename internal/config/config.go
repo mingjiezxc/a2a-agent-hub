@@ -225,6 +225,10 @@ const (
 	defaultAttachmentsInlineTotalBytes = int64(6 << 20)
 	// maxAttachmentsMaxBytes is the platform ceiling for an unsplit download.
 	maxAttachmentsMaxBytes = int64(100 << 20)
+	// maxAttachmentsInlineTotalBytes keeps the base64-expanded inline payload
+	// comfortably below agent servers' request-body limit (kagent ADK uses
+	// 10 MiB for the whole JSON-RPC body).
+	maxAttachmentsInlineTotalBytes = int64(6 << 20)
 )
 
 // AttachmentsConfigured reports whether inbound attachment storage is enabled
@@ -240,9 +244,6 @@ func validateAttachmentConfig(c *Config) error {
 	if c.AttachmentsMaxBytes <= 0 {
 		c.AttachmentsMaxBytes = defaultAttachmentsMaxBytes
 	}
-	if c.AttachmentsMaxBytes > maxAttachmentsMaxBytes {
-		return fmt.Errorf("ATTACHMENTS_MAX_BYTES must be <= %d (platform download limit)", maxAttachmentsMaxBytes)
-	}
 	if c.AttachmentsInlineMaxBytes <= 0 {
 		c.AttachmentsInlineMaxBytes = defaultAttachmentsInlineMaxBytes
 	}
@@ -253,7 +254,18 @@ func validateAttachmentConfig(c *Config) error {
 		c.AttachmentsInlineMaxBytes = c.AttachmentsInlineTotalSize
 	}
 	if !c.AttachmentsConfigured() {
+		// Storage is disabled; ignore stale limits (but keep them usable if an
+		// operator later enables storage without touching the limits).
+		if c.AttachmentsMaxBytes > maxAttachmentsMaxBytes {
+			c.AttachmentsMaxBytes = defaultAttachmentsMaxBytes
+		}
 		return nil
+	}
+	if c.AttachmentsMaxBytes > maxAttachmentsMaxBytes {
+		return fmt.Errorf("ATTACHMENTS_MAX_BYTES must be <= %d (platform download limit)", maxAttachmentsMaxBytes)
+	}
+	if c.AttachmentsInlineTotalSize > maxAttachmentsInlineTotalBytes {
+		return fmt.Errorf("ATTACHMENTS_INLINE_TOTAL_BYTES must be <= %d (A2A JSON-RPC body budget)", maxAttachmentsInlineTotalBytes)
 	}
 	if !strings.HasPrefix(strings.ToLower(c.AttachmentsS3Endpoint), "http://") &&
 		!strings.HasPrefix(strings.ToLower(c.AttachmentsS3Endpoint), "https://") {

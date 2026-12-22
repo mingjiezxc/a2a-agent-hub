@@ -35,19 +35,28 @@ func (s *Service) buildA2AAttachments(ctx context.Context, userID string, atts [
 			ObjectKey: att.ObjectKey,
 			URL:       att.URL,
 		}
-		if s.attachments != nil && att.ID != "" && att.SizeBytes > 0 &&
-			att.SizeBytes <= s.inlineMaxBytes && used+att.SizeBytes <= s.inlineTotalBytes {
+		remaining := s.inlineTotalBytes - used
+		limit := s.inlineMaxBytes
+		if remaining < limit {
+			limit = remaining
+		}
+		if s.attachments != nil && att.ID != "" && att.SizeBytes > 0 && limit > 0 &&
+			att.SizeBytes <= s.inlineMaxBytes && att.SizeBytes <= limit {
 			readCtx, cancel := context.WithTimeout(ctx, attachmentReadTimeout)
 			data, err := s.attachments.Read(readCtx, userID, domain.Attachment{
 				ID: att.ID, Bucket: att.Bucket, ObjectKey: att.ObjectKey, SizeBytes: att.SizeBytes,
-			}, s.inlineMaxBytes)
+			}, limit)
 			cancel()
 			if err != nil {
 				slog.Warn("chat: inline attachment read failed, delivering metadata only",
 					"attachment_id", att.ID, "error", err)
-			} else {
+			} else if int64(len(data)) <= remaining {
+				// Re-check the actual bytes: metadata may understate the object.
 				item.Data = data
 				used += int64(len(data))
+			} else {
+				slog.Warn("chat: inline attachment exceeds remaining budget, delivering metadata only",
+					"attachment_id", att.ID, "bytes", len(data), "remaining", remaining)
 			}
 		}
 		out = append(out, item)

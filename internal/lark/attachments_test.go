@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mingjiezxc/a2a-agent-hub/internal/apperr"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/attachments"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/audit"
 	"github.com/mingjiezxc/a2a-agent-hub/internal/domain"
@@ -330,3 +331,27 @@ func TestHandlerTurnAttachmentsURLAndFields(t *testing.T) {
 }
 
 var _ = turn.SourceLark
+
+func TestFailureReasonsAreUserSafe(t *testing.T) {
+	if got := downloadFailureReason(errors.New("lark resource.download: code=234038 msg=restricted detail=<html>secret</html>")); got != "消息受保密或不可见限制，无法下载" {
+		t.Errorf("restricted reason = %q", got)
+	}
+	if got := downloadFailureReason(errors.New("lark resource.download: code=234043 msg=forward sub-message")); got != "合并转发或卡片内的资源暂不支持下载" {
+		t.Errorf("forward reason = %q", got)
+	}
+	if got := downloadFailureReason(errors.New("dial tcp 10.0.0.1:9000: connect: connection refused")); got != "下载失败，请稍后重试" {
+		t.Errorf("generic reason = %q", got)
+	}
+	if got := saveFailureReason(apperr.Wrap(apperr.CodeInternal, 500, "服务内部错误", errors.New("open /tmp/a2a-attachment-1: no space"))); got != "服务内部错误" {
+		t.Errorf("save reason = %q", got)
+	}
+	if got := saveFailureReason(errors.New("raw pgx error")); got != "保存失败，请稍后重试" {
+		t.Errorf("raw save reason = %q", got)
+	}
+}
+
+func TestHumanSizeHandlesTerabytes(t *testing.T) {
+	if got := humanSize(1 << 40); got != "1.0 TB" {
+		t.Errorf("humanSize(1TB) = %q", got)
+	}
+}

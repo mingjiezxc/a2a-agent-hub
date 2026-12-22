@@ -132,8 +132,8 @@ export function truncateMiddle(value: string, head = 8, tail = 6): string {
 
 /** Byte count with B/KB/MB/GB units (binary) and one decimal. */
 export function formatBytes(value: number | null | undefined): string {
-  if (value === null || value === undefined || Number.isNaN(value) || value < 0) return '—'
-  if (value < 1024) return `${Math.round(value)} B`
+  if (value === null || value === undefined || !Number.isFinite(value) || value < 0) return '—'
+  if (value < 1024) return `${Math.floor(value)} B`
   const units = ['KB', 'MB', 'GB', 'TB']
   let size = value / 1024
   let index = 0
