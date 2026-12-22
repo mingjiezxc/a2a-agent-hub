@@ -501,11 +501,20 @@ func TestSinkShowsQueuedStatusInFooter(t *testing.T) {
 	if !strings.Contains(updates[0].Content, "排队中") {
 		t.Fatalf("queued footer = %q", updates[0].Content)
 	}
-	// Intermediate working status stays cheap: no extra card update.
+	// Leaving queued refreshes the footer once so a long running turn is not
+	// mislabeled as queued until Finish.
 	if err := sink.Status(ctx, turn.StateWorking, "已开始处理"); err != nil {
 		t.Fatalf("Status working: %v", err)
 	}
-	if got := len(card.callsOf("update_element")); got != 1 {
+	updates = card.callsOf("update_element")
+	if len(updates) != 2 || !strings.Contains(updates[1].Content, "处理中") {
+		t.Fatalf("working transition update = %+v", updates)
+	}
+	// Further intermediate statuses stay cheap: no extra card update.
+	if err := sink.Status(ctx, turn.StateWorking, "继续处理"); err != nil {
+		t.Fatalf("Status working 2: %v", err)
+	}
+	if got := len(card.callsOf("update_element")); got != 2 {
 		t.Fatalf("working status pushed %d updates", got)
 	}
 }

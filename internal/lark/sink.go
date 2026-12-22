@@ -65,19 +65,20 @@ type Sink struct {
 	degraded bool
 	seq      int
 
-	text       strings.Builder
-	pushedText string
-	artifacts  []string
-	state      turn.State
-	detail     string
-	usage      turn.Usage
-	tools      []turn.ToolCall
-	thoughts   strings.Builder
-	notes      []ActivityNote
-	traceID    string
-	elapsed    time.Duration
-	startedAt  time.Time
-	degradeOp  string
+	text        strings.Builder
+	pushedText  string
+	artifacts   []string
+	state       turn.State
+	detail      string
+	queuedShown bool
+	usage       turn.Usage
+	tools       []turn.ToolCall
+	thoughts    strings.Builder
+	notes       []ActivityNote
+	traceID     string
+	elapsed     time.Duration
+	startedAt   time.Time
+	degradeOp   string
 
 	animMu     sync.Mutex
 	animCancel context.CancelFunc
@@ -238,11 +239,26 @@ func (s *Sink) Status(ctx context.Context, state turn.State, detail string) erro
 		s.detail = detail
 	}
 	s.recordNoteLocked(state, detail)
-	if state == turn.StateQueued && !s.closed && !s.degraded && s.cardID != "" && s.opts.API != nil {
+	if s.closed || s.degraded || s.cardID == "" || s.opts.API == nil {
+		return nil
+	}
+	if state == turn.StateQueued {
 		content := StatusMarkdown(turn.StateQueued, s.detail, turn.Usage{}, s.traceID, 0)
 		s.seq++
 		if err := s.opts.API.UpdateElement(ctx, s.cardID, CardElementStatus, content, s.seq); err != nil && s.opts.Logger != nil {
 			s.opts.Logger.Warn("lark queued status update failed", "err", err)
+		}
+		s.queuedShown = true
+		return nil
+	}
+	if s.queuedShown {
+		// The turn left the queue; replace the "排队中" footer so a long
+		// running answer is not mislabeled until Finish.
+		s.queuedShown = false
+		content := StatusMarkdown(s.state, s.detail, s.usage, s.traceID, 0)
+		s.seq++
+		if err := s.opts.API.UpdateElement(ctx, s.cardID, CardElementStatus, content, s.seq); err != nil && s.opts.Logger != nil {
+			s.opts.Logger.Warn("lark status transition update failed", "err", err)
 		}
 	}
 	return nil

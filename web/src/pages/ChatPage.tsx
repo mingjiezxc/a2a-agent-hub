@@ -51,6 +51,8 @@ interface PendingTurn {
 }
 
 const SUGGESTIONS = ['介绍一下你能做什么', '帮我梳理一个实现方案', '总结一段内容并给出要点']
+// Poll interval while a turn runs or waits outside this tab's SSE stream.
+const QUEUE_POLL_MS = 2500
 
 function decisionSummary(request: PendingInput, decision: InputDecisionPayload): string {
   const note = decision.note?.trim()
@@ -69,6 +71,12 @@ function decisionSummary(request: PendingInput, decision: InputDecisionPayload):
     )
   }
   return '已提交对 Agent 提问的回答' + suffix
+}
+
+function pendingStatusText(phase: string, detail: string): string {
+  if (phase === 'queued') return detail || '排队中，等待当前回合完成后自动开始'
+  if (phase === 'connecting') return '正在连接 Agent…'
+  return detail || '已提交，等待 Agent 返回内容…'
 }
 
 function phaseLabel(phase: string): { label: string; variant: 'accent' | 'success' | 'neutral' | 'danger' | 'warning' } {
@@ -135,8 +143,11 @@ export default function ChatPage() {
     enabled: Boolean(activeId),
     retry: false,
     refetchInterval: (query) => {
+      // A locally streamed turn already arrives over SSE; poll only when the
+      // running/queued turn is driven elsewhere (Lark or another tab).
+      if (pending || stream.isActive) return false
       const data = query.state.data
-      return data?.active_turn || (data?.queued_turns?.length ?? 0) > 0 ? 2500 : false
+      return data?.active_turn || (data?.queued_turns?.length ?? 0) > 0 ? QUEUE_POLL_MS : false
     },
   })
 
@@ -167,6 +178,9 @@ export default function ChatPage() {
   const resetStream = stream.reset
 
   const { phase } = stream.state
+  // includes queued: a queued local turn can still be canceled from here and a
+  // second local stream would race the single-stream hook; follow-up messages
+  // can be enqueued from another tab or after reload via the server queue.
   const streamIsActive = stream.isActive
   const conversationPendingInput = conversationQuery.data?.pending_input ?? null
   const visiblePendingInput =
@@ -600,11 +614,7 @@ export default function ChatPage() {
             <div className="space-y-2 py-1" role="status" aria-live="polite">
               <div className="flex items-center gap-2 text-xs text-muted">
                 <Spinner label="Agent 正在处理" />
-                {phase === 'queued'
-                  ? stream.state.statusDetail || '排队中，等待当前回合完成后自动开始'
-                  : phase === 'connecting'
-                    ? '正在连接 Agent…'
-                    : stream.state.statusDetail || '已提交，等待 Agent 返回内容…'}
+                {pendingStatusText(phase, stream.state.statusDetail)}
               </div>
               <Skeleton className="h-3 w-4/5" />
               <Skeleton className="h-3 w-3/5" />
@@ -617,12 +627,6 @@ export default function ChatPage() {
             live={streamIsActive}
           />
           <ArtifactList artifacts={stream.state.artifacts} />
-          {phase === 'queued' ? (
-            <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-subtle">
-              <StatusBadge label="排队中" variant="warning" />
-              <span>{stream.state.statusDetail || '等待当前回合完成后自动开始'}</span>
-            </div>
-          ) : null}
 
           {phase === 'error' || phase === 'disconnected' ? (
             <InlineAlert

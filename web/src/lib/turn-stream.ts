@@ -69,9 +69,12 @@ function mergeTool(tools: ToolCall[], next: ToolCall): ToolCall[] {
   // Prefer the stable tool call id; fall back to name+source for agents that
   // omit ids on completed calls.
   let index = next.id ? tools.findIndex((tool) => tool.id === next.id) : -1
-  if (index === -1) {
+  if (index === -1 && !next.id) {
+    // Only legacy/id-less events may merge by name+source. An event with an id
+    // that is not in the list is a distinct invocation.
     index = tools.findIndex(
-      (tool) => tool.name === next.name && tool.source === next.source,
+      (tool) =>
+        tool.name === next.name && tool.source === next.source && !tool.id,
     )
   }
   if (index === -1) return [...tools, next]

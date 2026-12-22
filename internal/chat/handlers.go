@@ -202,13 +202,13 @@ func (s *Service) handleCreateTurn(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteSSEError(sse, int(ae.Code), ae.Message, traceID)
 		return
 	}
-	s.streamTurnSSE(r.Context(), sse, traceID, att)
+	s.streamTurnSSE(r.Context(), sse, att)
 }
 
 // streamTurnSSE follows one queued/running turn as server-sent events. The turn
 // itself runs on the chat scheduler, so a client disconnect stops only this
 // subscription and never cancels the turn.
-func (s *Service) streamTurnSSE(ctx context.Context, sse *httpx.SSE, traceID string, att *queuedAttempt) {
+func (s *Service) streamTurnSSE(ctx context.Context, sse *httpx.SSE, att *queuedAttempt) {
 	if err := sse.Event("turn.start", map[string]any{
 		"turn_id":         att.turnID,
 		"conversation_id": att.conversationID,
@@ -252,7 +252,7 @@ func (s *Service) streamTurnSSE(ctx context.Context, sse *httpx.SSE, traceID str
 				"tools":           res.Tools,
 				"text":            res.Text,
 				"thoughts":        res.Thoughts,
-				"trace_id":        traceID,
+				"trace_id":        att.traceID,
 				"pending_input":   pendingInputDTO(res.Pending, att.turnID, att.conversationID),
 			})
 			return
@@ -317,7 +317,7 @@ func (s *Service) handleAnswerInput(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteSSEError(sse, int(ae.Code), ae.Message, traceID)
 		return
 	}
-	s.streamTurnSSE(r.Context(), sse, traceID, att)
+	s.streamTurnSSE(r.Context(), sse, att)
 }
 
 // handleCancelInput closes an open confirmation request and cancels its

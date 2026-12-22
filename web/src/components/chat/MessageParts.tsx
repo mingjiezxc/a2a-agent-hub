@@ -22,32 +22,6 @@ export function UsageBadge({ usage }: { usage: Usage | null }) {
   )
 }
 
-export function ToolTimeline({
-  tools,
-  live = false,
-}: {
-  tools: ToolCall[]
-  live?: boolean
-}) {
-  if (!tools.length) return null
-  return (
-    <details
-      className="group my-2 rounded-lg border border-line bg-surface-muted/50"
-      open={live || undefined}
-    >
-      <summary className="flex cursor-pointer list-none items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-muted hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent [&::-webkit-details-marker]:hidden">
-        <Wrench aria-hidden className="h-3.5 w-3.5" />
-        工具调用 · {tools.length}
-        <ChevronDown
-          aria-hidden
-          className="ml-auto h-3.5 w-3.5 transition-transform group-open:rotate-180"
-        />
-      </summary>
-      <ToolList tools={tools} />
-    </details>
-  )
-}
-
 function ToolList({ tools }: { tools: ToolCall[] }) {
   return (
     <ul className="space-y-0 divide-y divide-line border-t border-line">
@@ -102,11 +76,14 @@ export function TurnActivity({
   const hasThoughts = Boolean(thoughts?.trim())
   const hasTools = tools.length > 0
   if (!hasThoughts && !hasTools) return null
-  const summary = hasThoughts && hasTools
-    ? `思考与工具过程 · ${tools.length} 个工具`
-    : hasThoughts
-      ? '思考过程'
-      : `工具调用 · ${tools.length}`
+  let summary: string
+  if (hasThoughts && hasTools) {
+    summary = `思考与工具过程 · ${tools.length} 个工具`
+  } else if (hasThoughts) {
+    summary = '思考过程'
+  } else {
+    summary = `工具调用 · ${tools.length}`
+  }
   return (
     <details
       className="group my-2 rounded-lg border border-line bg-surface-muted/50"
