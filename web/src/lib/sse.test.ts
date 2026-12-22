@@ -396,6 +396,27 @@ describe('turnStreamReducer', () => {
     expect(state.tools.map((tool) => tool.id)).toEqual(['call-1', 'call-2'])
   })
 
+  it('keeps two legacy id-less sequential calls as separate rows', () => {
+    let state = turnStreamReducer(initialTurnState, { type: 'start' })
+    const event = (status: string, duration_ms: number | null) => ({
+      type: 'event' as const,
+      event: { type: 'tool' as const, id: '', name: 'kubectl_get', status, source: 'agent', duration_ms },
+    })
+    for (const input of [
+      event('running', null),
+      event('ok', 10),
+      event('running', null),
+      event('ok', 20),
+    ]) {
+      state = turnStreamReducer(state, input)
+    }
+    expect(state.tools).toHaveLength(2)
+    expect(state.tools.map((tool) => [tool.status, tool.duration_ms])).toEqual([
+      ['ok', 10],
+      ['ok', 20],
+    ])
+  })
+
   it('marks an unterminated stream as disconnected with a reconnect hint', () => {
     let state = turnStreamReducer(initialTurnState, { type: 'start' })
     state = turnStreamReducer(state, {

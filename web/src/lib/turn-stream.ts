@@ -70,20 +70,15 @@ function mergeTool(tools: ToolCall[], next: ToolCall): ToolCall[] {
   // only legacy id-less events fall back to matching by name+source.
   let index = next.id ? tools.findIndex((tool) => tool.id === next.id) : -1
   if (index === -1 && !next.id) {
-    // Legacy events may omit the id on the completion: match an in-flight row
-    // of the same name/source, preferring the running one. Never overwrite an
-    // already-completed different invocation.
+    // Legacy events may omit the id on the completion: match only an in-flight
+    // row of the same name/source. A terminal row is a different invocation,
+    // never overwritten.
     index = tools.findIndex(
       (tool) =>
         tool.name === next.name &&
         tool.source === next.source &&
         tool.status === 'running',
     )
-    if (index === -1) {
-      index = tools.findIndex(
-        (tool) => tool.name === next.name && tool.source === next.source && !tool.id,
-      )
-    }
   }
   if (index === -1) return [...tools, next]
   const current = tools[index]
