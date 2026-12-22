@@ -89,6 +89,9 @@ function mergeTool(tools: ToolCall[], next: ToolCall): ToolCall[] {
     id: next.id || current.id,
     duration_ms: next.duration_ms ?? current.duration_ms,
     status: next.status || current.status,
+    args: next.args ?? current.args,
+    result: next.result ?? current.result,
+    error: next.error || current.error,
   }
   return updated
 }
@@ -149,6 +152,9 @@ function applyEvent(state: TurnStreamState, event: TurnEvent): TurnStreamState {
           status: event.status,
           source: event.source,
           duration_ms: event.duration_ms,
+          args: event.args,
+          result: event.result,
+          error: event.error,
         }),
       }
     case 'usage':

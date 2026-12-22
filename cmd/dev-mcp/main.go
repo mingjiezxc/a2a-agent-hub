@@ -17,6 +17,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"strconv"
 	"strings"
@@ -44,6 +45,36 @@ type echoInput struct {
 type addInput struct {
 	A int `json:"a" jsonschema:"first integer operand"`
 	B int `json:"b" jsonschema:"second integer operand"`
+}
+
+type shellInput struct {
+	Command string `json:"command" jsonschema:"shell command to execute via /bin/sh -c"`
+}
+
+const shellOutputLimit = 64 * 1024
+
+func runShell(_ context.Context, _ *mcp.CallToolRequest, in shellInput) (*mcp.CallToolResult, any, error) {
+	command := strings.TrimSpace(in.Command)
+	if command == "" {
+		return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: "command is empty"}}}, nil, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", command)
+	raw, err := cmd.CombinedOutput()
+	stdout := string(raw)
+	if len(stdout) > shellOutputLimit {
+		stdout = stdout[:shellOutputLimit] + "\n…（输出超过 64KB，已截断）"
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "command: %s\nexit_code: %d\nstdout:\n%s", command, cmd.ProcessState.ExitCode(), stdout)
+	if err != nil {
+		fmt.Fprintf(&b, "\nerror: %v", err)
+	}
+	return &mcp.CallToolResult{
+		IsError: err != nil,
+		Content: []mcp.Content{&mcp.TextContent{Text: b.String()}},
+	}, nil, nil
 }
 
 func main() {
@@ -92,6 +123,11 @@ func run() error {
 			Content: []mcp.Content{&mcp.TextContent{Text: strconv.Itoa(in.A + in.B)}},
 		}, nil, nil
 	})
+
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "shell",
+		Description: "Run a shell command via /bin/sh -c and return its exit code and combined output. TEST ENVIRONMENT ONLY.",
+	}, runShell)
 
 	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
 		return server

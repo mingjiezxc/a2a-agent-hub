@@ -47,12 +47,21 @@ export const usageSchema = z.object({
 
 export type Usage = z.infer<typeof usageSchema>
 
+// A tool payload is kept as raw JSON text: the agent may send an object, an
+// array or a scalar, and the web console must render all of it verbatim.
+export const toolPayloadSchema = z
+  .union([z.string(), z.record(z.string(), z.unknown()), z.array(z.unknown())])
+  .optional()
+
 export const toolCallSchema = z.object({
   id: z.string().default(''),
   name: z.string().default('tool'),
   status: z.string().default('ok'),
   source: z.string().default(''),
   duration_ms: z.coerce.number().nullish().transform((value) => value ?? null),
+  args: toolPayloadSchema,
+  result: toolPayloadSchema,
+  error: z.string().optional(),
 })
 
 export type ToolCall = z.infer<typeof toolCallSchema>

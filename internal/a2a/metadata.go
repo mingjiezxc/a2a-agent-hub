@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
 
@@ -61,34 +62,127 @@ func IsReasoningArtifact(name string) bool {
 	return ok
 }
 
+// toolDetailMaxBytes bounds one tool argument or result payload. It is a
+// per-field safety cap for unusually large outputs (for example a file read),
+// not a budget on the whole reasoning stream or tool count: the web console
+// renders every tool invocation without truncating the timeline.
+const toolDetailMaxBytes = 64 * 1024
+
+// toolDetailJSON serializes one tool payload as compact JSON, bounded by
+// toolDetailMaxBytes without splitting a UTF-8 rune.
+func toolDetailJSON(v any) json.RawMessage {
+	if v == nil {
+		return nil
+	}
+	raw, err := json.Marshal(v)
+	if err != nil || len(raw) == 0 || string(raw) == "null" {
+		return nil
+	}
+	if len(raw) <= toolDetailMaxBytes {
+		return json.RawMessage(raw)
+	}
+	return json.RawMessage(`{"truncated":true,"note":"工具参数或结果超过 64KB，已截断","preview":` +
+		string(trimJSONRawUTF8(raw, toolDetailMaxBytes-len(`{"truncated":true,"note":"工具参数或结果超过 64KB，已截断","preview":}`))) + `}`)
+}
+
+func trimJSONRawUTF8(raw []byte, max int) []byte {
+	if max <= 0 {
+		return []byte(`""`)
+	}
+	if len(raw) <= max {
+		return raw
+	}
+	end := 0
+	for end < max && end < len(raw) {
+		_, size := utf8.DecodeRune(raw[end:])
+		if end+size > max {
+			break
+		}
+		end += size
+	}
+	// Close any open string/object/array so the truncated preview stays valid JSON.
+	out := append([]byte(nil), raw[:end]...)
+	inString, escaped := false, false
+	depth := 0
+	for _, b := range out {
+		if escaped {
+			escaped = false
+			continue
+		}
+		if b == '\\' && inString {
+			escaped = true
+			continue
+		}
+		switch b {
+		case '"':
+			inString = !inString
+		case '{', '[':
+			if !inString {
+				depth++
+			}
+		case '}', ']':
+			if !inString {
+				depth--
+			}
+		}
+	}
+	if inString {
+		out = append(out, '"')
+	}
+	for i := 0; i < depth; i++ {
+		out = append(out, '}')
+	}
+	return out
+}
+
 // PartFunctionCall reports the function call carried by a data part, following
 // the kagent/ADK part-type metadata convention.
-func PartFunctionCall(part *a2a.Part) (id, name string, ok bool) {
+func PartFunctionCall(part *a2a.Part) (id, name string, args json.RawMessage, ok bool) {
 	if partType(part) != partTypeFunctionCall {
-		return "", "", false
+		return "", "", nil, false
 	}
 	data := partDataMap(part)
 	name = firstString(data, "name", "tool", "tool_name")
 	if name == "" {
-		return "", "", false
+		return "", "", nil, false
 	}
-	return firstString(data, "id", "call_id"), name, true
+	rawArgs := firstNonNil(data["args"], data["arguments"], data["params"])
+	return firstString(data, "id", "call_id"), name, toolDetailJSON(rawArgs), true
 }
 
 // PartFunctionResponse reports the function response carried by a data part.
 // Responses may carry only the call id; the accumulator correlates it with the
 // pending call to recover the display name.
-func PartFunctionResponse(part *a2a.Part) (id, name string, ok bool) {
+func PartFunctionResponse(part *a2a.Part) (id, name string, result json.RawMessage, errText string, ok bool) {
 	if partType(part) != partTypeFunctionResponse {
-		return "", "", false
+		return "", "", nil, "", false
 	}
 	data := partDataMap(part)
 	id = firstString(data, "id", "call_id")
 	name = firstString(data, "name", "tool", "tool_name")
 	if id == "" && name == "" {
-		return "", "", false
+		return "", "", nil, "", false
 	}
-	return id, name, true
+	rawResult := firstNonNil(data["response"], data["result"], data["output"])
+	if errText = firstString(data, "error", "error_message"); errText == "" {
+		if errValue := firstNonNil(data["error"]); errValue != nil {
+			if s := strFromAny(errValue); s != "" {
+				errText = s
+			} else {
+				errText = string(toolDetailJSON(errValue))
+			}
+		}
+	}
+	return id, name, toolDetailJSON(rawResult), truncateToolError(errText), true
+}
+
+func truncateToolError(s string) string {
+	const max = 4096
+	runes := []rune(strings.TrimSpace(s))
+	if len(runes) <= max {
+		return string(runes)
+	}
+	return string(runes[:max]) + "…"
 }
 
 // partType reads the semantic data-part type from metadata.
@@ -315,8 +409,28 @@ func ExtractTools(metas ...map[string]any) []turn.ToolCall {
 			status = "ok"
 		}
 		duration, _ := intFromAny(firstNonNil(m["duration_ms"], m["durationMs"], m["duration"]))
-		tool := turn.ToolCall{Name: name, Status: status, Source: source, DurationMS: duration}
+		errText := firstString(m, "error", "error_message")
+		if errText == "" {
+			if errValue := firstNonNil(m["error"]); errValue != nil {
+				errText = truncateToolError(strFromAny(errValue))
+			}
+		}
+		tool := turn.ToolCall{
+			Name:       name,
+			Status:     status,
+			Source:     source,
+			DurationMS: duration,
+			Args:       toolDetailJSON(firstNonNil(m["args"], m["arguments"], m["params"])),
+			Result:     toolDetailJSON(firstNonNil(m["result"], m["response"], m["output"])),
+			Error:      truncateToolError(errText),
+		}
 		key := tool.Name + "|" + tool.Status + "|" + strconv.Itoa(tool.DurationMS)
+		if args := string(tool.Args); args != "" {
+			key += "|" + args
+		}
+		if result := string(tool.Result); result != "" {
+			key += "|" + result
+		}
 		if _, ok := seen[key]; ok {
 			return
 		}

@@ -501,7 +501,8 @@ Message:
 ```json
 { "id": "msg_...", "conversation_id": "cv_...", "role": "user|assistant",
   "content": "markdown", "parts": [], "usage": { "input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "source": "unknown" },
-  "tools": [{ "id": "call-1", "name": "web_search", "status": "ok", "source": "agent", "duration_ms": 120 }],
+  "tools": [{ "id": "call-1", "name": "web_search", "status": "ok", "source": "agent", "duration_ms": 120,
+              "args": { "q": "..." }, "result": { "hits": 3 } }],
   "thoughts": "内部推理：…",
   "trace_id": "...", "error_code": "1006", "error_message": "上游服务调用失败：...",
   "created_at": "..." }
@@ -512,6 +513,15 @@ agent marks text parts as reasoning. It is rendered in a separate collapsed
 process panel and is never mixed into `content`. `tools[].id` is the stable
 call id shared by the live `running` event and its completion. Older rows omit
 `thoughts` (empty) and tool ids.
+
+Each `tools[]` entry may also carry `args` (the tool's input), `result` (its
+output) and `error` (a failure reason) when the upstream agent exposes them.
+They are optional raw JSON/text and are shown in full in the web console's
+process panel. Only one tool's own `args`/`result` is bounded at capture time
+(64 KB per field, with a `truncated` marker); there is **no cap on the length of
+`thoughts` or on the number of tool rows** in the web console. The Feishu card
+keeps its own independent 30 KB budget, so the two renderers differ by design.
+Older rows omit these fields and render exactly as before.
 
 `error_code` and `error_message` are present on assistant messages for a failed
 turn. `error_code` follows the error-code table above; `error_message` is the
@@ -553,8 +563,10 @@ starts with `turn.start` (carrying `state: "queued"` plus `turn_id`,
 - `thought` — `{ "text" }` for reasoning, delivered separately from answer
   deltas; the final text is also returned as `thoughts` on `done`.
 - `tool` — a `ToolCall` object `{ "id", "name", "status", "source",
-  "duration_ms" }`. `status: "running"` arrives when the call starts;
-  `called` or `ok`/`error` follows with the same `id`.
+  "duration_ms", "args"?, "result"?, "error"? }`. `status: "running"`
+  arrives when the call starts; `called` or `ok`/`error` follows with the same
+  `id`. The completion carries `result`/`error`; `args` is present on the
+  running event and merged into the final row by the client.
 - `artifact`, `usage` — as before.
 - `error` — `{ "code", "message", "trace_id" }`, where `code` is an API error
   code and `message` is the readable failure reason.

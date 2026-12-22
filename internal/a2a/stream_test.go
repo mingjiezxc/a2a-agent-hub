@@ -2,6 +2,7 @@ package a2a
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
@@ -895,5 +896,87 @@ func TestAccumulatorEmitsToolStartedAndResultThoughts(t *testing.T) {
 	}
 	if res.Thoughts != "先想" {
 		t.Fatalf("result thoughts = %q", res.Thoughts)
+	}
+}
+
+func TestAccumulatorCarriesToolArgsResultAndError(t *testing.T) {
+	sink := &progressSink{recordingSink: recordingSink{}}
+	acc := newAccumulator(sink)
+	ctx := context.Background()
+
+	call := a2a.NewDataPart(map[string]any{
+		"id": "call-9", "name": "run_shell", "args": map[string]any{"cmd": "echo hello"},
+	})
+	call.SetMeta(kagentPartTypeKey, partTypeFunctionCall)
+	if err := acc.consume(ctx, artifactEvent("art-1", false, call)); err != nil {
+		t.Fatal(err)
+	}
+	if len(sink.started) != 1 || string(sink.started[0].Args) != `{"cmd":"echo hello"}` {
+		t.Fatalf("running args = %+v", sink.started)
+	}
+
+	response := a2a.NewDataPart(map[string]any{
+		"id": "call-9", "response": map[string]any{"stdout": "hello\n"},
+	})
+	response.SetMeta(kagentPartTypeKey, partTypeFunctionResponse)
+	if err := acc.consume(ctx, artifactEvent("art-1", true, response)); err != nil {
+		t.Fatal(err)
+	}
+	res, err := acc.finish(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := turn.ToolCall{
+		ID: "call-9", Name: "run_shell", Status: "ok", Source: "agent",
+		Args: json.RawMessage(`{"cmd":"echo hello"}`),
+		Result: json.RawMessage(`{"stdout":"hello\n"}`),
+	}
+	if len(res.Tools) != 1 || string(res.Tools[0].Args) != string(want.Args) ||
+		string(res.Tools[0].Result) != string(want.Result) || res.Tools[0].Status != "ok" {
+		t.Fatalf("result tools = %+v", res.Tools)
+	}
+	if len(sink.tools) != 1 || string(sink.tools[0].Args) != string(want.Args) ||
+		string(sink.tools[0].Result) != string(want.Result) {
+		t.Fatalf("sink tools = %+v", sink.tools)
+	}
+}
+
+func TestAccumulatorKeepsPendingToolArgs(t *testing.T) {
+	sink := newThoughtSink()
+	acc := newAccumulator(sink)
+	ctx := context.Background()
+
+	call := a2a.NewDataPart(map[string]any{
+		"id": "call-10", "name": "run_shell", "args": map[string]any{"cmd": "sleep 1"},
+	})
+	call.SetMeta(kagentPartTypeKey, partTypeFunctionCall)
+	if err := acc.consume(ctx, artifactEvent("art-1", false, call)); err != nil {
+		t.Fatal(err)
+	}
+	res, err := acc.finish(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Tools) != 1 || res.Tools[0].Status != "called" ||
+		string(res.Tools[0].Args) != `{"cmd":"sleep 1"}` {
+		t.Fatalf("flushed tools = %+v", res.Tools)
+	}
+}
+
+func TestAccumulatorKeepsFullThoughtStream(t *testing.T) {
+	sink := newThoughtSink()
+	acc := newAccumulator(sink)
+	ctx := context.Background()
+	// Well beyond the Lark card's 1400-byte reasoning excerpt budget.
+	long := strings.Repeat("推理", 5000)
+	if err := acc.consume(ctx, artifactEvent("art-1", false, thoughtPart(long))); err != nil {
+		t.Fatal(err)
+	}
+	res, err := acc.finish(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Thoughts != long || sink.thoughtText() != long {
+		t.Fatalf("thought stream truncated: result=%d sink=%d want=%d", len(res.Thoughts), len(sink.thoughtText()), len(long))
 	}
 }

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { MessageItem } from './MessageItem'
 import { messageSchema } from '../../lib/schemas'
 
@@ -115,6 +116,45 @@ describe('MessageItem process panel', () => {
     expect(details).not.toHaveAttribute('open')
     expect(details).toHaveTextContent('内部推理：先取服务列表')
     expect(details).toHaveTextContent('list_services')
+  })
+
+  it('shows complete reasoning and tool args/result without card-style budgets', async () => {
+    const longThought = '推理'.repeat(3000) // > Lark card's 1400-byte excerpt cap
+    const manyTools = Array.from({ length: 45 }, (_, i) => ({
+      id: `call-${i}`,
+      name: `tool_${i}`,
+      status: 'ok',
+      source: 'agent',
+      args: { cmd: `echo ${i}` },
+      result: { stdout: `output-${i}` },
+    }))
+    const message = messageSchema.parse({
+      id: 'msg_full_process',
+      role: 'assistant',
+      content: '最终答案',
+      thoughts: longThought,
+      tools: manyTools,
+    })
+    render(<MessageItem message={message} agentName="sre-dev-agent" />)
+    expect(screen.getByText(longThought)).toBeInTheDocument()
+    expect(screen.getAllByText(/工具调用 · 45/)).toHaveLength(1)
+    const toggles = screen.getAllByText('查看入参与结果')
+    expect(toggles).toHaveLength(45)
+    await userEvent.setup().click(toggles[0])
+    expect(screen.getByText(/"cmd": "echo 0"/)).toBeInTheDocument()
+    expect(screen.getByText(/"stdout": "output-0"/)).toBeInTheDocument()
+  })
+
+  it('shows tool errors in the process panel', () => {
+    const message = messageSchema.parse({
+      id: 'msg_tool_error',
+      role: 'assistant',
+      content: '失败',
+      tools: [{ id: 'call-err', name: 'run_shell', status: 'error', error: 'permission denied' }],
+    })
+    render(<MessageItem message={message} agentName="sre-dev-agent" />)
+    expect(screen.getByText('查看入参与结果')).toBeInTheDocument()
+    expect(screen.getByText('permission denied')).toBeInTheDocument()
   })
 
   it('omits the process panel for a plain assistant message', () => {

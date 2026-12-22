@@ -290,3 +290,56 @@ func TestA2AClientHITLApprovalResumes(t *testing.T) {
 		t.Fatalf("resume text = %q", text)
 	}
 }
+
+func TestA2AClientShellProcessEmitsThoughtAndToolDetails(t *testing.T) {
+	_, card := newTestAgent(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	client, err := a2aclient.NewFromCard(ctx, card)
+	if err != nil {
+		t.Fatalf("a2aclient.NewFromCard: %v", err)
+	}
+	req := &a2a.SendMessageRequest{Message: a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart("/shell: echo hello"))}
+	var thought strings.Builder
+	var callArgs, responseData map[string]any
+	var answer string
+	for event, err := range client.SendStreamingMessage(ctx, req) {
+		if err != nil {
+			t.Fatalf("stream error: %v", err)
+		}
+		e, ok := event.(*a2a.TaskArtifactUpdateEvent)
+		if !ok {
+			continue
+		}
+		for _, part := range e.Artifact.Parts {
+			if part.Text() != "" {
+				if part.Metadata[kagentThoughtKey] == true {
+					thought.WriteString(part.Text())
+				} else {
+					answer += part.Text()
+				}
+				continue
+			}
+			data, _ := part.Data().(map[string]any)
+			switch part.Metadata[kagentPartTypeKey] {
+			case partTypeFunctionCall:
+				callArgs, _ = data["args"].(map[string]any)
+			case partTypeFunctionResponse:
+				responseData, _ = data["response"].(map[string]any)
+			}
+		}
+	}
+	if thought.Len() < 1400 {
+		t.Fatalf("thought stream too short: %d bytes", thought.Len())
+	}
+	if callArgs["command"] != "echo hello" {
+		t.Fatalf("call args = %v", callArgs)
+	}
+	if responseData["stdout"] != "dev-agent-ok\n" {
+		t.Fatalf("response = %v", responseData)
+	}
+	if !strings.Contains(answer, "dev-agent process") {
+		t.Fatalf("answer = %q", answer)
+	}
+}

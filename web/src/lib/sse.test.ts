@@ -417,6 +417,28 @@ describe('turnStreamReducer', () => {
     ])
   })
 
+  it('preserves tool args/result/error across SSE parse and running-to-done merge', () => {
+    const running = parseTurnEvent({
+      event: 'tool',
+      data: JSON.stringify({ id: 'call-9', name: 'run_shell', status: 'running', source: 'agent', args: { cmd: 'echo hi' } }),
+      id: '',
+    })
+    const done = parseTurnEvent({
+      event: 'tool',
+      data: JSON.stringify({ id: 'call-9', name: 'run_shell', status: 'ok', source: 'agent', result: { stdout: 'hi\n' } }),
+      id: '',
+    })
+    expect(running?.type).toBe('tool')
+    expect(done?.type).toBe('tool')
+    let state = turnStreamReducer(initialTurnState, { type: 'start' })
+    state = turnStreamReducer(state, { type: 'event', event: running! })
+    state = turnStreamReducer(state, { type: 'event', event: done! })
+    expect(state.tools).toEqual([
+      { id: 'call-9', name: 'run_shell', status: 'ok', source: 'agent', duration_ms: null,
+        args: { cmd: 'echo hi' }, result: { stdout: 'hi\n' }, error: undefined },
+    ])
+  })
+
   it('marks an unterminated stream as disconnected with a reconnect hint', () => {
     let state = turnStreamReducer(initialTurnState, { type: 'start' })
     state = turnStreamReducer(state, {

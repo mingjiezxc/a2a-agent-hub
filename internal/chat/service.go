@@ -1063,6 +1063,9 @@ func (s *Service) recordUsage(ctx context.Context, st *turnState, res turn.Resul
 		if status == "" {
 			status = "ok"
 		}
+		// The audit detail stays bounded: only the tool's own input/output
+		// (already capped at capture time) is recorded, never the whole turn.
+		detail := marshalToolDetail(tool)
 		_ = s.usage.RecordTool(ctx, domain.ToolCall{
 			ID:             domain.NewID("tc"),
 			UserID:         st.input.UserID,
@@ -1074,6 +1077,7 @@ func (s *Service) recordUsage(ctx context.Context, st *turnState, res turn.Resul
 			Status:         status,
 			DurationMS:     tool.DurationMS,
 			TraceID:        traceIDOf(res, st.traceID),
+			DetailJSON:     detail,
 			CreatedAt:      now,
 		})
 	}

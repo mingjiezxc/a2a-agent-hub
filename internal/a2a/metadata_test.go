@@ -1,6 +1,7 @@
 package a2a
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
@@ -46,16 +47,16 @@ func TestIsThoughtPart(t *testing.T) {
 func TestPartFunctionCall(t *testing.T) {
 	part := a2a.NewDataPart(map[string]any{"id": "call-1", "name": "lookup", "args": map[string]any{"q": "x"}})
 	part.SetMeta(kagentPartTypeKey, partTypeFunctionCall)
-	id, name, ok := PartFunctionCall(part)
-	if !ok || id != "call-1" || name != "lookup" {
-		t.Fatalf("PartFunctionCall = %q/%q/%v", id, name, ok)
+	id, name, args, ok := PartFunctionCall(part)
+	if !ok || id != "call-1" || name != "lookup" || string(args) != `{"q":"x"}` {
+		t.Fatalf("PartFunctionCall = %q/%q/%s/%v", id, name, args, ok)
 	}
 
 	// Older adapters use adk_type/kagent_type/type.
 	for _, key := range []string{adkPartTypeKey, kagentPartTypeAlias, genericPartTypeKey} {
 		p := a2a.NewDataPart(map[string]any{"name": "search"})
 		p.SetMeta(key, partTypeFunctionCall)
-		if _, got, ok := PartFunctionCall(p); !ok || got != "search" {
+		if _, got, _, ok := PartFunctionCall(p); !ok || got != "search" {
 			t.Errorf("part type key %q not recognised: %q/%v", key, got, ok)
 		}
 	}
@@ -63,7 +64,7 @@ func TestPartFunctionCall(t *testing.T) {
 	// Tool name aliases.
 	alias := a2a.NewDataPart(map[string]any{"tool": "fetch"})
 	alias.SetMeta(kagentPartTypeKey, partTypeFunctionCall)
-	if _, got, ok := PartFunctionCall(alias); !ok || got != "fetch" {
+	if _, got, _, ok := PartFunctionCall(alias); !ok || got != "fetch" {
 		t.Errorf("tool alias name = %q/%v", got, ok)
 	}
 
@@ -77,25 +78,40 @@ func TestPartFunctionCall(t *testing.T) {
 		{"nil", nil},
 	}
 	for _, tc := range cases {
-		if _, _, ok := PartFunctionCall(tc.part); ok {
+		if _, _, _, ok := PartFunctionCall(tc.part); ok {
 			t.Errorf("%s must not be a function call", tc.name)
 		}
 	}
 
-	if _, _, ok := PartFunctionCall(withType("unrelated")); ok {
+	if _, _, _, ok := PartFunctionCall(withType("unrelated")); ok {
 		t.Error("unrelated data part type must be ignored")
+	}
+
+	// Large args are bounded per field rather than dropped.
+	big := a2a.NewDataPart(map[string]any{"name": "read", "args": map[string]any{"data": strings.Repeat("a", toolDetailMaxBytes+100)}})
+	big.SetMeta(kagentPartTypeKey, partTypeFunctionCall)
+	_, _, bounded, ok := PartFunctionCall(big)
+	if !ok || len(bounded) > toolDetailMaxBytes+256 || !strings.Contains(string(bounded), `"truncated":true`) {
+		t.Errorf("large args not bounded: len=%d, preview=%s", len(bounded), string(bounded[:min(len(bounded), 100)]))
 	}
 }
 
 func TestPartFunctionResponse(t *testing.T) {
 	part := a2a.NewDataPart(map[string]any{"id": "call-1", "name": "lookup", "response": map[string]any{"ok": true}})
 	part.SetMeta(kagentPartTypeKey, partTypeFunctionResponse)
-	id, name, ok := PartFunctionResponse(part)
-	if !ok || id != "call-1" || name != "lookup" {
-		t.Fatalf("PartFunctionResponse = %q/%q/%v", id, name, ok)
+	id, name, result, errText, ok := PartFunctionResponse(part)
+	if !ok || id != "call-1" || name != "lookup" || string(result) != `{"ok":true}` || errText != "" {
+		t.Fatalf("PartFunctionResponse = %q/%q/%s/%q/%v", id, name, result, errText, ok)
 	}
-	if _, _, ok := PartFunctionCall(part); ok {
+	if _, _, _, ok := PartFunctionCall(part); ok {
 		t.Error("a response must not be reported as a call")
+	}
+
+	failed := a2a.NewDataPart(map[string]any{"id": "call-2", "error": "permission denied"})
+	failed.SetMeta(kagentPartTypeKey, partTypeFunctionResponse)
+	_, _, _, errText, ok = PartFunctionResponse(failed)
+	if !ok || errText != "permission denied" {
+		t.Fatalf("PartFunctionResponse error = %q/%v", errText, ok)
 	}
 }
 

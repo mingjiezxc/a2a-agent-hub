@@ -158,6 +158,24 @@ func marshalTools(tools []turn.ToolCall) string {
 	return marshalJSON(tools)
 }
 
+// marshalToolDetail builds the bounded audit payload for one tool invocation.
+func marshalToolDetail(tool turn.ToolCall) string {
+	out := make(map[string]any, 3)
+	if len(tool.Args) > 0 {
+		out["args"] = tool.Args
+	}
+	if len(tool.Result) > 0 {
+		out["result"] = tool.Result
+	}
+	if tool.Error != "" {
+		out["error"] = tool.Error
+	}
+	if len(out) == 0 {
+		return ""
+	}
+	return marshalJSON(out)
+}
+
 // titleFromText derives a short conversation title from the first user message.
 func titleFromText(text string) string {
 	text = strings.TrimSpace(strings.ReplaceAll(text, "\n", " "))

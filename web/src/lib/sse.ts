@@ -237,6 +237,13 @@ function readUsage(value: unknown): Usage | null {
   }
 }
 
+function readToolPayload(value: unknown): ToolCall['args'] {
+  if (value === null || value === undefined) return undefined
+  if (typeof value === 'string') return value
+  if (typeof value === 'object') return value as Record<string, unknown>
+  return JSON.stringify(value)
+}
+
 function readTool(value: unknown): ToolCall | null {
   const record = asRecord(value)
   if (!record) return null
@@ -248,6 +255,9 @@ function readTool(value: unknown): ToolCall | null {
     status: readString(record, 'status') || 'running',
     source: readString(record, 'source'),
     duration_ms: readNumber(record, 'duration_ms', 'durationMs') ?? null,
+    args: readToolPayload(record.args ?? record.arguments ?? record.params),
+    result: readToolPayload(record.result ?? record.response ?? record.output),
+    error: readString(record, 'error', 'error_message') || undefined,
   }
 }
 

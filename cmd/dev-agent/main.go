@@ -59,8 +59,14 @@ const (
 	triggerHITL          = "/hitl"
 	triggerSlow          = "/slow"
 	triggerError         = "/error"
+	triggerShell         = "/shell"
 
 	hitlExtensionURI = "https://kagent.dev/extensions/hitl/v1"
+
+	kagentThoughtKey    = "kagent.dev/a2a/thought"
+	kagentPartTypeKey   = "kagent.dev/a2a/part-type"
+	partTypeFunctionCall     = "function_call"
+	partTypeFunctionResponse = "function_response"
 
 	maxChunkRunes = 18
 )
@@ -284,6 +290,15 @@ func (e *streamingExecutor) Execute(ctx context.Context, execCtx *a2asrv.Executo
 			}
 			e.complete(execCtx, yield)
 			return
+		case strings.Contains(lower, triggerShell):
+			// Deterministic process log for exercising the web console's
+			// "思考与工具过程" panel: a long reasoning stream plus a
+			// tool call/response pair carrying args and result.
+			if !e.streamProcess(ctx, execCtx, text, yield) {
+				return
+			}
+			e.complete(execCtx, yield)
+			return
 		default:
 			reply := "dev-agent echo: " + text
 			if !e.streamText(ctx, execCtx, reply, e.chunkDelay, yield) {
@@ -301,6 +316,60 @@ func (e *streamingExecutor) Cancel(_ context.Context, execCtx *a2asrv.ExecutorCo
 	return func(yield func(a2a.Event, error) bool) {
 		yield(a2a.NewStatusUpdateEvent(execCtx, a2a.TaskStateCanceled, nil), nil)
 	}
+}
+
+// thoughtTextPart marks a text part as model reasoning, following kagent's
+// kagent.dev/a2a/thought convention understood by the hub.
+func thoughtTextPart(text string) *a2a.Part {
+	part := a2a.NewTextPart(text)
+	part.SetMeta(kagentThoughtKey, true)
+	return part
+}
+
+func processDataPart(kind string, data map[string]any) *a2a.Part {
+	part := a2a.NewDataPart(data)
+	part.SetMeta(kagentPartTypeKey, kind)
+	return part
+}
+
+// streamProcess emits a long reasoning stream plus a function call/response
+// pair so the hub receives thought SSE events, running/terminal tool events,
+// and full args/result without needing an LLM or a real shell.
+func (e *streamingExecutor) streamProcess(
+	ctx context.Context,
+	execCtx *a2asrv.ExecutorContext,
+	text string,
+	yield func(a2a.Event, error) bool,
+) bool {
+	cmd := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(text, triggerShell), ":"))
+	if cmd == "" {
+		cmd = "echo dev-agent-ok"
+	}
+	thoughts := strings.Repeat("推理步骤：先确认命令，再执行，最后核对输出。\n", 60)
+	reasoning := a2a.NewArtifactEvent(execCtx, thoughtTextPart(thoughts))
+	reasoning.Artifact.ID = "dev-agent-thought"
+	if !yield(reasoning, nil) {
+		return false
+	}
+	call := a2a.NewArtifactEvent(execCtx, processDataPart(partTypeFunctionCall, map[string]any{
+		"id": "dev-call-1", "name": "run_shell", "args": map[string]any{"command": cmd},
+	}))
+	call.Artifact.ID = "dev-agent-process"
+	if !yield(call, nil) {
+		return false
+	}
+	response := a2a.NewArtifactUpdateEvent(execCtx, "dev-agent-process", processDataPart(partTypeFunctionResponse, map[string]any{
+		"id": "dev-call-1", "name": "run_shell",
+		"response": map[string]any{"command": cmd, "exit_code": 0, "stdout": "dev-agent-ok\n"},
+	}))
+	if !yield(response, nil) {
+		return false
+	}
+	answer := a2a.NewArtifactEvent(execCtx, a2a.NewTextPart("dev-agent process: "+cmd+" -> dev-agent-ok"))
+	answer.Artifact.ID = "dev-agent-answer"
+	answer.LastChunk = true
+	answer.SetMeta("a2a_hub", fixtureMetadata())
+	return yield(answer, nil)
 }
 
 func (e *streamingExecutor) streamText(

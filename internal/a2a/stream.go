@@ -245,6 +245,7 @@ type pendingTool struct {
 	key     string
 	id      string
 	name    string
+	args    json.RawMessage
 	started time.Time
 }
 
@@ -411,14 +412,14 @@ func (a *accumulator) message(ctx context.Context, msg *a2a.Message, emit bool) 
 			}
 			continue
 		}
-		if id, name, ok := PartFunctionCall(part); ok {
-			if err := a.callTool(ctx, id, name); err != nil {
+		if id, name, args, ok := PartFunctionCall(part); ok {
+			if err := a.callTool(ctx, id, name, args); err != nil {
 				return err
 			}
 			continue
 		}
-		if id, name, ok := PartFunctionResponse(part); ok {
-			if err := a.resultTool(ctx, id, name); err != nil {
+		if id, name, result, errText, ok := PartFunctionResponse(part); ok {
+			if err := a.resultTool(ctx, id, name, result, errText); err != nil {
 				return err
 			}
 			continue
@@ -496,14 +497,14 @@ func (a *accumulator) artifactUpdate(ctx context.Context, artifact *a2a.Artifact
 			}
 			continue
 		}
-		if id, name, ok := PartFunctionCall(part); ok {
-			if err := a.callTool(ctx, id, name); err != nil {
+		if id, name, args, ok := PartFunctionCall(part); ok {
+			if err := a.callTool(ctx, id, name, args); err != nil {
 				return err
 			}
 			continue
 		}
-		if id, name, ok := PartFunctionResponse(part); ok {
-			if err := a.resultTool(ctx, id, name); err != nil {
+		if id, name, result, errText, ok := PartFunctionResponse(part); ok {
+			if err := a.resultTool(ctx, id, name, result, errText); err != nil {
 				return err
 			}
 			continue
@@ -603,7 +604,7 @@ func (a *accumulator) thought(ctx context.Context, text string) error {
 
 // callTool records a function call until its response (or the end of the turn)
 // arrives, so repeated task snapshots do not double count it.
-func (a *accumulator) callTool(ctx context.Context, id, name string) error {
+func (a *accumulator) callTool(ctx context.Context, id, name string, args json.RawMessage) error {
 	key := id
 	if key == "" {
 		key = "name:" + name
@@ -622,14 +623,14 @@ func (a *accumulator) callTool(ctx context.Context, id, name string) error {
 		}
 	}
 	a.seenCalls[key] = struct{}{}
-	pending := &pendingTool{key: key, id: id, name: name, started: time.Now()}
+	pending := &pendingTool{key: key, id: id, name: name, args: args, started: time.Now()}
 	a.pendingTools[key] = pending
 	if name != "" {
 		a.pendingByName[name] = pending
 	}
 	a.toolOrder = append(a.toolOrder, key)
 	if a.toolProgressSink != nil {
-		started := turn.ToolCall{ID: toolCallID(id, name), Name: name, Status: "running", Source: "agent"}
+		started := turn.ToolCall{ID: toolCallID(id, name), Name: name, Status: "running", Source: "agent", Args: args}
 		if err := a.toolProgressSink.ToolStarted(ctx, started); err != nil {
 			return err
 		}
@@ -639,8 +640,8 @@ func (a *accumulator) callTool(ctx context.Context, id, name string) error {
 
 // resultTool emits a completed tool call, correlated with its pending call when
 // possible so the panel can show a duration. A response may carry only the call
-// id; the pending call supplies the display name.
-func (a *accumulator) resultTool(ctx context.Context, id, name string) error {
+// id; the pending call supplies the display name and arguments.
+func (a *accumulator) resultTool(ctx context.Context, id, name string, result json.RawMessage, errText string) error {
 	key := id
 	if key == "" {
 		key = "name:" + name
@@ -658,7 +659,11 @@ func (a *accumulator) resultTool(ctx context.Context, id, name string) error {
 		name = pending.name
 	}
 	a.seenResults[key] = struct{}{}
-	tool := turn.ToolCall{ID: toolCallID(id, name), Name: name, Status: "ok", Source: "agent"}
+	status := "ok"
+	if errText != "" {
+		status = "error"
+	}
+	tool := turn.ToolCall{ID: toolCallID(id, name), Name: name, Status: status, Source: "agent", Result: result, Error: errText}
 	if pending != nil {
 		// Also remember the call's own key so a repeated call snapshot cannot
 		// start a second pending record.
@@ -669,6 +674,7 @@ func (a *accumulator) resultTool(ctx context.Context, id, name string) error {
 		}
 		tool.Name = pending.name
 		tool.ID = toolCallID(pending.id, pending.name)
+		tool.Args = pending.args
 		tool.DurationMS = int(time.Since(pending.started).Milliseconds())
 	} else if tool.ID == "" {
 		tool.ID = toolCallID("", name)
@@ -715,7 +721,7 @@ func (a *accumulator) flushPendingTools(ctx context.Context) error {
 		if p := a.pendingByName[pending.name]; p == pending {
 			delete(a.pendingByName, pending.name)
 		}
-		tool := turn.ToolCall{ID: toolCallID(pending.id, pending.name), Name: pending.name, Status: "called", Source: "agent"}
+		tool := turn.ToolCall{ID: toolCallID(pending.id, pending.name), Name: pending.name, Status: "called", Source: "agent", Args: pending.args}
 		a.tools = append(a.tools, tool)
 		if err := a.sink.Tool(ctx, tool); err != nil {
 			return err

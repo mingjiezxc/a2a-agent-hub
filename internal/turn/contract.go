@@ -4,6 +4,7 @@ package turn
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 )
 
@@ -108,6 +109,13 @@ type ToolCall struct {
 	Status     string `json:"status"`
 	Source     string `json:"source"`
 	DurationMS int    `json:"duration_ms,omitempty"`
+	// Args, Result and Error carry the tool's input and output when the
+	// upstream agent exposes them. They are optional so old records stay
+	// compatible; the web console renders them in full, while the Lark card
+	// keeps its own compact rendering and 30 KB budget.
+	Args   json.RawMessage `json:"args,omitempty"`
+	Result json.RawMessage `json:"result,omitempty"`
+	Error  string          `json:"error,omitempty"`
 }
 
 // Sink receives streaming turn events. Implementations must be safe for the
