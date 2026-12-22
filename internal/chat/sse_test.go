@@ -140,6 +140,42 @@ func TestSSETurnSequence(t *testing.T) {
 	}
 }
 
+func TestSSEThoughtEventAndPersistedThoughts(t *testing.T) {
+	agentSrv := newFakeAgentServer(t, true)
+	env := newTestEnv(t, agentSrv.url)
+	conv := env.createConversation()
+
+	rec := env.doJSON(env.user, "POST", "/api/conversations/"+conv.ID+"/turns", map[string]any{"text": "thought please"})
+	if rec.Code != 200 {
+		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	events := parseSSE(t, rec.Body.String())
+	var thought strings.Builder
+	for _, ev := range events {
+		if ev.Event == "thought" {
+			text, _ := ev.Data["text"].(string)
+			thought.WriteString(text)
+		}
+	}
+	if thought.String() != "内部推理：先取服务列表" {
+		t.Fatalf("thought stream = %q (%v)", thought.String(), eventNames(events))
+	}
+	last := events[len(events)-1]
+	if last.Event != "done" {
+		t.Fatalf("last event = %q", last.Event)
+	}
+	if last.Data["thoughts"] != "内部推理：先取服务列表" {
+		t.Fatalf("done thoughts = %q", last.Data["thoughts"])
+	}
+	_, messages, err := env.svc.GetConversation(context.Background(), env.user.ID, conv.ID)
+	if err != nil {
+		t.Fatalf("get conversation: %v", err)
+	}
+	if len(messages) != 2 || messages[1].Thoughts != "内部推理：先取服务列表" {
+		t.Fatalf("persisted messages = %+v", messages)
+	}
+}
+
 func TestSSEErrorEvent(t *testing.T) {
 	agentSrv := newFakeAgentServer(t, true)
 	env := newTestEnv(t, agentSrv.url)

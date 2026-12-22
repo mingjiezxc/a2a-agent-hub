@@ -523,6 +523,72 @@ func TestHandlerCancelStopsRunningTurn(t *testing.T) {
 	waitFor(t, time.Second, func() bool { return f.h.Running() == 0 })
 }
 
+// TestHandlerQueuesConsecutiveMessagesWithoutSupersede ensures a second message
+// in the same chat starts its own turn instead of canceling the first: both
+// turns run concurrently from the handler's perspective (the chat service
+// serializes them), and /cancel cancels every active/queued turn.
+func TestHandlerQueuesConsecutiveMessagesWithoutSupersede(t *testing.T) {
+	f := newHandlerFixture(t, nil)
+	gate := make(chan struct{})
+	f.runner.mu.Lock()
+	f.runner.gate = gate
+	f.runner.mu.Unlock()
+
+	ctx := context.Background()
+	done1 := make(chan error, 1)
+	done2 := make(chan error, 1)
+	go func() { done1 <- f.h.HandleMessage(ctx, f.rt, f.msg("第一条")) }()
+	waitFor(t, 2*time.Second, func() bool { return f.h.Running() == 1 })
+	go func() { done2 <- f.h.HandleMessage(ctx, f.rt, f.msg("第二条")) }()
+	waitFor(t, 2*time.Second, func() bool { return f.h.Running() == 2 })
+
+	if len(f.runner.calls()) != 2 {
+		t.Fatalf("both messages must enter the runner: %+v", f.runner.calls())
+	}
+	// Release the gate: both turns complete normally (neither was canceled).
+	close(gate)
+	for i, ch := range []chan error{done1, done2} {
+		select {
+		case err := <-ch:
+			if err != nil {
+				t.Fatalf("message %d failed: %v", i+1, err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("message %d did not finish", i+1)
+		}
+	}
+	if got := len(f.card.callsOf("create")); got < 2 {
+		t.Fatalf("each message must get its own card, got %d create calls", got)
+	}
+}
+
+func TestHandlerCancelStopsAllQueuedTurns(t *testing.T) {
+	f := newHandlerFixture(t, nil)
+	gate := make(chan struct{})
+	f.runner.mu.Lock()
+	f.runner.gate = gate
+	f.runner.mu.Unlock()
+	ctx := context.Background()
+	done := make(chan error, 2)
+	go func() { done <- f.h.HandleMessage(ctx, f.rt, f.msg("第一条")) }()
+	waitFor(t, 2*time.Second, func() bool { return f.h.Running() == 1 })
+	go func() { done <- f.h.HandleMessage(ctx, f.rt, f.msg("第二条")) }()
+	waitFor(t, 2*time.Second, func() bool { return f.h.Running() == 2 })
+	if err := f.h.HandleMessage(ctx, f.rt, f.msg("/cancel")); err != nil {
+		t.Fatalf("/cancel: %v", err)
+	}
+	// Closing the gate must not resurrect canceled turns: runner saw ctx.Done.
+	close(gate)
+	for i := 0; i < 2; i++ {
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("turn %d did not finish after /cancel", i+1)
+		}
+	}
+	waitFor(t, 2*time.Second, func() bool { return f.h.Running() == 0 })
+}
+
 func TestHandlerNoAvailableAgentsConfigured(t *testing.T) {
 	f := newHandlerFixture(t, func(o *HandlerOptions) {
 		o.Agents = &fakeAgents{}

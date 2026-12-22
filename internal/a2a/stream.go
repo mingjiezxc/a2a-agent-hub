@@ -220,6 +220,8 @@ type accumulator struct {
 	reasoningArtifacts map[string]struct{}
 	thoughtSink        turn.ThoughtSink
 	hasThoughtSink     bool
+	toolProgressSink   turn.ToolProgressSink
+	thoughts           strings.Builder
 	reported           bool
 	tools              []turn.ToolCall
 	seenTools          map[string]struct{}
@@ -241,12 +243,14 @@ type accumulator struct {
 // pendingTool is a function call waiting for its response.
 type pendingTool struct {
 	key     string
+	id      string
 	name    string
 	started time.Time
 }
 
 func newAccumulator(sink turn.Sink) *accumulator {
 	thought, hasThought := turn.ResolveThoughtSink(sink)
+	progress, _ := turn.ResolveToolProgressSink(sink)
 	return &accumulator{
 		sink:               sink,
 		seenMessages:       make(map[string]struct{}),
@@ -255,6 +259,7 @@ func newAccumulator(sink turn.Sink) *accumulator {
 		reasoningArtifacts: make(map[string]struct{}),
 		thoughtSink:        thought,
 		hasThoughtSink:     hasThought,
+		toolProgressSink:   progress,
 		seenTools:          make(map[string]struct{}),
 		pendingTools:       make(map[string]*pendingTool),
 		pendingByName:      make(map[string]*pendingTool),
@@ -407,7 +412,9 @@ func (a *accumulator) message(ctx context.Context, msg *a2a.Message, emit bool) 
 			continue
 		}
 		if id, name, ok := PartFunctionCall(part); ok {
-			a.callTool(id, name)
+			if err := a.callTool(ctx, id, name); err != nil {
+				return err
+			}
 			continue
 		}
 		if id, name, ok := PartFunctionResponse(part); ok {
@@ -490,7 +497,9 @@ func (a *accumulator) artifactUpdate(ctx context.Context, artifact *a2a.Artifact
 			continue
 		}
 		if id, name, ok := PartFunctionCall(part); ok {
-			a.callTool(id, name)
+			if err := a.callTool(ctx, id, name); err != nil {
+				return err
+			}
 			continue
 		}
 		if id, name, ok := PartFunctionResponse(part); ok {
@@ -586,6 +595,7 @@ func (a *accumulator) thought(ctx context.Context, text string) error {
 		return nil
 	}
 	if a.thoughtSink != nil {
+		a.thoughts.WriteString(text)
 		return a.thoughtSink.Thought(ctx, text)
 	}
 	return a.delta(ctx, text)
@@ -593,31 +603,38 @@ func (a *accumulator) thought(ctx context.Context, text string) error {
 
 // callTool records a function call until its response (or the end of the turn)
 // arrives, so repeated task snapshots do not double count it.
-func (a *accumulator) callTool(id, name string) {
+func (a *accumulator) callTool(ctx context.Context, id, name string) error {
 	key := id
 	if key == "" {
 		key = "name:" + name
 	}
 	if _, seen := a.seenCalls[key]; seen {
-		return
+		return nil
 	}
 	if _, done := a.seenResults[key]; done {
 		// The response arrived before the call snapshot; do not add a
 		// second "called" record for an already completed invocation.
-		return
+		return nil
 	}
 	if name != "" {
 		if _, done := a.seenResults["name:"+name]; done {
-			return
+			return nil
 		}
 	}
 	a.seenCalls[key] = struct{}{}
-	pending := &pendingTool{key: key, name: name, started: time.Now()}
+	pending := &pendingTool{key: key, id: id, name: name, started: time.Now()}
 	a.pendingTools[key] = pending
 	if name != "" {
 		a.pendingByName[name] = pending
 	}
 	a.toolOrder = append(a.toolOrder, key)
+	if a.toolProgressSink != nil {
+		started := turn.ToolCall{ID: toolCallID(id, name), Name: name, Status: "running", Source: "agent"}
+		if err := a.toolProgressSink.ToolStarted(ctx, started); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // resultTool emits a completed tool call, correlated with its pending call when
@@ -641,7 +658,7 @@ func (a *accumulator) resultTool(ctx context.Context, id, name string) error {
 		name = pending.name
 	}
 	a.seenResults[key] = struct{}{}
-	tool := turn.ToolCall{Name: name, Status: "ok", Source: "agent"}
+	tool := turn.ToolCall{ID: toolCallID(id, name), Name: name, Status: "ok", Source: "agent"}
 	if pending != nil {
 		// Also remember the call's own key so a repeated call snapshot cannot
 		// start a second pending record.
@@ -651,7 +668,10 @@ func (a *accumulator) resultTool(ctx context.Context, id, name string) error {
 			delete(a.pendingByName, pending.name)
 		}
 		tool.Name = pending.name
+		tool.ID = toolCallID(pending.id, pending.name)
 		tool.DurationMS = int(time.Since(pending.started).Milliseconds())
+	} else if tool.ID == "" {
+		tool.ID = toolCallID("", name)
 	}
 	a.tools = append(a.tools, tool)
 	return a.sink.Tool(ctx, tool)
@@ -695,13 +715,25 @@ func (a *accumulator) flushPendingTools(ctx context.Context) error {
 		if p := a.pendingByName[pending.name]; p == pending {
 			delete(a.pendingByName, pending.name)
 		}
-		tool := turn.ToolCall{Name: pending.name, Status: "called", Source: "agent"}
+		tool := turn.ToolCall{ID: toolCallID(pending.id, pending.name), Name: pending.name, Status: "called", Source: "agent"}
 		a.tools = append(a.tools, tool)
 		if err := a.sink.Tool(ctx, tool); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// toolCallID returns the stable invocation id shared by the running event and
+// its completion. Agents that omit ids are keyed by name, matching correlation.
+func toolCallID(id, name string) string {
+	if id != "" {
+		return id
+	}
+	if name != "" {
+		return "name:" + name
+	}
+	return ""
 }
 
 func (a *accumulator) setState(ctx context.Context, state turn.State, detail string) error {
@@ -760,6 +792,7 @@ func (a *accumulator) finish(ctx context.Context, err error) (turn.Result, error
 		_ = a.sink.Delta(ctx, a.status.String())
 	}
 	a.res.Text = a.text.String()
+	a.res.Thoughts = a.thoughts.String()
 	a.res.Tools = a.tools
 	if a.reported {
 		a.res.Usage = turn.Usage{

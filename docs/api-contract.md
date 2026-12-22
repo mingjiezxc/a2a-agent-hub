@@ -473,9 +473,23 @@ Conversation:
 ```json
 { "id": "cv_...", "agent_id": "ag_...", "agent_name": "Research Agent", "title": "新对话",
   "source": "web", "context_id": null, "task_id": null, "last_message": "…",
+  "active_turn": null,
+  "queued_turns": [],
   "pending_input": null, "waiting_for_input": false,
   "created_at": "...", "updated_at": "..." }
 ```
+
+`active_turn` is the conversation's running turn (or omitted/null) and
+`queued_turns` lists still-waiting turns in execution order, each with
+`{ "turn_id", "state": "queued", "text", "queue_position", "created_at" }`.
+A conversation has at most one running turn; new messages enqueue behind it.
+Decisions answering an open HITL request use priority 0 and run as soon as the
+running turn finishes, even while the conversation is paused for input. While
+a structured request is open, ordinary messages wait; after a note on an
+all-approved tool decision, an automatic priority-1 follow-up turn carries the
+remark (see HITL). `POST /api/turns/{id}/cancel` cancels either a running or a
+still-queued turn. A Web/Lark disconnect stops streaming only; the accepted
+turn keeps running and is persisted.
 
 `pending_input` is the conversation's open structured HITL request (see
 [Human-in-the-loop](#human-in-the-loop-hitl)); it is omitted when there is
@@ -487,10 +501,17 @@ Message:
 ```json
 { "id": "msg_...", "conversation_id": "cv_...", "role": "user|assistant",
   "content": "markdown", "parts": [], "usage": { "input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "source": "unknown" },
-  "tools": [{ "name": "web_search", "status": "ok", "source": "agent", "duration_ms": 120 }],
+  "tools": [{ "id": "call-1", "name": "web_search", "status": "ok", "source": "agent", "duration_ms": 120 }],
+  "thoughts": "内部推理：…",
   "trace_id": "...", "error_code": "1006", "error_message": "上游服务调用失败：...",
   "created_at": "..." }
 ```
+
+Assistant messages may carry `thoughts`: the reasoning stream captured when the
+agent marks text parts as reasoning. It is rendered in a separate collapsed
+process panel and is never mixed into `content`. `tools[].id` is the stable
+call id shared by the live `running` event and its completion. Older rows omit
+`thoughts` (empty) and tool ids.
 
 `error_code` and `error_message` are present on assistant messages for a failed
 turn. `error_code` follows the error-code table above; `error_message` is the
@@ -515,19 +536,39 @@ per attachment (other messages keep `"parts": []`):
 | GET | `/api/conversations/{id}` | — | own; returns `{ "conversation": {...}, "messages": [...] }` |
 | PATCH | `/api/conversations/{id}` | `{ "title" }` | own |
 | DELETE | `/api/conversations/{id}` | — | own |
-| POST | `/api/conversations/{id}/turns` | `{ "text", "context_id"?, "task_id"? }` | SSE response, `Content-Type: text/event-stream` |
-| POST | `/api/turns/{id}/cancel` | — | own running turn |
-| POST | `/api/input-requests/{id}/answer` | `{ "kind", "approvals"?, "answers"? }` | own paused request; claims the request and streams the resumed turn over SSE |
+| POST | `/api/conversations/{id}/turns` | `{ "text", "context_id"?, "task_id"? }` | SSE response, `Content-Type: text/event-stream`; accepted and queued durably |
+| POST | `/api/turns/{id}/cancel` | — | own running or queued turn |
+| POST | `/api/input-requests/{id}/answer` | `{ "kind", "approvals"?, "answers"?, "note"? }` | own paused request; claims the request, then queues and streams the resumed turn over SSE |
 | POST | `/api/input-requests/{id}/cancel` | — | own open request; closes it and best-effort cancels the upstream task |
 | GET | `/api/attachments/{id}/content` | — | owner or admin; streams the stored bytes with `Content-Type`, `Content-Disposition` and `Cache-Control: private, no-store`; 401 unauthenticated, 404 for another user's or unknown attachment |
 
-SSE events use `event:` names and one JSON object per `data:`. See plan §5.3.
-The stream always ends with `done` or `error`; heartbeat comments `: ping`
-every 15s. The `error` event carries `{ "code", "message", "trace_id" }`, where
-`code` is an API error code and `message` is the readable failure reason.
-`done` also carries `pending_input` (the same DTO as the conversation field,
-or `null`): when the resumed agent pauses again, the next form is available
-immediately without a second request.
+SSE events use `event:` names and one JSON object per `data:`. The stream
+starts with `turn.start` (carrying `state: "queued"` plus `turn_id`,
+`conversation_id`, `message_id`, `trace_id`) and always ends with `done` or
+`error`; heartbeat comments `: ping` every 15s. Events are:
+
+- `status` — `{ "state", "detail" }`: `queued` (with detail while waiting), then
+  `submitted`/`working`/`completed`/`failed`/`canceled`/`input_required`.
+- `delta` — `{ "text" }` for answer text.
+- `thought` — `{ "text" }` for reasoning, delivered separately from answer
+  deltas; the final text is also returned as `thoughts` on `done`.
+- `tool` — a `ToolCall` object `{ "id", "name", "status", "source",
+  "duration_ms" }`. `status: "running"` arrives when the call starts;
+  `called` or `ok`/`error` follows with the same `id`.
+- `artifact`, `usage` — as before.
+- `error` — `{ "code", "message", "trace_id" }`, where `code` is an API error
+  code and `message` is the readable failure reason.
+- `done` — `{ "turn_id", "conversation_id", "message_id", "task_id",
+  "context_id", "state", "usage", "tools", "text", "thoughts", "trace_id",
+  "pending_input" }`. `pending_input` is the same DTO as the conversation
+  field, or `null`: when the resumed agent pauses again, the next form is
+  available immediately without a second request.
+
+A disconnect stops only the subscription; a queued/running interactive turn
+continues in the background and can be cancelled via `POST /api/turns/{id}/cancel`.
+Turns accepted in one conversation run strictly FIFO, at most one at a time;
+different conversations run in parallel. After a restart, `running` turns are
+marked failed with an interruption message and `queued` turns resume in order.
 A turn for an agent the caller may not use is rejected with 403 and persists
 nothing (see [Agent access control](#agent-access-control)).
 
@@ -552,9 +593,20 @@ Answer bodies:
 
 ```json
 { "kind": "tool_approval",
-  "approvals": [{ "id": "tool-1", "approved": false, "rejection_reason": "…" }] }
-{ "kind": "ask_user", "answers": [["us-east-1"], ["follow-up text"]] }
+  "approvals": [{ "id": "tool-1", "approved": false, "rejection_reason": "…" }],
+  "note": "可选备注（最多 2000 字，可多行）" }
+{ "kind": "ask_user", "answers": [["us-east-1"], ["follow-up text"]], "note": "…" }
 ```
+
+`note` is optional and accepted for both kinds. The canonical stored user
+message and `DecisionSummary` append `备注：<note>` (newlines preserved). On the
+wire, kagent HITL v1 has no note field, so the Hub delivers it compatibly: a
+note with a rejected tool is appended to that rejected call's
+`rejection_reason` (after any existing reason); a note with `ask_user` is
+appended to the first answer; a note on an all-approved tool decision is sent
+as an automatic priority-1 follow-up user turn (`确认备注：<note>`) after the
+decision turn completes. That follow-up waits if the resumed turn pauses again
+and is discarded if the decision turn fails or is canceled.
 
 Every tool id must be decided exactly once; ask_user answers are positional and
 must cover every question, with single-choice questions limited to one value.

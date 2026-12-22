@@ -79,6 +79,7 @@ const (
 	LarkAppStatusActive     = "active"
 	LarkAppStatusError      = "error"
 
+	TurnQueued        = "queued"
 	TurnRunning       = "running"
 	TurnCompleted     = "completed"
 	TurnFailed        = "failed"
@@ -320,6 +321,7 @@ type Message struct {
 	TraceID        string    `json:"trace_id,omitempty"`
 	UsageJSON      string    `json:"usage,omitempty"`
 	ToolsJSON      string    `json:"tools,omitempty"`
+	ThoughtsJSON   string    `json:"thoughts,omitempty"`
 	ErrorCode      string    `json:"error_code,omitempty"`
 	ErrorMessage   string    `json:"error_message,omitempty"`
 	CreatedAt      time.Time `json:"created_at"`
@@ -335,6 +337,7 @@ type Turn struct {
 	TraceID        string     `json:"trace_id"`
 	TaskID         string     `json:"task_id"`
 	ContextID      string     `json:"context_id"`
+	UserMessageID  string     `json:"-"`
 	StartedAt      time.Time  `json:"started_at"`
 	EndedAt        *time.Time `json:"ended_at,omitempty"`
 }

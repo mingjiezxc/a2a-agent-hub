@@ -84,6 +84,26 @@ describe('parseTurnEvent', () => {
     })
   })
 
+  it('maps thought frames and keeps tool ids', () => {
+    expect(
+      parseTurnEvent({ event: 'thought', data: '{"text":"先查服务"}', id: '' }),
+    ).toEqual({ type: 'thought', text: '先查服务' })
+    expect(
+      parseTurnEvent({
+        event: 'tool',
+        data: '{"id":"call-9","name":"exec","status":"running","source":"agent"}',
+        id: '',
+      }),
+    ).toEqual({
+      type: 'tool',
+      id: 'call-9',
+      name: 'exec',
+      status: 'running',
+      source: 'agent',
+      duration_ms: null,
+    })
+  })
+
   it('maps artifact, tool and usage frames', () => {
     expect(
       parseTurnEvent({
@@ -101,6 +121,7 @@ describe('parseTurnEvent', () => {
       }),
     ).toEqual({
       type: 'tool',
+      id: '',
       name: 'web_search',
       status: 'ok',
       source: 'mcp',
@@ -212,11 +233,25 @@ describe('turnStreamReducer', () => {
     })
     state = turnStreamReducer(state, {
       type: 'event',
-      event: { type: 'tool', name: 'search', status: 'running', source: 'mcp', duration_ms: null },
+      event: {
+        type: 'tool',
+        id: 'call-1',
+        name: 'search',
+        status: 'running',
+        source: 'mcp',
+        duration_ms: null,
+      },
     })
     state = turnStreamReducer(state, {
       type: 'event',
-      event: { type: 'tool', name: 'search', status: 'ok', source: 'mcp', duration_ms: 120 },
+      event: {
+        type: 'tool',
+        id: 'call-1',
+        name: 'search',
+        status: 'ok',
+        source: 'mcp',
+        duration_ms: 120,
+      },
     })
     state = turnStreamReducer(state, {
       type: 'event',
@@ -239,6 +274,7 @@ describe('turnStreamReducer', () => {
         contextId: '',
         state: 'completed',
         text: '你好，世界',
+        thoughts: '',
         usage: null,
         tools: [],
         pendingInput: null,
@@ -252,6 +288,90 @@ describe('turnStreamReducer', () => {
     expect(state.usage?.total_tokens).toBe(7)
     expect(state.tools).toHaveLength(1)
     expect(state.tools[0]).toMatchObject({ name: 'search', status: 'ok', duration_ms: 120 })
+  })
+
+  it('accumulates thoughts and tracks the queued phase', () => {
+    let state = turnStreamReducer(initialTurnState, { type: 'start', at: 100 })
+    state = turnStreamReducer(state, {
+      type: 'event',
+      event: {
+        type: 'turn.start',
+        turnId: 'trn_q',
+        messageId: 'msg_1',
+        conversationId: 'cv_1',
+        traceId: 'trace-q',
+        taskId: '',
+        contextId: '',
+        state: 'queued',
+      },
+    })
+    expect(state.phase).toBe('queued')
+    state = turnStreamReducer(state, {
+      type: 'event',
+      event: { type: 'status', state: 'queued', detail: '排队中，前面有 1 条' },
+    })
+    state = turnStreamReducer(state, {
+      type: 'event',
+      event: { type: 'thought', text: '先' },
+    })
+    state = turnStreamReducer(state, {
+      type: 'event',
+      event: { type: 'thought', text: '想一想' },
+    })
+    expect(state.thoughts).toBe('先想一想')
+    state = turnStreamReducer(state, {
+      type: 'event',
+      event: { type: 'status', state: 'working', detail: '' },
+    })
+    expect(state.phase).toBe('streaming')
+    expect(state.statusDetail).toBe('')
+    state = turnStreamReducer(state, {
+      type: 'event',
+      event: {
+        type: 'done',
+        turnId: 'trn_q',
+        messageId: 'msg_2',
+        traceId: 'trace-q',
+        taskId: '',
+        contextId: '',
+        state: 'completed',
+        text: '答案',
+        thoughts: '先想一想',
+        usage: null,
+        tools: [],
+        pendingInput: null,
+      },
+    })
+    expect(state.thoughts).toBe('先想一想')
+  })
+
+  it('merges a running tool call with its completed event by id', () => {
+    let state = turnStreamReducer(initialTurnState, { type: 'start' })
+    state = turnStreamReducer(state, {
+      type: 'event',
+      event: {
+        type: 'tool',
+        id: 'call-1',
+        name: 'exec',
+        status: 'running',
+        source: 'agent',
+        duration_ms: null,
+      },
+    })
+    state = turnStreamReducer(state, {
+      type: 'event',
+      event: {
+        type: 'tool',
+        id: 'call-1',
+        name: 'exec',
+        status: 'ok',
+        source: 'agent',
+        duration_ms: 25,
+      },
+    })
+    expect(state.tools).toEqual([
+      { id: 'call-1', name: 'exec', status: 'ok', source: 'agent', duration_ms: 25 },
+    ])
   })
 
   it('marks an unterminated stream as disconnected with a reconnect hint', () => {

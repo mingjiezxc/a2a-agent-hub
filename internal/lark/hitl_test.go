@@ -82,6 +82,10 @@ func TestBuildInputRequestCardToolApproval(t *testing.T) {
 		t.Fatalf("form missing: %s", raw)
 	}
 	fields := formElements(form)
+	note := findFieldByName(fields, "note")
+	if note == nil || note["tag"] != "input" || note["input_type"] != "multiline_text" {
+		t.Fatalf("note field missing: %+v", fields)
+	}
 	selectField := findTopElement(fields, "select_static")
 	if selectField == nil || selectField["name"] != "t0" || selectField["required"] != true {
 		t.Fatalf("tool select = %+v", selectField)
@@ -148,9 +152,22 @@ func TestBuildInputRequestCardAskUser(t *testing.T) {
 			inputs++
 		}
 	}
-	if selects != 1 || multi != 1 || inputs != 1 {
+	if selects != 1 || multi != 1 || inputs != 2 {
 		t.Fatalf("component counts select/multi/input = %d/%d/%d", selects, multi, inputs)
 	}
+	note := findFieldByName(fields, "note")
+	if note == nil || note["input_type"] != "multiline_text" || note["max_length"] != float64(2000) {
+		t.Fatalf("note field = %+v", note)
+	}
+}
+
+func findFieldByName(fields []map[string]any, name string) map[string]any {
+	for _, field := range fields {
+		if field["name"] == name {
+			return field
+		}
+	}
+	return nil
 }
 
 func TestBuildInputRequestCardFallsBackWhenOversize(t *testing.T) {
@@ -396,6 +413,42 @@ func (f *fakeInputs) OpenInputForConversation(_ context.Context, conversationID 
 	return &rec, nil
 }
 
+func TestDecisionFromCardFormNote(t *testing.T) {
+	toolReq := &turn.InputRequest{
+		Kind:  turn.InputRequestToolApproval,
+		Tools: []turn.ToolApprovalRequest{{ID: "tool-1", Name: "kubectl_apply"}},
+	}
+	decision, err := DecisionFromCardForm(toolReq, map[string]any{
+		"t0": "reject", "t0_reason": "风险太高", "note": "  请先在测试环境验证  ",
+	})
+	if err != nil {
+		t.Fatalf("DecisionFromCardForm: %v", err)
+	}
+	if decision.Note != "请先在测试环境验证" {
+		t.Fatalf("note = %q", decision.Note)
+	}
+	if decision.Approvals[0].RejectionReason != "风险太高" {
+		t.Fatalf("reason changed: %+v", decision.Approvals[0])
+	}
+	askReq := &turn.InputRequest{
+		Kind:      turn.InputRequestAskUser,
+		ID:        "q-1",
+		Questions: []turn.AskUserQuestion{{Question: "Region?"}},
+	}
+	decision, err = DecisionFromCardForm(askReq, map[string]any{"q0": "cn", "note": "备注内容"})
+	if err != nil {
+		t.Fatalf("DecisionFromCardForm ask: %v", err)
+	}
+	if decision.Note != "备注内容" {
+		t.Fatalf("note = %q", decision.Note)
+	}
+	if _, err := DecisionFromCardForm(toolReq, map[string]any{
+		"t0": "approve", "note": strings.Repeat("长", 2001),
+	}); err == nil {
+		t.Fatal("oversize note must be rejected")
+	}
+}
+
 func TestHandlerHitlCardActionClaimsAndContinues(t *testing.T) {
 	inputs := &fakeInputs{}
 	f := newHandlerFixture(t, func(opts *HandlerOptions) { opts.Inputs = inputs })
@@ -581,7 +634,9 @@ func TestHandlerCancelTurnStopsRunningTurn(t *testing.T) {
 	f := newHandlerFixture(t, nil)
 	canceled := make(chan struct{})
 	f.h.mu.Lock()
-	f.h.running["la_1:oc_p2p_1"] = runningTurn{cancel: func() { close(canceled) }}
+	f.h.running["la_1:oc_p2p_1"] = map[uint64]runningTurn{
+		1: {cancel: func() { close(canceled) }, token: 1},
+	}
 	f.h.mu.Unlock()
 	resp, err := f.h.HandleCardAction(context.Background(), f.rt, CardAction{
 		OpenID: "ou_user_1", ChatID: "oc_p2p_1", Action: CardActionCancelTurn,

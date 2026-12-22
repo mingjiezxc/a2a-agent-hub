@@ -175,6 +175,9 @@ func (s *Service) CancelInputRequest(ctx context.Context, userID, recordID strin
 	if !claimed {
 		return ErrInputNotOpen
 	}
+	if turnID := strings.TrimSpace(rec.TurnID); turnID != "" {
+		s.cancelFollowUpsForTurn(context.WithoutCancel(ctx), turnID)
+	}
 	if strings.TrimSpace(rec.TaskID) == "" {
 		return nil
 	}

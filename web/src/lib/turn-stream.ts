@@ -5,6 +5,7 @@ export type TurnPhase =
   | 'idle'
   | 'connecting'
   | 'streaming'
+  | 'queued'
   | 'done'
   | 'error'
   | 'disconnected'
@@ -19,6 +20,7 @@ export interface TurnStreamError {
 export interface TurnStreamState {
   phase: TurnPhase
   text: string
+  thoughts: string
   status: string
   statusDetail: string
   turnId: string
@@ -38,6 +40,7 @@ export interface TurnStreamState {
 export const initialTurnState: TurnStreamState = {
   phase: 'idle',
   text: '',
+  thoughts: '',
   status: '',
   statusDetail: '',
   turnId: '',
@@ -63,14 +66,25 @@ export type TurnAction =
   | { type: 'reset' }
 
 function mergeTool(tools: ToolCall[], next: ToolCall): ToolCall[] {
-  const index = tools.findIndex((tool) => tool.name === next.name && tool.source === next.source)
-  if (index === -1) return [...tools, next]
-  if (tools[index].status === 'running' || !tools[index].duration_ms) {
-    const updated = [...tools]
-    updated[index] = next
-    return updated
+  // Prefer the stable tool call id; fall back to name+source for agents that
+  // omit ids on completed calls.
+  let index = next.id ? tools.findIndex((tool) => tool.id === next.id) : -1
+  if (index === -1) {
+    index = tools.findIndex(
+      (tool) => tool.name === next.name && tool.source === next.source,
+    )
   }
-  return [...tools, next]
+  if (index === -1) return [...tools, next]
+  const current = tools[index]
+  const updated = [...tools]
+  updated[index] = {
+    ...current,
+    ...next,
+    id: next.id || current.id,
+    duration_ms: next.duration_ms ?? current.duration_ms,
+    status: next.status || current.status,
+  }
+  return updated
 }
 
 function mergeArtifact(artifacts: Artifact[], next: Artifact): Artifact[] {
@@ -86,7 +100,7 @@ function applyEvent(state: TurnStreamState, event: TurnEvent): TurnStreamState {
     case 'turn.start':
       return {
         ...state,
-        phase: 'streaming',
+        phase: event.state === 'queued' ? 'queued' : 'streaming',
         turnId: event.turnId || state.turnId,
         messageId: event.messageId || state.messageId,
         traceId: event.traceId || state.traceId,
@@ -95,19 +109,28 @@ function applyEvent(state: TurnStreamState, event: TurnEvent): TurnStreamState {
         status: event.state || state.status,
       }
     case 'status': {
+      // A detail-less status frame keeps the previous explanatory detail unless
+      // it is a state transition that supersedes it.
       const next: TurnStreamState = {
         ...state,
         status: event.state || state.status,
-        statusDetail: event.detail || state.statusDetail,
+        statusDetail: event.detail || (event.state ? '' : state.statusDetail),
       }
-      if (event.state === 'canceled') next.phase = 'canceled'
+      if (event.state === 'queued') next.phase = 'queued'
+      else if (event.state === 'canceled') next.phase = 'canceled'
+      else if (event.state === 'working' || event.state === 'submitted') next.phase = 'streaming'
       return next
     }
     case 'delta':
       return {
         ...state,
-        phase: 'streaming',
+        phase: state.phase === 'queued' ? 'queued' : 'streaming',
         text: state.text + event.text,
+      }
+    case 'thought':
+      return {
+        ...state,
+        thoughts: state.thoughts + event.text,
       }
     case 'artifact':
       return { ...state, artifacts: mergeArtifact(state.artifacts, event) }
@@ -115,6 +138,7 @@ function applyEvent(state: TurnStreamState, event: TurnEvent): TurnStreamState {
       return {
         ...state,
         tools: mergeTool(state.tools, {
+          id: event.id,
           name: event.name,
           status: event.status,
           source: event.source,
@@ -137,6 +161,10 @@ function applyEvent(state: TurnStreamState, event: TurnEvent): TurnStreamState {
         ...state,
         phase: 'done',
         text,
+        thoughts:
+          event.thoughts && event.thoughts.length >= state.thoughts.length
+            ? event.thoughts
+            : state.thoughts,
         status: event.state || 'completed',
         statusDetail: '',
         turnId: event.turnId || state.turnId,
@@ -220,5 +248,5 @@ export function turnStreamReducer(state: TurnStreamState, action: TurnAction): T
 }
 
 export function isTurnActive(phase: TurnPhase): boolean {
-  return phase === 'connecting' || phase === 'streaming'
+  return phase === 'connecting' || phase === 'streaming' || phase === 'queued'
 }

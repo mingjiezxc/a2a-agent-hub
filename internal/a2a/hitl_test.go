@@ -188,6 +188,104 @@ func TestHITLResponseMessage(t *testing.T) {
 	}
 }
 
+func TestHITLPayloadCarriesNoteCompatibly(t *testing.T) {
+	toolReq := &turn.InputRequest{
+		Kind:   turn.InputRequestToolApproval,
+		TaskID: "task-1",
+		Tools: []turn.ToolApprovalRequest{
+			{ID: "a", Name: "apply"},
+			{ID: "b", Name: "delete"},
+		},
+	}
+	// Rejected with an existing reason: the note is appended after it.
+	decision := &turn.InputDecision{
+		Kind: turn.InputRequestToolApproval,
+		Note: "先灰度\n再全量",
+		Approvals: []turn.ToolApprovalDecision{
+			{ID: "a", Approved: true},
+			{ID: "b", Approved: false, RejectionReason: "out of scope"},
+		},
+	}
+	payload, err := HITLPayload(toolReq, decision)
+	if err != nil {
+		t.Fatalf("payload: %v", err)
+	}
+	approvals := payload["approvals"].([]map[string]any)
+	if approvals[1]["rejection_reason"] != "out of scope\n备注：先灰度\n再全量" {
+		t.Fatalf("rejection_reason = %q", approvals[1]["rejection_reason"])
+	}
+	if _, has := payload["note"]; has {
+		t.Fatal("note must not be sent as an unknown protocol field")
+	}
+	// Rejected without a reason: the note becomes the reason.
+	decision2 := &turn.InputDecision{
+		Kind:      turn.InputRequestToolApproval,
+		Note:      "风险高",
+		Approvals: []turn.ToolApprovalDecision{{ID: "a", Approved: true}, {ID: "b", Approved: false}},
+	}
+	payload2, err := HITLPayload(toolReq, decision2)
+	if err != nil {
+		t.Fatalf("payload2: %v", err)
+	}
+	if got := payload2["approvals"].([]map[string]any)[1]["rejection_reason"]; got != "备注：风险高" {
+		t.Fatalf("rejection_reason = %#v", got)
+	}
+	// All approved: payload unchanged, the Hub sends the follow-up instead.
+	allApproved := &turn.InputDecision{
+		Kind:      turn.InputRequestToolApproval,
+		Note:      "备注",
+		Approvals: []turn.ToolApprovalDecision{{ID: "a", Approved: true}, {ID: "b", Approved: true}},
+	}
+	payload3, err := HITLPayload(toolReq, allApproved)
+	if err != nil {
+		t.Fatalf("payload3: %v", err)
+	}
+	if _, has := payload3["approvals"].([]map[string]any)[0]["rejection_reason"]; has {
+		t.Fatalf("all-approved response gained a note field: %#v", payload3)
+	}
+
+	askReq := &turn.InputRequest{
+		Kind:      turn.InputRequestAskUser,
+		ID:        "q-1",
+		TaskID:    "task-2",
+		Questions: []turn.AskUserQuestion{{Question: "Region?", Choices: []string{"a", "b"}}, {Question: "Why?"}},
+	}
+	askPayload, err := HITLPayload(askReq, &turn.InputDecision{
+		Kind: turn.InputRequestAskUser, RequestID: "q-1", Note: "多行\n备注",
+		Answers: [][]string{{"b"}, {"because"}},
+	})
+	if err != nil {
+		t.Fatalf("ask payload: %v", err)
+	}
+	answers := askPayload["answers"].([]map[string]any)
+	first := answers[0]["answer"].([]string)
+	if len(first) != 1 || first[0] != "b\n备注：多行\n备注" {
+		t.Fatalf("first answer = %#v", first)
+	}
+	if second := answers[1]["answer"].([]string); second[0] != "because" {
+		t.Fatalf("second answer = %#v", second)
+	}
+}
+
+func TestValidateDecisionNoteLength(t *testing.T) {
+	req := &turn.InputRequest{
+		Kind:  turn.InputRequestToolApproval,
+		Tools: []turn.ToolApprovalRequest{{ID: "a", Name: "apply"}},
+	}
+	base := turn.InputDecision{
+		Kind:      turn.InputRequestToolApproval,
+		Approvals: []turn.ToolApprovalDecision{{ID: "a", Approved: true}},
+	}
+	base.Note = strings.Repeat("长", 2000)
+	if err := turn.ValidateInputDecision(req, &base); err != nil {
+		t.Fatalf("2000-char note rejected: %v", err)
+	}
+	base.Note = strings.Repeat("长", 2001)
+	if err := turn.ValidateInputDecision(req, &base); err == nil {
+		t.Fatal("2001-char note accepted")
+	}
+}
+
 func TestHITLValidationRejectsIncompleteDecisions(t *testing.T) {
 	req := &turn.InputRequest{
 		Kind: turn.InputRequestAskUser, ID: "q-1",

@@ -20,6 +20,7 @@ type State string
 
 const (
 	StateSubmitted     State = "submitted"
+	StateQueued        State = "queued"
 	StateWorking       State = "working"
 	StateInputRequired State = "input_required"
 	StateCompleted     State = "completed"
@@ -99,6 +100,10 @@ type Artifact struct {
 
 // ToolCall is a tool invocation observed during a turn.
 type ToolCall struct {
+	// ID identifies one invocation. It is the upstream function call id when
+	// the agent provides one, otherwise a stable name key, so a running call
+	// and its completion can be merged by consumers.
+	ID         string `json:"id,omitempty"`
 	Name       string `json:"name"`
 	Status     string `json:"status"`
 	Source     string `json:"source"`
@@ -121,6 +126,13 @@ type Sink interface {
 // behaviour: the text is streamed into the answer.
 type ThoughtSink interface {
 	Thought(ctx context.Context, text string) error
+}
+
+// ToolProgressSink is an optional Sink extension notified when an agent starts
+// a tool call, before its function response arrives. Sinks that render tools
+// live can implement it; others keep receiving only completed Tool events.
+type ToolProgressSink interface {
+	ToolStarted(ctx context.Context, t ToolCall) error
 }
 
 // SinkUnwrapper is implemented by sinks that decorate another sink (task
@@ -170,6 +182,23 @@ func ResolveThoughtSink(s Sink) (ThoughtSink, bool) {
 	return nil, false
 }
 
+// ResolveToolProgressSink walks SinkUnwrapper chains and returns the first sink
+// that can render a tool call as soon as it starts.
+func ResolveToolProgressSink(s Sink) (ToolProgressSink, bool) {
+	const maxDepth = 16
+	for depth := 0; s != nil && depth < maxDepth; depth++ {
+		if progress, ok := s.(ToolProgressSink); ok {
+			return progress, true
+		}
+		unwrapper, ok := s.(SinkUnwrapper)
+		if !ok {
+			return nil, false
+		}
+		s = unwrapper.Unwrap()
+	}
+	return nil, false
+}
+
 // Result is returned after a turn finishes.
 type Result struct {
 	ConversationID string
@@ -178,11 +207,14 @@ type Result struct {
 	ContextID      string
 	State          State
 	Text           string
-	Usage          Usage
-	Tools          []ToolCall
-	TraceID        string
-	StartedAt      time.Time
-	FinishedAt     time.Time
+	// Thoughts is the reasoning text routed to a ThoughtSink sink. It is kept
+	// apart from Text so persisted history can show the process panel.
+	Thoughts   string
+	Usage      Usage
+	Tools      []ToolCall
+	TraceID    string
+	StartedAt  time.Time
+	FinishedAt time.Time
 	// Pending is set when the upstream task paused waiting for structured
 	// input. It is nil for legacy text-only input-required pauses.
 	Pending *InputRequest

@@ -69,6 +69,8 @@ export function turnState(state: string): { label: string; variant: BadgeVariant
   switch (state) {
     case 'submitted':
       return { label: '已提交', variant: 'neutral' }
+    case 'queued':
+      return { label: '排队中', variant: 'warning' }
     case 'working':
     case 'streaming':
     case 'running':

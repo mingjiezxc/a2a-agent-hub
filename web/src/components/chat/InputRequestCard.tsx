@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useId, useMemo, useState } from 'react'
 import { Check, CircleAlert, ShieldQuestion, X } from 'lucide-react'
 import type {
   AskUserQuestion,
@@ -38,6 +38,8 @@ export interface InputRequestCardProps {
 export function InputRequestCard({ request, busy = false, onSubmit, onCancel }: InputRequestCardProps) {
   const [toolChoices, setToolChoices] = useState<Record<string, boolean>>({})
   const [reasons, setReasons] = useState<Record<string, string>>({})
+  const [note, setNote] = useState('')
+  const noteId = useId()
   const [answers, setAnswers] = useState<string[][]>(() =>
     request.questions.map(() => []),
   )
@@ -124,6 +126,8 @@ export function InputRequestCard({ request, busy = false, onSubmit, onCancel }: 
     } else {
       return
     }
+    const trimmedNote = note.trim()
+    if (trimmedNote) decision = { ...decision, note: trimmedNote }
     setSubmitting(true)
     try {
       await onSubmit(decision)
@@ -212,6 +216,21 @@ export function InputRequestCard({ request, busy = false, onSubmit, onCancel }: 
                   onText={(value) => setAnswer(index, value ? [value] : [])}
                 />
               ))}
+            </div>
+          ) : null}
+
+          {request.kind !== 'unknown' ? (
+            <div className="mt-3">
+              <Label htmlFor={noteId}>备注（可选）</Label>
+              <Textarea
+                id={noteId}
+                value={note}
+                onChange={(event) => setNote(event.target.value)}
+                disabled={disabled}
+                maxLength={2000}
+                placeholder="补充说明，会随确认一起发送给 Agent"
+                className="mt-1 min-h-20"
+              />
             </div>
           ) : null}
 

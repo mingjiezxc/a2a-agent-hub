@@ -63,8 +63,9 @@ type HandlerOptions struct {
 	Resources ResourceDownloader
 }
 
-// runningTurn identifies one in-flight turn so /cancel and supersede can target
-// it without removing a newer turn's slot.
+// runningTurn identifies one in-flight turn. Multiple turns of the same chat
+// can wait on the chat queue at once, so the handler keeps every token and
+// /cancel cancels them all.
 type runningTurn struct {
 	cancel context.CancelFunc
 	token  uint64
@@ -76,7 +77,7 @@ type Handler struct {
 	opts HandlerOptions
 
 	mu      sync.Mutex
-	running map[string]runningTurn
+	running map[string]map[uint64]runningTurn
 	nextTok uint64
 
 	// profileTried records the sender identities already looked up in the
@@ -115,7 +116,7 @@ func NewHandler(opts HandlerOptions) (*Handler, error) {
 	if opts.Resources == nil {
 		opts.Resources = newDefaultResourceDownloader()
 	}
-	return &Handler{opts: opts, running: make(map[string]runningTurn)}, nil
+	return &Handler{opts: opts, running: make(map[string]map[uint64]runningTurn)}, nil
 }
 
 // Options exposes the resolved options (diagnostics/tests).
@@ -125,7 +126,11 @@ func (h *Handler) Options() HandlerOptions { return h.opts }
 func (h *Handler) Running() int {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return len(h.running)
+	total := 0
+	for _, turns := range h.running {
+		total += len(turns)
+	}
+	return total
 }
 
 // HandleMessage processes one inbound message. Filtered messages return nil.
@@ -715,11 +720,11 @@ func (h *Handler) handleNew(ctx context.Context, rt *AppRuntime, msg InboundMess
 
 func (h *Handler) handleCancel(ctx context.Context, rt *AppRuntime, msg InboundMessage, user domain.User) error {
 	key := rt.App.ID + ":" + msg.ChatID
-	h.mu.Lock()
-	turn, ok := h.running[key]
-	h.mu.Unlock()
-	if ok && turn.cancel != nil {
-		turn.cancel()
+	cancels := h.cancelChatTurns(key)
+	if len(cancels) > 0 {
+		for _, cancel := range cancels {
+			cancel()
+		}
 		return h.reply(ctx, rt, msg, "已取消正在进行的回复。")
 	}
 	if h.opts.Inputs != nil && h.opts.Conversations != nil {
@@ -740,27 +745,51 @@ func (h *Handler) handleCancel(ctx context.Context, rt *AppRuntime, msg InboundM
 	return h.reply(ctx, rt, msg, "当前没有正在进行的回复。")
 }
 
-// register stores a cancel func for the chat and supersedes (cancels) the
-// previous turn in the same chat. It returns this turn's token.
+// register stores a cancel func for one turn without touching other turns of
+// the same chat: the chat service queues concurrent messages instead of
+// superseding them. It returns this turn's token.
 func (h *Handler) register(key string, cancel context.CancelFunc) uint64 {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if prev, ok := h.running[key]; ok && prev.cancel != nil {
-		prev.cancel()
-	}
 	h.nextTok++
 	token := h.nextTok
-	h.running[key] = runningTurn{cancel: cancel, token: token}
+	if h.running[key] == nil {
+		h.running[key] = make(map[uint64]runningTurn)
+	}
+	h.running[key][token] = runningTurn{cancel: cancel, token: token}
 	return token
 }
 
-// unregister removes the slot only when this turn still owns it.
+// unregister removes this turn's slot and drops the chat entry when empty.
 func (h *Handler) unregister(key string, token uint64) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if cur, ok := h.running[key]; ok && cur.token == token {
+	turns := h.running[key]
+	if turns == nil {
+		return
+	}
+	delete(turns, token)
+	if len(turns) == 0 {
 		delete(h.running, key)
 	}
+}
+
+// cancelChatTurns returns the cancel funcs of every active or queued turn of
+// one chat.
+func (h *Handler) cancelChatTurns(key string) []context.CancelFunc {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	turns := h.running[key]
+	if len(turns) == 0 {
+		return nil
+	}
+	out := make([]context.CancelFunc, 0, len(turns))
+	for _, turn := range turns {
+		if turn.cancel != nil {
+			out = append(out, turn.cancel)
+		}
+	}
+	return out
 }
 
 func (h *Handler) runTurn(ctx context.Context, rt *AppRuntime, msg InboundMessage, user domain.User, text string) error {

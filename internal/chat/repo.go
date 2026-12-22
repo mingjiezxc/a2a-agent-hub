@@ -194,10 +194,10 @@ func (r *repo) insertMessage(ctx context.Context, m domain.Message) error {
 	}
 	_, err := r.db.ExecContext(ctx, `INSERT INTO messages
 		(id, conversation_id, role, content, parts_json, a2a_task_id, trace_id,
-		 usage_json, tools_json, error_code, error_message, created_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+		 usage_json, tools_json, thoughts_json, error_code, error_message, created_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		m.ID, m.ConversationID, m.Role, m.Content, parts, m.A2ATaskID, m.TraceID,
-		m.UsageJSON, tools, m.ErrorCode, m.ErrorMessage, domain.MS(m.CreatedAt))
+		m.UsageJSON, tools, m.ThoughtsJSON, m.ErrorCode, m.ErrorMessage, domain.MS(m.CreatedAt))
 	if err != nil {
 		return fmt.Errorf("insert message: %w", err)
 	}
@@ -206,7 +206,7 @@ func (r *repo) insertMessage(ctx context.Context, m domain.Message) error {
 
 func (r *repo) listMessages(ctx context.Context, conversationID string) ([]domain.Message, error) {
 	rows, err := r.db.QueryContext(ctx, `SELECT id, conversation_id, role, content, parts_json,
-		a2a_task_id, trace_id, usage_json, tools_json, error_code, error_message, created_at
+		a2a_task_id, trace_id, usage_json, tools_json, thoughts_json, error_code, error_message, created_at
 		FROM messages WHERE conversation_id = ? ORDER BY created_at ASC, id ASC`, conversationID)
 	if err != nil {
 		return nil, fmt.Errorf("list messages: %w", err)
@@ -219,7 +219,7 @@ func (r *repo) listMessages(ctx context.Context, conversationID string) ([]domai
 			createdAt int64
 		)
 		if err := rows.Scan(&m.ID, &m.ConversationID, &m.Role, &m.Content, &m.PartsJSON,
-			&m.A2ATaskID, &m.TraceID, &m.UsageJSON, &m.ToolsJSON, &m.ErrorCode, &m.ErrorMessage, &createdAt); err != nil {
+			&m.A2ATaskID, &m.TraceID, &m.UsageJSON, &m.ToolsJSON, &m.ThoughtsJSON, &m.ErrorCode, &m.ErrorMessage, &createdAt); err != nil {
 			return nil, err
 		}
 		m.CreatedAt = domain.Time(createdAt)
@@ -230,10 +230,11 @@ func (r *repo) listMessages(ctx context.Context, conversationID string) ([]domai
 
 func (r *repo) insertTurn(ctx context.Context, t domain.Turn) error {
 	_, err := r.db.ExecContext(ctx, `INSERT INTO turns
-		(id, conversation_id, user_id, agent_id, state, trace_id, task_id, context_id, started_at, ended_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?)`,
+		(id, conversation_id, user_id, agent_id, state, trace_id, task_id, context_id,
+		 user_message_id, started_at, ended_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
 		t.ID, t.ConversationID, t.UserID, t.AgentID, t.State, t.TraceID, t.TaskID, t.ContextID,
-		domain.MS(t.StartedAt), nullableTime(t.EndedAt))
+		t.UserMessageID, domain.MS(t.StartedAt), nullableTime(t.EndedAt))
 	if err != nil {
 		return fmt.Errorf("insert turn: %w", err)
 	}

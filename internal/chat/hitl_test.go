@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	sdka2a "github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/a2aproject/a2a-go/v2/a2asrv"
@@ -65,6 +66,16 @@ func newHITLFixture(t *testing.T) *hitlFixture {
 			text := textOf(ec.Message)
 			if !yield(sdka2a.NewSubmittedTask(ec, ec.Message), nil) {
 				return
+			}
+			if strings.Contains(text, "hitl_slow") {
+				if !yield(sdka2a.NewStatusUpdateEvent(ec, sdka2a.TaskStateWorking, nil), nil) {
+					return
+				}
+				select {
+				case <-time.After(400 * time.Millisecond):
+				case <-ctx.Done():
+					return
+				}
 			}
 			var payload map[string]any
 			switch {
@@ -131,6 +142,16 @@ func (f *hitlFixture) lastMessage() *sdka2a.Message {
 	}
 	msg := f.messages[len(f.messages)-1]
 	return &msg
+}
+
+func (f *hitlFixture) texts() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]string, 0, len(f.messages))
+	for i := range f.messages {
+		out = append(out, textOf(&f.messages[i]))
+	}
+	return out
 }
 
 func (f *hitlFixture) hitlHeaders() []string {

@@ -25,9 +25,20 @@ func (s *Service) ListConversations(ctx context.Context, userID, agentID string)
 	if err != nil {
 		return nil, apperr.Internal(err)
 	}
+	ids := make([]string, 0, len(rows))
+	for _, row := range rows {
+		ids = append(ids, row.ID)
+	}
+	activeMap, queuedMap, err := s.repo.queueSummariesForConversations(ctx, ids)
+	if err != nil {
+		return nil, apperr.Internal(err)
+	}
 	out := make([]ConversationDTO, 0, len(rows))
 	for _, row := range rows {
-		out = append(out, ConversationOf(row))
+		dto := ConversationOf(row)
+		dto.ActiveTurn = activeMap[row.ID]
+		dto.QueuedTurns = queuedMap[row.ID]
+		out = append(out, dto)
 	}
 	return out, nil
 }
@@ -47,6 +58,12 @@ func (s *Service) GetConversation(ctx context.Context, userID, id string) (*Conv
 		dtos = append(dtos, MessageOf(m))
 	}
 	dto := ConversationOf(*row)
+	active, queued, err := s.repo.queueSummaries(ctx, row.ID)
+	if err != nil {
+		return nil, nil, apperr.Internal(err)
+	}
+	dto.ActiveTurn = active
+	dto.QueuedTurns = queued
 	open, err := s.repo.openInputRequest(ctx, row.ID)
 	if err != nil {
 		return nil, nil, apperr.Internal(err)
@@ -132,6 +149,11 @@ func (s *Service) DeleteConversation(ctx context.Context, userID, id string) err
 	}
 	if _, ok := s.lookupRunningForConversation(row.ID); ok {
 		return apperr.Conflict("该会话有正在进行的回复，请先取消")
+	}
+	if busy, err := s.conversationBusy(ctx, row.ID); err != nil {
+		return apperr.Internal(err)
+	} else if busy {
+		return apperr.Conflict("该会话有排队或正在进行的回复，请先取消")
 	}
 	if err := s.repo.deleteConversation(ctx, row.ID); err != nil {
 		if err == ErrNotFound {

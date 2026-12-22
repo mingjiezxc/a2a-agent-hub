@@ -43,6 +43,28 @@ describe('InputRequestCard tool approval', () => {
     )
   })
 
+  it('sends an optional multiline note with the decision', async () => {
+    const onSubmit = vi.fn(async () => undefined)
+    render(
+      <InputRequestCard request={toolRequest} onSubmit={onSubmit} onCancel={vi.fn()} />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: '全部批准' }))
+    fireEvent.change(screen.getByLabelText('备注（可选）'), {
+      target: { value: '  第一行\n第二行  ' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: '提交决定' }))
+    await waitFor(() =>
+      expect(onSubmit).toHaveBeenCalledWith({
+        kind: 'tool_approval',
+        approvals: [
+          { id: 'tool-1', approved: true },
+          { id: 'tool-2', approved: true },
+        ],
+        note: '第一行\n第二行',
+      }),
+    )
+  })
+
   it('collects a rejection reason when rejecting', async () => {
     const onSubmit = vi.fn(async () => undefined)
     render(
@@ -95,6 +117,29 @@ describe('InputRequestCard ask_user', () => {
       expect(onSubmit).toHaveBeenCalledWith({
         kind: 'ask_user',
         answers: [['eu-west-1'], ['a', 'c'], ['just this']],
+      }),
+    )
+  })
+})
+
+describe('InputRequestCard ask_user note', () => {
+  it('includes a note with answers and omits it when blank', async () => {
+    const onSubmit = vi.fn(async () => undefined)
+    render(
+      <InputRequestCard request={askRequest} onSubmit={onSubmit} onCancel={vi.fn()} />,
+    )
+    fireEvent.click(screen.getByLabelText('us-east-1'))
+    fireEvent.click(screen.getByLabelText('a'))
+    fireEvent.change(screen.getByLabelText(/Anything else\?/), { target: { value: '补充' } })
+    fireEvent.change(screen.getByLabelText('备注（可选）'), {
+      target: { value: '  多行\n备注  ' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: '提交决定' }))
+    await waitFor(() =>
+      expect(onSubmit).toHaveBeenCalledWith({
+        kind: 'ask_user',
+        answers: [['us-east-1'], ['a'], ['补充']],
+        note: '多行\n备注',
       }),
     )
   })

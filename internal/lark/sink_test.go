@@ -483,3 +483,29 @@ func TestSinkDegradedKeepsThoughtsInPlainText(t *testing.T) {
 		}
 	}
 }
+
+func TestSinkShowsQueuedStatusInFooter(t *testing.T) {
+	card := &fakeCard{cardID: "card_q"}
+	sink := newTestSink(card)
+	ctx := context.Background()
+	if err := sink.Open(ctx); err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if err := sink.Status(ctx, turn.StateQueued, "排队中，等待当前回合完成后自动开始"); err != nil {
+		t.Fatalf("Status queued: %v", err)
+	}
+	updates := card.callsOf("update_element")
+	if len(updates) != 1 || updates[0].ElementID != CardElementStatus {
+		t.Fatalf("queued update = %+v", updates)
+	}
+	if !strings.Contains(updates[0].Content, "排队中") {
+		t.Fatalf("queued footer = %q", updates[0].Content)
+	}
+	// Intermediate working status stays cheap: no extra card update.
+	if err := sink.Status(ctx, turn.StateWorking, "已开始处理"); err != nil {
+		t.Fatalf("Status working: %v", err)
+	}
+	if got := len(card.callsOf("update_element")); got != 1 {
+		t.Fatalf("working status pushed %d updates", got)
+	}
+}

@@ -224,8 +224,10 @@ func (s *Sink) pushActivityAnimation(ctx context.Context, frame int) bool {
 }
 
 // Status records a turn state transition. Intermediate states are not pushed on
-// their own so the card update budget stays available for answer text.
-func (s *Sink) Status(_ context.Context, state turn.State, detail string) error {
+// their own so the card update budget stays available for answer text, except
+// the initial queued notice: a message accepted behind another turn of the
+// same chat should show that it is waiting rather than look stuck.
+func (s *Sink) Status(ctx context.Context, state turn.State, detail string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if state != "" {
@@ -236,6 +238,13 @@ func (s *Sink) Status(_ context.Context, state turn.State, detail string) error 
 		s.detail = detail
 	}
 	s.recordNoteLocked(state, detail)
+	if state == turn.StateQueued && !s.closed && !s.degraded && s.cardID != "" && s.opts.API != nil {
+		content := StatusMarkdown(turn.StateQueued, s.detail, turn.Usage{}, s.traceID, 0)
+		s.seq++
+		if err := s.opts.API.UpdateElement(ctx, s.cardID, CardElementStatus, content, s.seq); err != nil && s.opts.Logger != nil {
+			s.opts.Logger.Warn("lark queued status update failed", "err", err)
+		}
+	}
 	return nil
 }
 

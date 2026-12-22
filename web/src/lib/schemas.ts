@@ -48,6 +48,7 @@ export const usageSchema = z.object({
 export type Usage = z.infer<typeof usageSchema>
 
 export const toolCallSchema = z.object({
+  id: z.string().default(''),
   name: z.string().default('tool'),
   status: z.string().default('ok'),
   source: z.string().default(''),
@@ -117,6 +118,7 @@ export interface InputDecisionPayload {
   kind: 'tool_approval' | 'ask_user'
   approvals?: { id: string; approved: boolean; rejection_reason?: string }[]
   answers?: string[][]
+  note?: string
 }
 
 export const skillSchema = z.object({
@@ -341,6 +343,19 @@ export const mcpServerSchema = z.object({
 
 export type MCPServer = z.infer<typeof mcpServerSchema>
 
+export const turnSummarySchema = z.object({
+  turn_id: z.string().default(''),
+  state: z.string().default(''),
+  text: z.string().default(''),
+  queue_position: z.coerce.number().default(0),
+  created_at: timestamp,
+})
+
+export type TurnSummary = z.infer<typeof turnSummarySchema>
+
+export const queuedTurnSchema = turnSummarySchema
+export type QueuedTurn = z.infer<typeof queuedTurnSchema>
+
 export const conversationSchema = z.object({
   id: z.string(),
   agent_id: z.string().default(''),
@@ -359,6 +374,8 @@ export const conversationSchema = z.object({
     .nullish()
     .transform((value) => value ?? null),
   waiting_for_input: boolField,
+  active_turn: turnSummarySchema.nullish().transform((value) => value ?? null),
+  queued_turns: z.preprocess(jsonValue, z.array(queuedTurnSchema).default([])),
 })
 
 export type Conversation = z.infer<typeof conversationSchema>
@@ -369,6 +386,7 @@ export const messageSchema = z.object({
   role: z.string().default('assistant'),
   content: z.string().default(''),
   parts: z.unknown().optional(),
+  thoughts: z.string().default(''),
   usage: usageField,
   tools: toolsField,
   trace_id: z.string().nullish().transform((value) => value ?? ''),

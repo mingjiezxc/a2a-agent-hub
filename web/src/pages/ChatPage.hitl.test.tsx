@@ -72,6 +72,9 @@ describe('ChatPage HITL confirmation', () => {
     expect(composer).toHaveAttribute('placeholder', '请先在上方提交确认，或取消任务')
 
     fireEvent.click(screen.getByRole('button', { name: '全部批准' }))
+    fireEvent.change(screen.getByLabelText('备注（可选）'), {
+      target: { value: '先灰度' },
+    })
     fireEvent.click(screen.getByRole('button', { name: '提交决定' }))
 
     await waitFor(() => {
@@ -83,7 +86,70 @@ describe('ChatPage HITL confirmation', () => {
       expect(JSON.parse(String(call![1]?.body))).toEqual({
         kind: 'tool_approval',
         approvals: [{ id: 'tool-1', approved: true }],
+        note: '先灰度',
       })
+    })
+  })
+})
+
+
+describe('ChatPage queued turns', () => {
+  it('shows active and queued turns from the conversation and cancels a queued turn', async () => {
+    const agent = agentSchema.parse({ id: 'ag_1', name: 'sre-dev-agent', status: 'online' })
+    const base = conversationSchema.parse({
+      id: 'cv_q',
+      agent_id: 'ag_1',
+      agent_name: 'sre-dev-agent',
+      title: '排队会话',
+      active_turn: {
+        turn_id: 'tr_active',
+        state: 'running',
+        text: '正在执行的消息',
+        created_at: 1_700_000_000_000,
+      },
+      queued_turns: [
+        {
+          turn_id: 'tr_queued',
+          state: 'queued',
+          text: '第二条消息',
+          queue_position: 1,
+          created_at: 1_700_000_001_000,
+        },
+      ],
+    })
+    let canceled = false
+    const mock = stubFetch((input, init) => {
+      const url = urlOf(input)
+      const method = init?.method ?? 'GET'
+      if (method === 'POST' && url.includes('/api/turns/tr_queued/cancel')) {
+        canceled = true
+        return jsonResponse({ canceled: true, turn_id: 'tr_queued' })
+      }
+      if (url.includes('/api/conversations/cv_q')) {
+        return jsonResponse({
+          conversation: canceled ? { ...base, queued_turns: [] } : base,
+          messages: [],
+        })
+      }
+      if (url.includes('/api/conversations')) {
+        return jsonResponse([canceled ? { ...base, queued_turns: [] } : base])
+      }
+      if (url.includes('/api/agents')) return jsonResponse([agent])
+      return jsonResponse(null)
+    })
+
+    renderWithProviders(<ChatPage />, { route: '/?c=cv_q&agent=ag_1' })
+
+    expect(await screen.findByText('正在执行的消息')).toBeInTheDocument()
+    expect(screen.getByText('第二条消息')).toBeInTheDocument()
+    expect(screen.getByText('排队第 1 位')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
+    await waitFor(() => {
+      const call = mock.mock.calls.find(
+        ([input, init]) =>
+          urlOf(input).includes('/api/turns/tr_queued/cancel') && init?.method === 'POST',
+      )
+      expect(call).toBeTruthy()
     })
   })
 })

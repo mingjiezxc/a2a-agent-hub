@@ -158,6 +158,9 @@ func run() error {
 		A2A:                        a2aFactory, Usage: usageSvc, Audit: auditSvc,
 		TracerProvider: tel.TracerProvider(), Metrics: tel.Metrics(),
 	})
+	if err := chatSvc.Start(rootCtx); err != nil {
+		return fmt.Errorf("chat queue: %w", err)
+	}
 	credSvc := credentials.New(sqlDB, authSvc, auditSvc)
 	virtualTokenSvc := virtualtokens.New(sqlDB, agentSvc, auditSvc)
 	agentCatalog := wiring.AgentCatalog{Agents: agentSvc}

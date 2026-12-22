@@ -219,6 +219,20 @@ export function ConversationPanel({
                             {formatRelativeTime(conversation.updated_at)}
                           </time>
                         </span>
+                        {conversation.active_turn || conversation.queued_turns.length > 0 ? (
+                          <span className="mt-1 flex flex-wrap items-center gap-1 text-[11px]">
+                            {conversation.active_turn ? (
+                              <span className="rounded-full bg-accent-soft px-1.5 py-0.5 text-accent">
+                                生成中
+                              </span>
+                            ) : null}
+                            {conversation.queued_turns.length > 0 ? (
+                              <span className="rounded-full bg-warning-soft px-1.5 py-0.5 text-warning">
+                                排队 {conversation.queued_turns.length}
+                              </span>
+                            ) : null}
+                          </span>
+                        ) : null}
                         {conversation.last_message ? (
                           <span className="mt-1 block truncate text-xs text-muted">
                             {conversation.last_message}

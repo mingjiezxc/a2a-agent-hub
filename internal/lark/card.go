@@ -554,6 +554,8 @@ func stateLabel(state turn.State) string {
 	switch state {
 	case turn.StateSubmitted:
 		return "已提交"
+	case turn.StateQueued:
+		return "排队中"
 	case turn.StateWorking:
 		return "处理中"
 	case turn.StateInputRequired:

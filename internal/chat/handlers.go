@@ -145,47 +145,14 @@ type inputDecisionRequest struct {
 	Kind      turn.InputRequestKind       `json:"kind"`
 	Approvals []turn.ToolApprovalDecision `json:"approvals"`
 	Answers   [][]string                  `json:"answers"`
+	Note      string                      `json:"note,omitempty"`
 }
 
-// sseEvent is one server-sent event queued for the client.
+// sseEvent is one server-sent event queued for the client. It is also the
+// payload type stored in a liveTurn's replay buffer.
 type sseEvent struct {
 	name string
 	data any
-}
-
-// chanSink turns sink callbacks into queued SSE events.
-type chanSink struct {
-	ch  chan<- sseEvent
-	ctx context.Context
-}
-
-func (s *chanSink) emit(name string, data any) error {
-	select {
-	case s.ch <- sseEvent{name: name, data: data}:
-		return nil
-	case <-s.ctx.Done():
-		return s.ctx.Err()
-	}
-}
-
-func (s *chanSink) Status(ctx context.Context, state turn.State, detail string) error {
-	return s.emit("status", map[string]any{"state": string(state), "detail": detail})
-}
-
-func (s *chanSink) Delta(ctx context.Context, text string) error {
-	return s.emit("delta", map[string]any{"text": text})
-}
-
-func (s *chanSink) Artifact(ctx context.Context, a turn.Artifact) error {
-	return s.emit("artifact", a)
-}
-
-func (s *chanSink) Tool(ctx context.Context, t turn.ToolCall) error {
-	return s.emit("tool", t)
-}
-
-func (s *chanSink) Usage(ctx context.Context, u turn.Usage) error {
-	return s.emit("usage", u)
 }
 
 const heartbeatInterval = 15 * time.Second
@@ -229,72 +196,69 @@ func (s *Service) handleCreateTurn(w http.ResponseWriter, r *http.Request) {
 		ContextID: body.ContextID,
 		TaskID:    body.TaskID,
 	}
-	st, err := s.begin(r.Context(), in)
+	att, err := s.begin(r.Context(), in)
 	if err != nil {
 		ae := apperr.From(err)
 		httpx.WriteSSEError(sse, int(ae.Code), ae.Message, traceID)
 		return
 	}
-	s.streamTurnSSE(r.Context(), sse, traceID, st)
+	s.streamTurnSSE(r.Context(), sse, traceID, att)
 }
 
-// streamTurnSSE publishes one started turn as server-sent events. It is shared
-// by a new message and by a structured decision answering a paused task.
-func (s *Service) streamTurnSSE(ctx context.Context, sse *httpx.SSE, traceID string, st *turnState) {
+// streamTurnSSE follows one queued/running turn as server-sent events. The turn
+// itself runs on the chat scheduler, so a client disconnect stops only this
+// subscription and never cancels the turn.
+func (s *Service) streamTurnSSE(ctx context.Context, sse *httpx.SSE, traceID string, att *queuedAttempt) {
 	if err := sse.Event("turn.start", map[string]any{
-		"turn_id":         st.turnID,
-		"conversation_id": st.conversation.ID,
-		"message_id":      st.userMsgID,
-		"trace_id":        st.traceID,
+		"turn_id":         att.turnID,
+		"conversation_id": att.conversationID,
+		"message_id":      att.userMessageID,
+		"trace_id":        att.traceID,
+		"state":           string(turn.StateQueued),
 	}); err != nil {
-		// The client is already gone: close the turn instead of leaving it
-		// running forever.
-		s.abandon(st)
+		// The client is already gone; the queued turn still runs in background.
 		return
 	}
 
-	events := make(chan sseEvent, 64)
-	sink := &chanSink{ch: events, ctx: st.ctx}
-	go func() {
-		defer close(events)
-		res, runErr := s.execute(st, sink)
-		// execute cancels the turn context on return; the terminal event must
-		// still be queued.
-		if runErr != nil {
-			code, message := failureDetails(runErr, res.State)
-			queue(events, sseEvent{name: "error", data: map[string]any{
-				"code":     code,
-				"message":  message,
-				"trace_id": traceID,
-			}})
-			return
-		}
-		queue(events, sseEvent{name: "done", data: map[string]any{
-			"turn_id":         st.turnID,
-			"conversation_id": res.ConversationID,
-			"message_id":      res.MessageID,
-			"task_id":         res.TaskID,
-			"context_id":      res.ContextID,
-			"state":           string(res.State),
-			"usage":           res.Usage,
-			"tools":           res.Tools,
-			"text":            res.Text,
-			"trace_id":        res.TraceID,
-			"pending_input":   pendingInputDTO(res.Pending, st.turnID, st.conversation.ID),
-		}})
-	}()
-
 	ticker := time.NewTicker(heartbeatInterval)
 	defer ticker.Stop()
+	cursor := 0
 	for {
-		select {
-		case ev, ok := <-events:
-			if !ok {
-				return
-			}
+		pending, done, res, runErr, wait := att.hub.poll(cursor)
+		for _, ev := range pending {
+			cursor++
 			if err := sse.Event(ev.name, ev.data); err != nil {
 				return
 			}
+		}
+		if done {
+			if runErr != nil {
+				code, message := failureDetails(runErr, res.State)
+				_ = sse.Event("error", map[string]any{
+					"code":     code,
+					"message":  message,
+					"trace_id": att.traceID,
+				})
+				return
+			}
+			_ = sse.Event("done", map[string]any{
+				"turn_id":         att.turnID,
+				"conversation_id": att.conversationID,
+				"message_id":      res.MessageID,
+				"task_id":         res.TaskID,
+				"context_id":      res.ContextID,
+				"state":           string(res.State),
+				"usage":           res.Usage,
+				"tools":           res.Tools,
+				"text":            res.Text,
+				"thoughts":        res.Thoughts,
+				"trace_id":        traceID,
+				"pending_input":   pendingInputDTO(res.Pending, att.turnID, att.conversationID),
+			})
+			return
+		}
+		select {
+		case <-wait:
 		case <-ticker.C:
 			if err := sse.Comment("ping"); err != nil {
 				return
@@ -340,19 +304,20 @@ func (s *Service) handleAnswerInput(w http.ResponseWriter, r *http.Request) {
 		Kind:      body.Kind,
 		Approvals: body.Approvals,
 		Answers:   body.Answers,
+		Note:      body.Note,
 	})
 	if err != nil {
 		ae := apperr.From(err)
 		httpx.WriteSSEError(sse, int(ae.Code), ae.Message, traceID)
 		return
 	}
-	st, err := s.begin(r.Context(), in)
+	att, err := s.begin(r.Context(), in)
 	if err != nil {
 		ae := apperr.From(err)
 		httpx.WriteSSEError(sse, int(ae.Code), ae.Message, traceID)
 		return
 	}
-	s.streamTurnSSE(r.Context(), sse, traceID, st)
+	s.streamTurnSSE(r.Context(), sse, traceID, att)
 }
 
 // handleCancelInput closes an open confirmation request and cancels its
@@ -372,13 +337,4 @@ func (s *Service) handleCancelInput(w http.ResponseWriter, r *http.Request) {
 		"canceled":   true,
 		"request_id": recordID,
 	}, "ok", httpx.TraceID(r.Context()))
-}
-
-// queue delivers a terminal event without blocking forever if the client is
-// gone and the buffer is full.
-func queue(ch chan<- sseEvent, ev sseEvent) {
-	select {
-	case ch <- ev:
-	case <-time.After(time.Second):
-	}
 }

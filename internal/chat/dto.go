@@ -25,6 +25,11 @@ type ConversationDTO struct {
 	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
 
+	// ActiveTurn is the running turn (if any) and QueuedTurns lists waiting
+	// turns in execution order with a 1-based queue_position.
+	ActiveTurn  *turnSummary  `json:"active_turn,omitempty"`
+	QueuedTurns []turnSummary `json:"queued_turns,omitempty"`
+
 	// PendingInput is the open structured HITL request for this conversation.
 	// WaitingForInput is true for any paused last turn, including a legacy
 	// input-required pause without a structured payload.
@@ -37,6 +42,15 @@ type ConversationDTO struct {
 	LarkThreadID string `json:"lark_thread_id,omitempty"`
 }
 
+// turnSummary is one queued/running turn shown in conversation listings.
+type turnSummary struct {
+	TurnID        string    `json:"turn_id"`
+	State         string    `json:"state"`
+	Text          string    `json:"text"`
+	QueuePosition int       `json:"queue_position,omitempty"`
+	CreatedAt     time.Time `json:"created_at"`
+}
+
 // MessageDTO is the public message object.
 type MessageDTO struct {
 	ID             string          `json:"id"`
@@ -46,11 +60,13 @@ type MessageDTO struct {
 	Parts          []any           `json:"parts"`
 	Usage          turn.Usage      `json:"usage"`
 	Tools          []turn.ToolCall `json:"tools"`
-	TaskID         string          `json:"task_id,omitempty"`
-	TraceID        string          `json:"trace_id"`
-	ErrorCode      string          `json:"error_code,omitempty"`
-	ErrorMessage   string          `json:"error_message,omitempty"`
-	CreatedAt      time.Time       `json:"created_at"`
+	// Thoughts is the reasoning stream captured when the agent marked one.
+	Thoughts     string    `json:"thoughts,omitempty"`
+	TaskID       string    `json:"task_id,omitempty"`
+	TraceID      string    `json:"trace_id"`
+	ErrorCode    string    `json:"error_code,omitempty"`
+	ErrorMessage string    `json:"error_message,omitempty"`
+	CreatedAt    time.Time `json:"created_at"`
 }
 
 // ConversationOf converts a joined conversation row to its DTO.
@@ -89,6 +105,7 @@ func MessageOf(m domain.Message) MessageDTO {
 		Parts:          []any{},
 		Usage:          turn.Usage{Source: domain.UsageSourceUnknown},
 		Tools:          []turn.ToolCall{},
+		Thoughts:       m.ThoughtsJSON,
 		TaskID:         m.A2ATaskID,
 		TraceID:        m.TraceID,
 		ErrorCode:      m.ErrorCode,

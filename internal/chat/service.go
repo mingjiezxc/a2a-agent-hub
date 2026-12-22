@@ -98,10 +98,21 @@ type Service struct {
 	tracer           trace.Tracer
 	metrics          *telemetry.Metrics
 
-	mu      sync.Mutex
-	running map[string]*runningTurn
-	// shuttingDown rejects new turns once graceful shutdown begins.
+	mu           sync.Mutex
+	running      map[string]*runningTurn
+	live         map[string]*liveTurn
+	queuedTraces map[string]*queuedTrace
 	shuttingDown bool
+
+	// queueMu serializes promotion against cancellation and shutdown.
+	queueMu sync.Mutex
+	wake    chan struct{}
+	// startOnce guards Start; schedCtx is nil until the scheduler is running.
+	startOnce   sync.Once
+	startErr    error
+	schedCtx    context.Context
+	schedCancel context.CancelFunc
+	schedDone   chan struct{}
 }
 
 // NewService builds the chat service.
@@ -133,6 +144,9 @@ func NewService(d Deps) *Service {
 		tracer:           tp.Tracer(telemetry.InstrumentationName),
 		metrics:          d.Metrics,
 		running:          make(map[string]*runningTurn),
+		live:             make(map[string]*liveTurn),
+		queuedTraces:     make(map[string]*queuedTrace),
+		wake:             make(chan struct{}, 1),
 	}
 }
 
@@ -408,9 +422,21 @@ func (s *Service) createConversation(ctx context.Context, p ConversationParams) 
 	return &conv, nil
 }
 
-// begin validates the input, resolves/creates the conversation and records the
-// user message plus the running turn row.
-func (s *Service) begin(ctx context.Context, in turn.Input) (*turnState, error) {
+// queuedAttempt is the result of validating and recording one incoming turn.
+// The transport decides whether to enqueue only, enqueue and stream, or wait
+// synchronously via Run.
+type queuedAttempt struct {
+	turnID         string
+	conversationID string
+	userMessageID  string
+	traceID        string
+	hub            *liveTurn
+}
+
+// begin validates the input, resolves/creates the conversation, records the
+// user message and turn row as queued, and returns the handle the transport
+// uses to follow the turn. The turn runs later on the conversation's queue.
+func (s *Service) begin(ctx context.Context, in turn.Input) (*queuedAttempt, error) {
 	in.UserID = strings.TrimSpace(in.UserID)
 	if in.UserID == "" {
 		return nil, apperr.Unauthorized("请先登录")
@@ -425,7 +451,6 @@ func (s *Service) begin(ctx context.Context, in turn.Input) (*turnState, error) 
 	// A decision resumes the exact paused task; its request record owns the
 	// task/context/agent ids and the canonical summary text. Claiming happened
 	// before begin so a duplicate submission can never reach this point.
-	var decisionRequest *turn.InputRequest
 	if in.Decision != nil {
 		if !in.Source.Interactive() {
 			return nil, apperr.Invalid("该入口不支持提交确认决定")
@@ -459,7 +484,6 @@ func (s *Service) begin(ctx context.Context, in turn.Input) (*turnState, error) 
 		in.AgentID = rec.AgentID
 		in.TaskID = rec.TaskID
 		in.ContextID = rec.ContextID
-		decisionRequest = &rec.Request
 	}
 
 	in.Text = strings.TrimSpace(in.Text)
@@ -471,6 +495,9 @@ func (s *Service) begin(ctx context.Context, in turn.Input) (*turnState, error) 
 	s.mu.Unlock()
 	if shuttingDown {
 		return nil, apperr.Conflict("服务正在关闭，请稍后重试")
+	}
+	if err := s.ensureStarted(); err != nil {
+		return nil, err
 	}
 	// Check the requested agent before resolveConversation so a denied user
 	// never gets an empty conversation row created for them.
@@ -493,8 +520,7 @@ func (s *Service) begin(ctx context.Context, in turn.Input) (*turnState, error) 
 	if err := s.ensureAgentAccess(ctx, in.UserID, agent.ID); err != nil {
 		return nil, err
 	}
-	auth, err := s.agents.Auth(ctx, agent)
-	if err != nil {
+	if _, err := s.agents.Auth(ctx, agent); err != nil {
 		return nil, err
 	}
 	if in.Decision == nil {
@@ -516,15 +542,13 @@ func (s *Service) begin(ctx context.Context, in turn.Input) (*turnState, error) 
 	}
 
 	now := s.now()
-	turnCtx, cancel := context.WithCancel(ctx)
-	otelCtx, span := s.tracer.Start(turnCtx, SpanChatTurn)
-	traceID := newTraceID(httpx.TraceID(otelCtx))
+	turnID := domain.NewID("tr")
+	otelCtx, span := s.tracer.Start(ctx, SpanChatTurn)
 	attrs := []attribute.KeyValue{
 		attribute.String(telemetry.AttrUserID, in.UserID),
 		attribute.String(telemetry.AttrAgentID, agent.ID),
 		attribute.String(telemetry.AttrChatSource, string(in.Source)),
 		attribute.String("conversation.id", conversation.ID),
-		attribute.String("trace_id", traceID),
 	}
 	if in.LarkAppID != "" {
 		attrs = append(attrs, attribute.String(telemetry.AttrLarkAppID, in.LarkAppID))
@@ -533,28 +557,8 @@ func (s *Service) begin(ctx context.Context, in turn.Input) (*turnState, error) 
 		attrs = append(attrs, attribute.String(telemetry.AttrLarkChatID, in.LarkChatID))
 	}
 	span.SetAttributes(attrs...)
-
-	taskID, contextID := s.continuation(ctx, in)
-	turnID := domain.NewID("tr")
-	rt := &runningTurn{
-		TurnID:         turnID,
-		UserID:         in.UserID,
-		AgentID:        agent.ID,
-		ConversationID: conversation.ID,
-		cancel:         cancel,
-		taskID:         taskID,
-		contextID:      contextID,
-	}
-	// Reserve the running slot before any writes so shutdown either rejects
-	// this turn or sees and cancels it; the persistence writes themselves use
-	// a non-cancelable context so a client disconnect cannot split the rows.
-	if !s.register(rt) {
-		abortErr := apperr.Conflict("服务正在关闭，请稍后重试")
-		s.abortBegin(cancel, span, abortErr)
-		return nil, abortErr
-	}
-	writeCtx, cancelWrites := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancelWrites()
+	traceID := newTraceID(httpx.TraceID(otelCtx))
+	span.SetAttributes(attribute.String("trace_id", traceID))
 	userMsg := domain.Message{
 		ID:             domain.NewID("msg"),
 		ConversationID: conversation.ID,
@@ -564,9 +568,12 @@ func (s *Service) begin(ctx context.Context, in turn.Input) (*turnState, error) 
 		TraceID:        traceID,
 		CreatedAt:      now,
 	}
+	writeCtx, cancelWrites := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancelWrites()
 	if err := s.repo.insertMessage(writeCtx, userMsg); err != nil {
-		s.unregister(turnID)
-		s.abortBegin(cancel, span, err)
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+		span.End()
 		return nil, apperr.Internal(err)
 	}
 	if s.attachments != nil && len(in.Attachments) > 0 {
@@ -584,46 +591,60 @@ func (s *Service) begin(ctx context.Context, in turn.Input) (*turnState, error) 
 		}
 	}
 
+	in.ConversationID = conversation.ID
+	in.AgentID = agent.ID
+	payload, err := marshalQueuedInput(in)
+	if err != nil {
+		span.End()
+		return nil, apperr.Internal(err)
+	}
+	priority := 2
+	if in.Decision != nil {
+		priority = 0
+	}
+	// task/context on the queued row are filled at promotion time, when the
+	// previous turn's terminal state is known; Decision carries its own ids.
 	record := domain.Turn{
 		ID:             turnID,
 		ConversationID: conversation.ID,
 		UserID:         in.UserID,
 		AgentID:        agent.ID,
-		State:          domain.TurnRunning,
+		State:          domain.TurnQueued,
 		TraceID:        traceID,
-		TaskID:         taskID,
-		ContextID:      contextID,
+		TaskID:         strings.TrimSpace(in.TaskID),
+		ContextID:      strings.TrimSpace(in.ContextID),
+		UserMessageID:  userMsg.ID,
 		StartedAt:      now,
 	}
-	if err := s.repo.insertTurn(writeCtx, record); err != nil {
-		s.unregister(turnID)
-		s.abortBegin(cancel, span, err)
-		return nil, apperr.Internal(err)
-	}
-	if in.Decision != nil && in.InputRequestID != "" {
-		if err := s.repo.setAnsweredTurn(writeCtx, in.InputRequestID, turnID); err != nil {
+	s.queueMu.Lock()
+	err = s.repo.insertQueuedTurn(writeCtx, record, payload, priority, "", now)
+	if err == nil && in.Decision != nil && in.InputRequestID != "" {
+		if linkErr := s.repo.setAnsweredTurn(writeCtx, in.InputRequestID, turnID); linkErr != nil {
 			slog.Warn("chat: link answered turn to input request",
-				"turn_id", turnID, "request_id", in.InputRequestID, "error", err)
+				"turn_id", turnID, "request_id", in.InputRequestID, "error", linkErr)
 		}
 	}
-
-	st := &turnState{
-		input:        in,
-		conversation: conversation,
-		agent:        agent,
-		auth:         auth,
-		request:      decisionRequest,
-		turnID:       turnID,
-		userMsgID:    userMsg.ID,
-		traceID:      traceID,
-		startedAt:    now,
-		ctx:          turnCtx,
-		otelCtx:      otelCtx,
-		span:         span,
-		cancel:       cancel,
-		running:      rt,
+	s.queueMu.Unlock()
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+		span.End()
+		return nil, apperr.Internal(err)
 	}
-	return st, nil
+	s.putQueuedTrace(turnID, &queuedTrace{span: span})
+	hub := s.ensureHub(turnID)
+	hub.publish(sseEvent{name: "status", data: map[string]any{
+		"state":  string(turn.StateQueued),
+		"detail": "排队中，等待当前回合完成后自动开始",
+	}})
+	s.wakeScheduler()
+	return &queuedAttempt{
+		turnID:         turnID,
+		conversationID: conversation.ID,
+		userMessageID:  userMsg.ID,
+		traceID:        traceID,
+		hub:            hub,
+	}, nil
 }
 
 // resolveConversation loads or prepares the conversation for a turn.
@@ -708,34 +729,6 @@ func (s *Service) resolveConversation(ctx context.Context, in *turn.Input) (*con
 	return &conversationRow{Conversation: *conv}, nil
 }
 
-// continuation decides which A2A context/task to continue.
-func (s *Service) continuation(ctx context.Context, in turn.Input) (taskID, contextID string) {
-	contextID = strings.TrimSpace(in.ContextID)
-	taskID = strings.TrimSpace(in.TaskID)
-	if strings.TrimSpace(in.ConversationID) == "" {
-		return taskID, contextID
-	}
-	row, err := s.repo.getConversation(ctx, in.ConversationID)
-	if err != nil {
-		return taskID, contextID
-	}
-	if contextID == "" {
-		contextID = row.ContextID
-	}
-	if taskID == "" && row.TaskID != "" && !in.ForceNewTask {
-		// Only resume a task that is waiting for input; completed tasks must
-		// start a new one.
-		if latest, err := s.latestTurn(ctx, in.ConversationID); err == nil && latest != nil &&
-			latest.State == domain.TurnInputRequired {
-			taskID = latest.TaskID
-			if contextID == "" {
-				contextID = latest.ContextID
-			}
-		}
-	}
-	return taskID, contextID
-}
-
 func (s *Service) latestTurn(ctx context.Context, conversationID string) (*domain.Turn, error) {
 	turns, err := s.repo.listTurns(ctx, conversationID, 1)
 	if err != nil || len(turns) == 0 {
@@ -744,7 +737,9 @@ func (s *Service) latestTurn(ctx context.Context, conversationID string) (*domai
 	return &turns[0], nil
 }
 
-// Run implements turn.Runner for web, Lark and MCP entry points.
+// Run implements turn.Runner for web, Lark, MCP and inbound A2A entry points.
+// The turn is queued on its conversation and this call waits for its terminal
+// result while forwarding live events to sink.
 func (s *Service) Run(ctx context.Context, in turn.Input, sink turn.Sink) (turn.Result, error) {
 	if sink == nil {
 		sink = turn.NoopSink{}
@@ -753,14 +748,14 @@ func (s *Service) Run(ctx context.Context, in turn.Input, sink turn.Sink) (turn.
 	if strings.TrimSpace(in.AgentID) == "" && strings.TrimSpace(in.ConversationID) == "" {
 		return turn.Result{}, apperr.Invalid("必须指定 Agent")
 	}
-	st, err := s.begin(ctx, in)
+	att, err := s.begin(ctx, in)
 	if err != nil {
 		return turn.Result{}, err
 	}
 	if started, ok := turn.ResolveTurnStartSink(sink); ok {
-		started.TurnStarted(st.turnID, st.conversation.ID)
+		started.TurnStarted(att.turnID, att.conversationID)
 	}
-	return s.execute(st, sink)
+	return s.waitTurn(ctx, att.turnID, in.UserID, sink)
 }
 
 // execute performs the A2A call and persists the result.
@@ -874,23 +869,6 @@ func (s *Service) execute(st *turnState, sink turn.Sink) (res turn.Result, err e
 	return res, nil
 }
 
-// abandon closes a turn whose client vanished before execution started.
-func (s *Service) abandon(st *turnState) {
-	s.unregister(st.turnID)
-	st.cancel()
-	now := s.now()
-	res := turn.Result{
-		ConversationID: st.conversation.ID,
-		State:          turn.StateCanceled,
-		TraceID:        st.traceID,
-		StartedAt:      st.startedAt,
-		FinishedAt:     now,
-		Usage:          turn.Usage{Source: domain.UsageSourceUnknown},
-	}
-	s.persist(st, &res, nil)
-	s.endTurnSpan(st, res, nil)
-}
-
 // fail records a turn that could not even reach the agent.
 func (s *Service) fail(st *turnState, sink turn.Sink, err error) (turn.Result, error) {
 	now := s.now()
@@ -933,6 +911,7 @@ func (s *Service) persist(st *turnState, res *turn.Result, runErr error) {
 		TraceID:        traceIDOf(*res, st.traceID),
 		UsageJSON:      marshalUsage(res.Usage),
 		ToolsJSON:      marshalTools(res.Tools),
+		ThoughtsJSON:   res.Thoughts,
 		ErrorCode:      errorCode,
 		ErrorMessage:   errorMessage,
 		CreatedAt:      now,
@@ -953,11 +932,11 @@ func (s *Service) persist(st *turnState, res *turn.Result, runErr error) {
 		StartedAt:      st.startedAt,
 		EndedAt:        &ended,
 	}
-	_ = s.repo.finishTurn(ctx, turnRecord)
-
-	// Persist the structured pause request so the Web page and a Lark card can
-	// still answer it after a restart. A failure degrades to the legacy text
-	// pause (no button), never to a half-wired record.
+	// Persist the structured pause request before closing the turn row so a
+	// scheduler wake-up on input_required already sees the open request. The
+	// record also lets the Web page and a Lark card answer it after a restart;
+	// a failure degrades to the legacy text pause (no button), never to a
+	// half-wired record.
 	if res.State == turn.StateInputRequired && res.Pending != nil {
 		if res.TaskID == "" || res.ContextID == "" {
 			res.Pending.TaskID = res.TaskID
@@ -992,6 +971,8 @@ func (s *Service) persist(st *turnState, res *turn.Result, runErr error) {
 			res.Pending.RecordID = rec.ID
 		}
 	}
+
+	_ = s.repo.finishTurn(ctx, turnRecord)
 
 	conv := st.conversation
 	if strings.TrimSpace(res.ContextID) != "" {
@@ -1130,63 +1111,6 @@ func (s *Service) RunningTurns() []string {
 		out = append(out, id)
 	}
 	return out
-}
-
-// Shutdown rejects new turns, cancels every in-process turn, and waits until
-// they have finished persisting and canceling their upstream A2A tasks.
-// Graceful shutdown calls it so no upstream task outlives the hub process.
-func (s *Service) Shutdown(ctx context.Context) error {
-	s.mu.Lock()
-	s.shuttingDown = true
-	s.mu.Unlock()
-
-	ticker := time.NewTicker(10 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		s.mu.Lock()
-		for _, rt := range s.running {
-			if rt.cancel != nil {
-				rt.cancel()
-			}
-		}
-		remaining := len(s.running)
-		s.mu.Unlock()
-		if remaining == 0 {
-			return nil
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-ticker.C:
-		}
-	}
-}
-
-// CancelTurn cancels a running turn owned by userID. It is idempotent: a turn
-// that already finished reports canceled=false instead of an error, so a
-// cancel racing the end of the answer does not surface as a failure.
-func (s *Service) CancelTurn(ctx context.Context, userID, turnID string) (bool, error) {
-	if strings.TrimSpace(turnID) == "" {
-		return false, ErrNotFound
-	}
-	if rt, ok := s.lookup(turnID); ok {
-		if rt.UserID != userID {
-			return false, ErrNotFound
-		}
-		rt.cancel()
-		return true, nil
-	}
-	record, err := s.repo.getTurn(ctx, turnID)
-	if err != nil {
-		return false, err
-	}
-	if record.UserID != userID {
-		return false, ErrNotFound
-	}
-	if record.State != domain.TurnRunning {
-		return false, nil
-	}
-	return false, apperr.Conflict("该回合不在当前实例运行，无法取消")
 }
 
 // TaskOwnedBy verifies that a task belongs to the user before an MCP caller

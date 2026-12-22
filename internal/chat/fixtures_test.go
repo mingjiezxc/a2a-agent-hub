@@ -223,6 +223,16 @@ func (f *fakeAgentServer) lastMessage() (sdka2a.Message, bool) {
 	return f.messages[len(f.messages)-1], true
 }
 
+func (f *fakeAgentServer) receivedTexts() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]string, 0, len(f.messages))
+	for _, msg := range f.messages {
+		out = append(out, textOf(&msg))
+	}
+	return out
+}
+
 func (f *fakeAgentServer) hasMethod(method string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -253,6 +263,7 @@ type testEnv struct {
 	db      *sql.DB
 	svc     *chat.Service
 	agents  *agents.Service
+	factory *a2a.Factory
 	usage   *recordingUsage
 	user    domain.User
 	other   domain.User
@@ -341,14 +352,15 @@ func newTestEnvWithOptions(t *testing.T, agentURL string, opts envOptions) *test
 
 	_ = cfg
 	env := &testEnv{
-		t:      t,
-		db:     sqlDB,
-		svc:    chatSvc,
-		agents: agentsSvc,
-		usage:  recorder,
-		user:   user,
-		other:  other,
-		mux:    mux,
+		t:       t,
+		db:      sqlDB,
+		svc:     chatSvc,
+		agents:  agentsSvc,
+		factory: factory,
+		usage:   recorder,
+		user:    user,
+		other:   other,
+		mux:     mux,
 	}
 	if agentURL != "" {
 		agent, err := agentsSvc.Create(context.Background(), agents.Actor{User: user, ActorType: "user"}, agents.CreateInput{URL: agentURL})
@@ -357,6 +369,11 @@ func newTestEnvWithOptions(t *testing.T, agentURL string, opts envOptions) *test
 		}
 		env.agentID = agent.ID
 	}
+	t.Cleanup(func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = chatSvc.Shutdown(shutdownCtx)
+	})
 	return env
 }
 

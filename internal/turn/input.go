@@ -69,7 +69,11 @@ type InputDecision struct {
 	RequestID string                 `json:"request_id,omitempty"`
 	Approvals []ToolApprovalDecision `json:"approvals,omitempty"`
 	Answers   [][]string             `json:"answers,omitempty"`
-	Action    string                 `json:"action,omitempty"`
+	// Note is an optional free-form remark submitted with the decision. It is
+	// kept out of the structured kagent HITL payload (which has no note field)
+	// and delivered to the agent by the compatibility rules in internal/a2a.
+	Note   string `json:"note,omitempty"`
+	Action string `json:"action,omitempty"`
 }
 
 // InputRecord is one persisted waiting request. It is intentionally separate
@@ -118,6 +122,7 @@ const (
 	maxRejectionReasonChars = 2000
 	maxFreeTextChars        = 4000
 	maxChoiceChars          = 200
+	maxDecisionNoteChars    = 2000
 )
 
 // ValidateInputDecision checks a decision against the stored request. The
@@ -133,6 +138,9 @@ func ValidateInputDecision(req *InputRequest, decision *InputDecision) error {
 	}
 	if decision.Kind != "" && decision.Kind != req.Kind {
 		return fmt.Errorf("决定类型与请求不一致")
+	}
+	if utf8.RuneCountInString(strings.TrimSpace(decision.Note)) > maxDecisionNoteChars {
+		return fmt.Errorf("备注过长")
 	}
 	switch req.Kind {
 	case InputRequestToolApproval:
@@ -266,7 +274,7 @@ func DecisionSummary(req *InputRequest, decision *InputDecision) string {
 			}
 			b.WriteString("\n")
 		}
-		return strings.TrimSpace(b.String())
+		return appendDecisionNote(strings.TrimSpace(b.String()), decision.Note)
 	case InputRequestAskUser:
 		var b strings.Builder
 		for i, answers := range decision.Answers {
@@ -282,10 +290,23 @@ func DecisionSummary(req *InputRequest, decision *InputDecision) string {
 			}
 			fmt.Fprintf(&b, "%s：%s", oneLineText(question), oneLineText(strings.Join(answers, "、")))
 		}
-		return strings.TrimSpace(b.String())
+		return appendDecisionNote(strings.TrimSpace(b.String()), decision.Note)
 	default:
 		return ""
 	}
+}
+
+// appendDecisionNote adds the optional remark to a decision summary so the
+// stored user message and the accompanying A2A text carry it.
+func appendDecisionNote(summary, note string) string {
+	note = strings.TrimSpace(note)
+	if note == "" {
+		return summary
+	}
+	if summary == "" {
+		return "备注：" + note
+	}
+	return summary + "\n备注：" + note
 }
 
 func oneLineText(s string) string {

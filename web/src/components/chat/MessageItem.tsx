@@ -4,7 +4,7 @@ import { attachmentPartSchema } from '../../lib/schemas'
 import { formatBytes, formatDateTime } from '../../lib/format'
 import { cn } from '../../lib/utils'
 import { ChatMarkdown } from './Markdown'
-import { MessageMeta, ToolTimeline } from './MessageParts'
+import { MessageMeta, TurnActivity } from './MessageParts'
 import { InlineAlert } from '../ui/Feedback'
 
 /** Parses attachment entries out of the loose `parts` payload, ignoring anything malformed. */
@@ -152,7 +152,7 @@ export function MessageItem({
             <p>原因：{message.error_message || '未记录失败原因'}</p>
           </InlineAlert>
         ) : null}
-        <ToolTimeline tools={message.tools} />
+        <TurnActivity thoughts={message.thoughts} tools={message.tools} />
         <MessageMeta usage={message.usage} traceId={message.trace_id} />
       </div>
     </div>

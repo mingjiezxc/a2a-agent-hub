@@ -841,3 +841,59 @@ func TestAccumulatorCorrelatesIdCallWithNameOnlyResponse(t *testing.T) {
 		t.Fatalf("tools = %+v, want one correlated lookup/ok", res.Tools)
 	}
 }
+
+type progressSink struct {
+	recordingSink
+	started  []turn.ToolCall
+	thoughts []string
+}
+
+func (s *progressSink) ToolStarted(_ context.Context, t turn.ToolCall) error {
+	s.started = append(s.started, t)
+	return nil
+}
+
+func (s *progressSink) Thought(_ context.Context, text string) error {
+	s.thoughts = append(s.thoughts, text)
+	return nil
+}
+
+func TestAccumulatorEmitsToolStartedAndResultThoughts(t *testing.T) {
+	sink := &progressSink{recordingSink: recordingSink{}}
+	acc := newAccumulator(sink)
+	ctx := context.Background()
+	if err := acc.consume(ctx, artifactEvent("art-1", false,
+		thoughtPart("先想"),
+		functionPart("call-7", "lookup", partTypeFunctionCall),
+		a2a.NewTextPart("答案"))); err != nil {
+		t.Fatal(err)
+	}
+	if len(sink.started) != 1 || sink.started[0].ID != "call-7" || sink.started[0].Name != "lookup" ||
+		sink.started[0].Status != "running" {
+		t.Fatalf("tool started = %+v", sink.started)
+	}
+	// Repeating the call snapshot must not emit a second running event.
+	if err := acc.consume(ctx, artifactEvent("art-1", true,
+		functionPart("call-7", "lookup", partTypeFunctionCall))); err != nil {
+		t.Fatal(err)
+	}
+	if len(sink.started) != 1 {
+		t.Fatalf("duplicate running events: %+v", sink.started)
+	}
+	response := a2a.NewDataPart(map[string]any{"id": "call-7"})
+	response.SetMeta(kagentPartTypeKey, partTypeFunctionResponse)
+	if err := acc.consume(ctx, artifactEvent("art-1", true, response)); err != nil {
+		t.Fatal(err)
+	}
+	res, err := acc.finish(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sink.tools) != 1 || sink.tools[0].ID != "call-7" || sink.tools[0].Name != "lookup" ||
+		sink.tools[0].Status != "ok" {
+		t.Fatalf("completed tool = %+v", sink.tools)
+	}
+	if res.Thoughts != "先想" {
+		t.Fatalf("result thoughts = %q", res.Thoughts)
+	}
+}

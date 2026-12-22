@@ -142,14 +142,24 @@ as a normal message — the bot parses text commands.
   the answer and above the footer (a `form` with `select_static` /
   `multi_select_static` / `input` and a submit button). Tool approvals show the
   tool name and complete arguments with approve/reject selects; `ask_user`
-  questions render single/multi select or a text field. Only the user who
-  started the turn can submit; in group chats other members get a "only the
-  initiator" toast. Submission is claimed once and the original card is updated
-  in place (form replaced by a short result, controls removed), while the
-  resumed turn streams into a new card. If the request cannot be embedded, a
-  compact standalone card without repeated prose is used as fallback; if the
-  full request does not fit the 30 KB card limit, the fallback has **no**
-  approval controls and links to the Web console instead.
+  questions render single/multi select or a text field. Both kinds also carry
+  an optional multiline `备注（可选）` field (`note`, 2000 chars max) sent with
+  the decision. Only the user who started the turn can submit; in group chats
+  other members get a "only the initiator" toast. Submission is claimed once
+  and the original card is updated in place (form replaced by a short result,
+  controls removed), while the resumed turn streams into a new card. If the
+  request cannot be embedded, a compact standalone card without repeated prose
+  is used as fallback; if the full request does not fit the 30 KB card limit,
+  the fallback has **no** approval controls and links to the Web console
+  instead.
+- **Queued messages**: messages arriving while a turn of the same chat is
+  still running are no longer superseded or canceled. Each message gets its
+  own card and is accepted into the chat service's durable per-conversation
+  FIFO queue; the card shows the `排队中` status while waiting and starts when
+  the conversation's previous turn finishes. A HITL decision jumps ahead of
+  ordinary queued messages. `/cancel` and the card stop button cancel all
+  active/queued turns of that chat (and an open confirmation when no turn is
+  active). A card/connection being closed does not cancel an accepted turn.
 - Every turn card has a top action bar: **停止** (same effect as `/cancel`, also
   cancels a waiting confirmation) and **在网页中查看** (`open_url`). The footer
   shows only state/duration, tokens and Trace; tool counts live in the

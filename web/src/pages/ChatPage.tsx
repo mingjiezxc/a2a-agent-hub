@@ -41,7 +41,7 @@ import { Composer } from '../components/chat/Composer'
 import { ChatMarkdown } from '../components/chat/Markdown'
 import { MessageItem } from '../components/chat/MessageItem'
 import { InputRequestCard } from '../components/chat/InputRequestCard'
-import { ArtifactList, MessageMeta, ToolTimeline } from '../components/chat/MessageParts'
+import { ArtifactList, MessageMeta, TurnActivity } from '../components/chat/MessageParts'
 
 interface PendingTurn {
   key: number
@@ -53,24 +53,30 @@ interface PendingTurn {
 const SUGGESTIONS = ['介绍一下你能做什么', '帮我梳理一个实现方案', '总结一段内容并给出要点']
 
 function decisionSummary(request: PendingInput, decision: InputDecisionPayload): string {
+  const note = decision.note?.trim()
+  const suffix = note ? `\n备注：${note}` : ''
   if (decision.kind === 'tool_approval') {
     const names = new Map(request.tools.map((tool) => [tool.id, tool.name || tool.id]))
-    return (decision.approvals ?? [])
-      .map((approval) => {
-        const name = names.get(approval.id) ?? approval.id
-        if (approval.approved) return `已批准工具：${name}`
-        const reason = approval.rejection_reason?.trim()
-        return `已拒绝工具：${name}${reason ? `（原因：${reason}）` : ''}`
-      })
-      .join('\n')
+    return (
+      (decision.approvals ?? [])
+        .map((approval) => {
+          const name = names.get(approval.id) ?? approval.id
+          if (approval.approved) return `已批准工具：${name}`
+          const reason = approval.rejection_reason?.trim()
+          return `已拒绝工具：${name}${reason ? `（原因：${reason}）` : ''}`
+        })
+        .join('\n') + suffix
+    )
   }
-  return '已提交对 Agent 提问的回答'
+  return '已提交对 Agent 提问的回答' + suffix
 }
 
 function phaseLabel(phase: string): { label: string; variant: 'accent' | 'success' | 'neutral' | 'danger' | 'warning' } {
   switch (phase) {
     case 'connecting':
       return { label: '连接中', variant: 'accent' }
+    case 'queued':
+      return { label: '排队中', variant: 'warning' }
     case 'streaming':
       return { label: '生成中', variant: 'accent' }
     case 'done':
@@ -101,6 +107,7 @@ export default function ChatPage() {
   const [submitting, setSubmitting] = useState(false)
   const [cancellingInput, setCancellingInput] = useState(false)
   const [cancelling, setCancelling] = useState(false)
+  const [cancellingTurnId, setCancellingTurnId] = useState('')
   const [syncing, setSyncing] = useState(false)
   const [mobileListOpen, setMobileListOpen] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<Conversation | null>(null)
@@ -127,6 +134,10 @@ export default function ChatPage() {
       }),
     enabled: Boolean(activeId),
     retry: false,
+    refetchInterval: (query) => {
+      const data = query.state.data
+      return data?.active_turn || (data?.queued_turns?.length ?? 0) > 0 ? 2500 : false
+    },
   })
 
   const agents = useMemo(() => agentsQuery.data ?? [], [agentsQuery.data])
@@ -168,6 +179,9 @@ export default function ChatPage() {
       !streamIsActive &&
       conversationQuery.data?.waiting_for_input,
   )
+  const showServerQueue = !pending && !streamIsActive
+  const serverActiveTurn = showServerQueue ? conversationQuery.data?.active_turn ?? null : null
+  const serverQueuedTurns = showServerQueue ? conversationQuery.data?.queued_turns ?? [] : []
 
   // Once a turn completes (or is canceled), reload persisted messages and drop
   // the optimistic exchange so the transcript stays authoritative.
@@ -212,7 +226,14 @@ export default function ChatPage() {
     const element = scrollRef.current
     if (!element) return
     element.scrollTop = element.scrollHeight
-  }, [messages.length, pending, stream.state.text, stream.state.tools.length])
+  }, [
+    messages.length,
+    pending,
+    stream.state.text,
+    stream.state.thoughts,
+    stream.state.tools.length,
+    stream.state.status,
+  ])
 
   const renameMutation = useMutation({
     mutationFn: ({ id, title }: { id: string; title: string }) =>
@@ -381,6 +402,27 @@ export default function ChatPage() {
     setCancelling(false)
     if (!result.ok && result.message) {
       notify({ title: '取消回复', description: result.message, variant: 'error' })
+    }
+  }
+
+  async function handleCancelServerTurn(turnId: string) {
+    if (!turnId || cancellingTurnId) return
+    setCancellingTurnId(turnId)
+    try {
+      await apiRequest(`/api/turns/${encodeURIComponent(turnId)}/cancel`, { method: 'POST' })
+      await Promise.all([refetchConversation(), refetchConversations()])
+    } catch (error) {
+      const apiError = toApiError(error)
+      if (apiError.status === 409 || apiError.isNotFound) {
+        await Promise.all([refetchConversation(), refetchConversations()])
+      }
+      notify({
+        title: '取消回合失败',
+        description: describeApiError(error),
+        variant: 'error',
+      })
+    } finally {
+      setCancellingTurnId('')
     }
   }
 
@@ -558,17 +600,29 @@ export default function ChatPage() {
             <div className="space-y-2 py-1" role="status" aria-live="polite">
               <div className="flex items-center gap-2 text-xs text-muted">
                 <Spinner label="Agent 正在处理" />
-                {phase === 'connecting'
-                  ? '正在连接 Agent…'
-                  : stream.state.statusDetail || '已提交，等待 Agent 返回内容…'}
+                {phase === 'queued'
+                  ? stream.state.statusDetail || '排队中，等待当前回合完成后自动开始'
+                  : phase === 'connecting'
+                    ? '正在连接 Agent…'
+                    : stream.state.statusDetail || '已提交，等待 Agent 返回内容…'}
               </div>
               <Skeleton className="h-3 w-4/5" />
               <Skeleton className="h-3 w-3/5" />
             </div>
           ) : null}
 
-          <ToolTimeline tools={stream.state.tools} live={streamIsActive} />
+          <TurnActivity
+            thoughts={stream.state.thoughts}
+            tools={stream.state.tools}
+            live={streamIsActive}
+          />
           <ArtifactList artifacts={stream.state.artifacts} />
+          {phase === 'queued' ? (
+            <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-subtle">
+              <StatusBadge label="排队中" variant="warning" />
+              <span>{stream.state.statusDetail || '等待当前回合完成后自动开始'}</span>
+            </div>
+          ) : null}
 
           {phase === 'error' || phase === 'disconnected' ? (
             <InlineAlert
@@ -760,13 +814,58 @@ export default function ChatPage() {
                         </div>
                       </div>
                     </div>
-                  ) : messages.length === 0 && !pending ? (
+                  ) : messages.length === 0 &&
+                    !pending &&
+                    !serverActiveTurn &&
+                    serverQueuedTurns.length === 0 ? (
                     welcome
                   ) : (
                     <div className="space-y-6">
                       {messages.map((message) => (
                         <MessageItem key={message.id} message={message} agentName={agentName} />
                       ))}
+                      {serverActiveTurn || serverQueuedTurns.length > 0 ? (
+                        <div
+                          className="rounded-xl border border-line bg-surface-muted/50 p-3"
+                          aria-label="回合队列"
+                        >
+                          <p className="text-xs font-medium text-muted">当前会话回合队列</p>
+                          <ul className="mt-2 space-y-1.5">
+                            {serverActiveTurn ? (
+                              <li className="flex items-center gap-2 text-xs">
+                                <StatusBadge label="生成中" variant="accent" />
+                                <span className="min-w-0 flex-1 truncate text-ink">
+                                  {serverActiveTurn.text || '（无文本）'}
+                                </span>
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  loading={cancellingTurnId === serverActiveTurn.turn_id}
+                                  onClick={() => void handleCancelServerTurn(serverActiveTurn.turn_id)}
+                                >
+                                  停止
+                                </Button>
+                              </li>
+                            ) : null}
+                            {serverQueuedTurns.map((item) => (
+                              <li key={item.turn_id} className="flex items-center gap-2 text-xs">
+                                <StatusBadge label={`排队第 ${item.queue_position} 位`} variant="warning" />
+                                <span className="min-w-0 flex-1 truncate text-ink">
+                                  {item.text || '（无文本）'}
+                                </span>
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  loading={cancellingTurnId === item.turn_id}
+                                  onClick={() => void handleCancelServerTurn(item.turn_id)}
+                                >
+                                  取消
+                                </Button>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      ) : null}
                       {streamingBlock}
                     </div>
                   )}

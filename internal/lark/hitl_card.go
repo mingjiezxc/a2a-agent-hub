@@ -284,6 +284,15 @@ func buildInputForm(request *turn.InputRequest) (*cardForm, error) {
 	default:
 		return nil, fmt.Errorf("unsupported request kind")
 	}
+	form.Elements = append(form.Elements, cardInputField{
+		Tag:         "input",
+		Name:        "note",
+		Label:       &cardText{Tag: "plain_text", Content: "备注（可选）"},
+		Placeholder: &cardText{Tag: "plain_text", Content: "补充说明，会随确认一起发送给 Agent"},
+		InputType:   "multiline_text",
+		MaxLength:   2000,
+		Width:       "fill",
+	})
 	form.Elements = append(form.Elements, cardFormSubmitButton{
 		Tag:            "button",
 		Name:           hitlCardActionSubmit,
@@ -318,6 +327,12 @@ func DecisionFromCardForm(req *turn.InputRequest, form map[string]any) (turn.Inp
 		return turn.InputDecision{}, fmt.Errorf("确认请求不存在")
 	}
 	decision := turn.InputDecision{Kind: req.Kind}
+	if note := strings.TrimSpace(formString(form, "note")); note != "" {
+		if len([]rune(note)) > 2000 {
+			return turn.InputDecision{}, fmt.Errorf("备注过长")
+		}
+		decision.Note = note
+	}
 	switch req.Kind {
 	case turn.InputRequestToolApproval:
 		if len(req.Tools) == 0 {

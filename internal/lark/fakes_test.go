@@ -152,6 +152,7 @@ type fakeRunner struct {
 	err     error
 	emit    func(ctx context.Context, sink turn.Sink)
 	blocked bool // wait for ctx cancellation (for /cancel)
+	gate    chan struct{}
 }
 
 func (f *fakeRunner) Run(ctx context.Context, in turn.Input, sink turn.Sink) (turn.Result, error) {
@@ -160,6 +161,12 @@ func (f *fakeRunner) Run(ctx context.Context, in turn.Input, sink turn.Sink) (tu
 	f.mu.Unlock()
 	if f.emit != nil {
 		f.emit(ctx, sink)
+	}
+	if gate := f.currentGate(); gate != nil {
+		select {
+		case <-gate:
+		case <-ctx.Done():
+		}
 	}
 	if f.blocked {
 		<-ctx.Done()
@@ -184,6 +191,12 @@ func (f *fakeRunner) Run(ctx context.Context, in turn.Input, sink turn.Sink) (tu
 		res.FinishedAt = time.Now()
 	}
 	return res, f.err
+}
+
+func (f *fakeRunner) currentGate() chan struct{} {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.gate
 }
 
 func (f *fakeRunner) calls() []turn.Input {

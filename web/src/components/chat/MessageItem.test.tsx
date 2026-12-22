@@ -97,3 +97,34 @@ describe('MessageItem attachments', () => {
     expect(screen.queryByRole('list', { name: '附件' })).not.toBeInTheDocument()
   })
 })
+
+
+describe('MessageItem process panel', () => {
+  it('shows persisted thoughts and tools collapsed and expandable', () => {
+    const message = messageSchema.parse({
+      id: 'msg_process',
+      role: 'assistant',
+      content: '最终答案',
+      thoughts: '内部推理：先取服务列表',
+      tools: [{ id: 'call-1', name: 'list_services', status: 'ok', source: 'agent', duration_ms: 30 }],
+    })
+    render(<MessageItem message={message} agentName="sre-dev-agent" />)
+    expect(screen.getByText('最终答案')).toBeInTheDocument()
+    const summary = screen.getByText(/思考与工具过程/)
+    const details = summary.closest('details')
+    expect(details).not.toHaveAttribute('open')
+    expect(details).toHaveTextContent('内部推理：先取服务列表')
+    expect(details).toHaveTextContent('list_services')
+  })
+
+  it('omits the process panel for a plain assistant message', () => {
+    const message = messageSchema.parse({
+      id: 'msg_plain',
+      role: 'assistant',
+      content: '只有答案',
+    })
+    render(<MessageItem message={message} agentName="sre-dev-agent" />)
+    expect(screen.queryByText(/思考与工具过程/)).not.toBeInTheDocument()
+    expect(screen.queryByText('思考过程')).not.toBeInTheDocument()
+  })
+})

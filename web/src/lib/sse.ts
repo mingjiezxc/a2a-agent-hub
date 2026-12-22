@@ -139,6 +139,11 @@ export interface TurnDeltaEvent {
   text: string
 }
 
+export interface TurnThoughtEvent {
+  type: 'thought'
+  text: string
+}
+
 export interface TurnArtifactEvent extends Artifact {
   type: 'artifact'
 }
@@ -160,6 +165,7 @@ export interface TurnDoneEvent {
   contextId: string
   state: string
   text: string
+  thoughts: string
   usage: Usage | null
   tools: ToolCall[]
   pendingInput: PendingInput | null
@@ -176,6 +182,7 @@ export type TurnEvent =
   | TurnStartEvent
   | TurnStatusEvent
   | TurnDeltaEvent
+  | TurnThoughtEvent
   | TurnArtifactEvent
   | TurnToolEvent
   | TurnUsageEvent
@@ -236,6 +243,7 @@ function readTool(value: unknown): ToolCall | null {
   const name = readString(record, 'name', 'tool', 'tool_name')
   if (!name) return null
   return {
+    id: readString(record, 'id'),
     name,
     status: readString(record, 'status') || 'running',
     source: readString(record, 'source'),
@@ -300,6 +308,14 @@ export function parseTurnEvent(frame: SseFrame): TurnEvent | null {
       text: readString(data, 'text', 'delta', 'content'),
     }
   }
+  if (name === 'thought' || name === 'turn.thought') {
+    if (typeof payload === 'string') return { type: 'thought', text: payload }
+    const data = record ?? {}
+    return {
+      type: 'thought',
+      text: readString(data, 'text', 'thought', 'content'),
+    }
+  }
   if (name === 'artifact' || name === 'turn.artifact') {
     const data = record ?? {}
     const artifact = readArtifact(data.artifact ?? data)
@@ -332,6 +348,8 @@ export function parseTurnEvent(frame: SseFrame): TurnEvent | null {
       contextId: readString(data, 'context_id', 'contextId'),
       state: readString(data, 'state', 'status'),
       text: readString(data, 'text', 'content') || (message ? readString(message, 'content') : ''),
+      thoughts:
+        readString(data, 'thoughts') || (message ? readString(message, 'thoughts') : ''),
       usage,
       tools,
       pendingInput: parsePendingInput(data.pending_input),

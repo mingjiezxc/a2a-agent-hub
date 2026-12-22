@@ -268,6 +268,13 @@ func HITLPayload(req *turn.InputRequest, decision *turn.InputDecision) (map[stri
 			byID[approval.ID] = approval
 		}
 		approvals := make([]map[string]any, 0, len(req.Tools))
+		note := strings.TrimSpace(decision.Note)
+		// kagent HITL v1 has no free-form note field. A rejected call already
+		// carries a reason to the model, so attach the note there. When every
+		// call is approved, the note travels as an automatic follow-up turn
+		// created by the chat service; this payload stays unchanged so the
+		// runtime never receives an unknown field.
+		noteAttached := false
 		for _, tool := range req.Tools {
 			approval := byID[tool.ID]
 			entry := map[string]any{
@@ -277,6 +284,15 @@ func HITLPayload(req *turn.InputRequest, decision *turn.InputDecision) (map[stri
 			if reason := strings.TrimSpace(approval.RejectionReason); !approval.Approved && reason != "" {
 				entry["rejection_reason"] = reason
 			}
+			if note != "" && !approval.Approved && !noteAttached {
+				existing, _ := entry["rejection_reason"].(string)
+				if existing == "" {
+					entry["rejection_reason"] = "备注：" + note
+				} else {
+					entry["rejection_reason"] = existing + "\n备注：" + note
+				}
+				noteAttached = true
+			}
 			approvals = append(approvals, entry)
 		}
 		return map[string]any{
@@ -284,9 +300,17 @@ func HITLPayload(req *turn.InputRequest, decision *turn.InputDecision) (map[stri
 			"approvals": approvals,
 		}, nil
 	case turn.InputRequestAskUser:
+		note := strings.TrimSpace(decision.Note)
 		answers := make([]map[string]any, 0, len(decision.Answers))
-		for _, answer := range decision.Answers {
-			answers = append(answers, map[string]any{"answer": append([]string(nil), answer...)})
+		for index, answer := range decision.Answers {
+			values := append([]string(nil), answer...)
+			// kagent reads ask_user only through answers[]; attach the note to
+			// the first answer so the resumed turn sees it. The Hub keeps the
+			// selected choices and the note apart in its own stored decision.
+			if note != "" && index == 0 && len(values) > 0 {
+				values[0] = values[0] + "\n备注：" + note
+			}
+			answers = append(answers, map[string]any{"answer": values})
 		}
 		return map[string]any{
 			"type":    "ask_user_response",

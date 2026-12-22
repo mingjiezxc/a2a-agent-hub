@@ -139,11 +139,10 @@ func (h *Handler) handleCancelTurnCardAction(ctx context.Context, rt *AppRuntime
 		return &CardActionResponse{ToastType: "error", Toast: "无法识别你的账号，请稍后重试"}, nil
 	}
 	key := rt.App.ID + ":" + action.ChatID
-	h.mu.Lock()
-	running, ok := h.running[key]
-	h.mu.Unlock()
-	if ok && running.cancel != nil {
-		running.cancel()
+	if cancels := h.cancelChatTurns(key); len(cancels) > 0 {
+		for _, cancel := range cancels {
+			cancel()
+		}
 		return &CardActionResponse{ToastType: "success", Toast: "正在停止当前回复"}, nil
 	}
 	if h.opts.Inputs != nil {
