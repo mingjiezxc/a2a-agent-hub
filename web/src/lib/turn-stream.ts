@@ -66,16 +66,24 @@ export type TurnAction =
   | { type: 'reset' }
 
 function mergeTool(tools: ToolCall[], next: ToolCall): ToolCall[] {
-  // Prefer the stable tool call id; fall back to name+source for agents that
-  // omit ids on completed calls.
+  // Prefer the stable tool call id. An unknown id is a distinct invocation;
+  // only legacy id-less events fall back to matching by name+source.
   let index = next.id ? tools.findIndex((tool) => tool.id === next.id) : -1
   if (index === -1 && !next.id) {
-    // Only legacy/id-less events may merge by name+source. An event with an id
-    // that is not in the list is a distinct invocation.
+    // Legacy events may omit the id on the completion: match an in-flight row
+    // of the same name/source, preferring the running one. Never overwrite an
+    // already-completed different invocation.
     index = tools.findIndex(
       (tool) =>
-        tool.name === next.name && tool.source === next.source && !tool.id,
+        tool.name === next.name &&
+        tool.source === next.source &&
+        tool.status === 'running',
     )
+    if (index === -1) {
+      index = tools.findIndex(
+        (tool) => tool.name === next.name && tool.source === next.source && !tool.id,
+      )
+    }
   }
   if (index === -1) return [...tools, next]
   const current = tools[index]

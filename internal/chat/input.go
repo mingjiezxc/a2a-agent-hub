@@ -178,6 +178,10 @@ func (s *Service) CancelInputRequest(ctx context.Context, userID, recordID strin
 	if turnID := strings.TrimSpace(rec.TurnID); turnID != "" {
 		followCtx, cancelFollow := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		s.cancelFollowUpsForTurn(followCtx, turnID)
+		if err := followCtx.Err(); err != nil {
+			slog.Warn("chat: cancel follow-ups for canceled input request incomplete",
+				"turn_id", turnID, "error", err)
+		}
 		cancelFollow()
 	}
 	if strings.TrimSpace(rec.TaskID) == "" {
