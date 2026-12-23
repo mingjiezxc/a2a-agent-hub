@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
@@ -16,6 +16,7 @@ import {
   conversationDetailSchema,
   conversationListSchema,
   conversationSchema,
+  findHitlPart,
   type Conversation,
   type InputDecisionPayload,
   type PendingInput,
@@ -24,6 +25,9 @@ import { queryKeys } from '../lib/query-keys'
 import { formatDateTime } from '../lib/format'
 import { agentStatus } from '../lib/labels'
 import { useTurnStream } from '../hooks/use-turn-stream'
+import { useChatScroll } from '../hooks/use-chat-scroll'
+import { buildChatTurns, chatPreview } from '../lib/chat-turns'
+import { cn } from '../lib/utils'
 import { useToast } from '../components/ui/Toast'
 import { Badge, StatusBadge } from '../components/ui/Badge'
 import { Button } from '../components/ui/Button'
@@ -33,6 +37,7 @@ import { Select } from '../components/ui/Field'
 import { TraceId } from '../components/ui/Copy'
 import { PageScroll } from '../components/ui/Surface'
 import { ConversationPanel } from '../components/chat/ConversationPanel'
+import { ChatScrollNav } from '../components/chat/ChatScrollNav'
 import { Composer } from '../components/chat/Composer'
 import { ChatMarkdown } from '../components/chat/Markdown'
 import { MessageItem } from '../components/chat/MessageItem'
@@ -127,8 +132,6 @@ export default function ChatPage() {
   const [mobileListOpen, setMobileListOpen] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<Conversation | null>(null)
 
-  const scrollRef = useRef<HTMLDivElement | null>(null)
-
   const agentsQuery = useQuery({
     queryKey: queryKeys.agents,
     queryFn: ({ signal }) => apiRequest('/api/agents', { schema: agentListSchema, signal }),
@@ -197,19 +200,63 @@ export default function ChatPage() {
   // assistant message. That message is usually the same text as the pending
   // confirmation card, so hide the echo while the card is open.
   const displayedMessages = useMemo(() => {
-    if (!visiblePendingInput || messages.length === 0) return messages
-    const last = messages[messages.length - 1]
-    if (last.role !== 'assistant') return messages
-    const lastText = normalizedCardText(last.content)
-    if (!lastText) return messages
-    const requestTexts = [
-      visiblePendingInput.text,
-      ...visiblePendingInput.questions.map((question) => question.question),
-    ]
-      .map(normalizedCardText)
-      .filter(Boolean)
-    return requestTexts.includes(lastText) ? messages.slice(0, -1) : messages
+    let base = messages
+    if (visiblePendingInput && base.length > 0) {
+      const last = base[base.length - 1]
+      if (last.role === 'assistant') {
+        const lastText = normalizedCardText(last.content)
+        const requestTexts = [
+          visiblePendingInput.text,
+          ...visiblePendingInput.questions.map((question) => question.question),
+        ]
+          .map(normalizedCardText)
+          .filter(Boolean)
+        if (lastText && requestTexts.includes(lastText)) base = base.slice(0, -1)
+      }
+    }
+    // A resolved HITL record already renders the question and decision, so
+    // hide the immediately preceding assistant echo of the same prompt.
+    const hidden = new Set<string>()
+    for (let i = 1; i < base.length; i++) {
+      const message = base[i]
+      if (message.role !== 'user') continue
+      const hitl = findHitlPart(message.parts)
+      if (!hitl) continue
+      const previous = base[i - 1]
+      if (previous.role !== 'assistant') continue
+      const previousText = normalizedCardText(previous.content)
+      if (!previousText) continue
+      const requestTexts = [
+        hitl.request.text,
+        ...hitl.request.questions.map((question) => question.question),
+      ]
+        .map(normalizedCardText)
+        .filter(Boolean)
+      if (requestTexts.includes(previousText)) hidden.add(previous.id)
+    }
+    return hidden.size > 0 ? base.filter((message) => !hidden.has(message.id)) : base
   }, [messages, visiblePendingInput])
+  const groupedMessages = useMemo(() => buildChatTurns(displayedMessages), [displayedMessages])
+  const navTurns = useMemo(() => {
+    const persisted = groupedMessages.turns.map((turn) => ({
+      index: turn.index,
+      preview: turn.preview,
+    }))
+    if (!pending) return persisted
+    return [...persisted, { index: persisted.length, preview: chatPreview(pending.text) }]
+  }, [groupedMessages, pending])
+  const turnCount = navTurns.length
+  const showTurnNav = turnCount >= 2
+  const {
+    scrollRef,
+    contentRef,
+    isAtBottom,
+    activeTurnIndex,
+    followNewest,
+    scrollToNewest,
+    jumpToTurn,
+    focusTranscript,
+  } = useChatScroll({ resetKey: activeId, turnCount })
   const waitingForText = Boolean(
     !visiblePendingInput &&
     !pending &&
@@ -310,18 +357,21 @@ export default function ChatPage() {
     }
   }, [attachedTurnId, phase, refetchConversations, refetchConversation, resetStream, notify])
 
-  // Keep the transcript pinned to the newest content.
-  useEffect(() => {
-    const element = scrollRef.current
-    if (!element) return
-    element.scrollTop = element.scrollHeight
+  // Keep the transcript pinned only while the reader is already at the bottom.
+  useLayoutEffect(() => {
+    followNewest()
   }, [
-    messages.length,
+    followNewest,
+    displayedMessages.length,
     pending,
+    visiblePendingInput?.id,
+    serverActiveTurn?.turn_id,
+    serverQueuedTurns.length,
     stream.state.text,
     stream.state.thoughts,
     stream.state.tools.length,
     stream.state.status,
+    stream.state.artifacts.length,
   ])
 
   const renameMutation = useMutation({
@@ -387,6 +437,7 @@ export default function ChatPage() {
 
   function startNewChat(agentId?: string) {
     if (!guardStreaming()) return
+    scrollToNewest()
     resetStream()
     setPending(null)
     setAttachedTurnId('')
@@ -401,6 +452,7 @@ export default function ChatPage() {
 
   function openConversation(conversation: Conversation) {
     if (!guardStreaming()) return
+    scrollToNewest()
     resetStream()
     setPending(null)
     setAttachedTurnId('')
@@ -470,6 +522,7 @@ export default function ChatPage() {
         void queryClient.invalidateQueries({ queryKey: ['conversations'] })
       }
 
+      scrollToNewest()
       pendingCounter.current += 1
       setPending({
         key: pendingCounter.current,
@@ -527,6 +580,7 @@ export default function ChatPage() {
     if (request.kind !== 'tool_approval' && request.kind !== 'ask_user') return
     const conversationId = activeId || request.conversation_id
     if (!conversationId) return
+    scrollToNewest()
     pendingCounter.current += 1
     setPending({
       key: pendingCounter.current,
@@ -872,99 +926,135 @@ export default function ChatPage() {
             </div>
           ) : (
             <>
-              <div
-                ref={scrollRef}
-                className="scroll-elegant min-h-0 flex-1 overflow-y-auto"
-                aria-label="对话消息"
-                role="log"
-                aria-live="polite"
-              >
-                <div className="mx-auto w-full max-w-3xl px-4 py-6 sm:px-6">
-                  {activeId && conversationQuery.isError ? (
-                    <ErrorState
-                      title="无法加载会话"
-                      message={toApiError(conversationQuery.error).message}
-                      traceId={toApiError(conversationQuery.error).traceId}
-                      onRetry={handleRetryConversation}
-                      retryLabel="重新加载"
-                    />
-                  ) : activeId && conversationQuery.isPending && !pending ? (
-                    <div className="space-y-5" role="status" aria-label="会话加载中">
-                      <div className="flex justify-end">
-                        <Skeleton className="h-14 w-2/5" />
-                      </div>
-                      <div className="flex gap-3">
-                        <Skeleton className="h-7 w-7 rounded-lg" />
-                        <div className="flex-1 space-y-2">
-                          <Skeleton className="h-3 w-1/4" />
-                          <Skeleton className="h-3 w-full" />
-                          <Skeleton className="h-3 w-5/6" />
-                          <Skeleton className="h-3 w-2/3" />
+              <div className="relative flex min-h-0 flex-1 flex-col">
+                <div
+                  ref={scrollRef}
+                  className="scroll-elegant min-h-0 flex-1 overflow-y-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+                  aria-label="对话消息"
+                  role="log"
+                  aria-live="polite"
+                  tabIndex={0}
+                >
+                  <div
+                    ref={contentRef}
+                    className={cn(
+                      'mx-auto w-full max-w-3xl px-4 py-6 pb-16 sm:px-6',
+                      showTurnNav && 'pr-12 sm:pr-14',
+                    )}
+                  >
+                    {activeId && conversationQuery.isError ? (
+                      <ErrorState
+                        title="无法加载会话"
+                        message={toApiError(conversationQuery.error).message}
+                        traceId={toApiError(conversationQuery.error).traceId}
+                        onRetry={handleRetryConversation}
+                        retryLabel="重新加载"
+                      />
+                    ) : activeId && conversationQuery.isPending && !pending ? (
+                      <div className="space-y-5" role="status" aria-label="会话加载中">
+                        <div className="flex justify-end">
+                          <Skeleton className="h-14 w-2/5" />
+                        </div>
+                        <div className="flex gap-3">
+                          <Skeleton className="h-7 w-7 rounded-lg" />
+                          <div className="flex-1 space-y-2">
+                            <Skeleton className="h-3 w-1/4" />
+                            <Skeleton className="h-3 w-full" />
+                            <Skeleton className="h-3 w-5/6" />
+                            <Skeleton className="h-3 w-2/3" />
+                          </div>
                         </div>
                       </div>
-                    </div>
-                  ) : messages.length === 0 &&
-                    !pending &&
-                    !attachedTurnId &&
-                    !serverActiveTurn &&
-                    serverQueuedTurns.length === 0 ? (
-                    welcome
-                  ) : (
-                    <div className="space-y-6">
-                      {displayedMessages.map((message) => (
-                        <MessageItem key={message.id} message={message} agentName={agentName} />
-                      ))}
-                      {serverActiveTurn || serverQueuedTurns.length > 0 ? (
-                        <div
-                          className="rounded-xl border border-line bg-surface-muted/50 p-3"
-                          aria-label="回合队列"
-                        >
-                          <p className="text-xs font-medium text-muted">当前会话回合队列</p>
-                          <ul className="mt-2 space-y-1.5">
-                            {serverActiveTurn ? (
-                              <li className="flex items-center gap-2 text-xs">
-                                <StatusBadge label="生成中" variant="accent" />
-                                <span className="min-w-0 flex-1 truncate text-ink">
-                                  {serverActiveTurn.text || '（无文本）'}
-                                </span>
-                                <Button
-                                  size="sm"
-                                  variant="ghost"
-                                  loading={cancellingTurnId === serverActiveTurn.turn_id}
-                                  onClick={() =>
-                                    void handleCancelServerTurn(serverActiveTurn.turn_id)
-                                  }
-                                >
-                                  停止
-                                </Button>
-                              </li>
-                            ) : null}
-                            {serverQueuedTurns.map((item) => (
-                              <li key={item.turn_id} className="flex items-center gap-2 text-xs">
-                                <StatusBadge
-                                  label={`排队第 ${item.queue_position} 位`}
-                                  variant="warning"
-                                />
-                                <span className="min-w-0 flex-1 truncate text-ink">
-                                  {item.text || '（无文本）'}
-                                </span>
-                                <Button
-                                  size="sm"
-                                  variant="ghost"
-                                  loading={cancellingTurnId === item.turn_id}
-                                  onClick={() => void handleCancelServerTurn(item.turn_id)}
-                                >
-                                  取消
-                                </Button>
-                              </li>
+                    ) : messages.length === 0 &&
+                      !pending &&
+                      !attachedTurnId &&
+                      !serverActiveTurn &&
+                      serverQueuedTurns.length === 0 ? (
+                      welcome
+                    ) : (
+                      <div className="space-y-6">
+                        {groupedMessages.leadingMessages.map((message) => (
+                          <MessageItem key={message.id} message={message} agentName={agentName} />
+                        ))}
+                        {groupedMessages.turns.map((turn) => (
+                          <div key={turn.key} data-turn-index={turn.index} className="space-y-6">
+                            {turn.messages.map((message) => (
+                              <MessageItem
+                                key={message.id}
+                                message={message}
+                                agentName={agentName}
+                              />
                             ))}
-                          </ul>
-                        </div>
-                      ) : null}
-                      {streamingBlock}
-                    </div>
-                  )}
+                          </div>
+                        ))}
+                        {serverActiveTurn || serverQueuedTurns.length > 0 ? (
+                          <div
+                            className="rounded-xl border border-line bg-surface-muted/50 p-3"
+                            aria-label="回合队列"
+                          >
+                            <p className="text-xs font-medium text-muted">当前会话回合队列</p>
+                            <ul className="mt-2 space-y-1.5">
+                              {serverActiveTurn ? (
+                                <li className="flex items-center gap-2 text-xs">
+                                  <StatusBadge label="生成中" variant="accent" />
+                                  <span className="min-w-0 flex-1 truncate text-ink">
+                                    {serverActiveTurn.text || '（无文本）'}
+                                  </span>
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    loading={cancellingTurnId === serverActiveTurn.turn_id}
+                                    onClick={() =>
+                                      void handleCancelServerTurn(serverActiveTurn.turn_id)
+                                    }
+                                  >
+                                    停止
+                                  </Button>
+                                </li>
+                              ) : null}
+                              {serverQueuedTurns.map((item) => (
+                                <li key={item.turn_id} className="flex items-center gap-2 text-xs">
+                                  <StatusBadge
+                                    label={`排队第 ${item.queue_position} 位`}
+                                    variant="warning"
+                                  />
+                                  <span className="min-w-0 flex-1 truncate text-ink">
+                                    {item.text || '（无文本）'}
+                                  </span>
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    loading={cancellingTurnId === item.turn_id}
+                                    onClick={() => void handleCancelServerTurn(item.turn_id)}
+                                  >
+                                    取消
+                                  </Button>
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        ) : null}
+                        {pending ? (
+                          <div data-turn-index={groupedMessages.turns.length} className="space-y-6">
+                            {streamingBlock}
+                          </div>
+                        ) : (
+                          streamingBlock
+                        )}
+                      </div>
+                    )}
+                  </div>
                 </div>
+                <ChatScrollNav
+                  turns={navTurns}
+                  activeTurnIndex={activeTurnIndex}
+                  showBackToBottom={!isAtBottom}
+                  onJumpToTurn={jumpToTurn}
+                  onBackToBottom={() => {
+                    scrollToNewest()
+                    focusTranscript()
+                  }}
+                />
               </div>
 
               {visiblePendingInput ? (

@@ -1,11 +1,12 @@
 import { Bot, FileText, Image as ImageIcon, Paperclip } from 'lucide-react'
 import type { AttachmentPart, ChatMessage } from '../../lib/schemas'
-import { attachmentPartSchema } from '../../lib/schemas'
+import { attachmentPartSchema, findHitlPart } from '../../lib/schemas'
 import { formatBytes, formatDateTime } from '../../lib/format'
 import { cn } from '../../lib/utils'
 import { ChatMarkdown } from './Markdown'
 import { MessageMeta, TurnActivity } from './MessageParts'
 import { InlineAlert } from '../ui/Feedback'
+import { ResolvedInputCard } from './ResolvedInputCard'
 
 /** Parses attachment entries out of the loose `parts` payload, ignoring anything malformed. */
 function parseAttachmentParts(parts: unknown): AttachmentPart[] {
@@ -94,6 +95,20 @@ export function MessageItem({
 
   if (message.role === 'user') {
     const attachments = parseAttachmentParts(message.parts)
+    const hitl = findHitlPart(message.parts)
+    if (hitl) {
+      return (
+        <div className="flex flex-col items-end gap-1">
+          <ResolvedInputCard part={hitl} />
+          <time
+            dateTime={message.created_at ?? undefined}
+            className="text-xs text-subtle"
+          >
+            {formatDateTime(message.created_at)}
+          </time>
+        </div>
+      )
+    }
     return (
       <div className="flex flex-col items-end gap-1">
         <div className="max-w-2xl whitespace-pre-wrap break-words rounded-2xl rounded-br-md bg-accent-soft px-4 py-2.5 text-sm leading-6 text-ink">

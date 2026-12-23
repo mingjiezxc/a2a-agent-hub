@@ -370,6 +370,9 @@ func (s *Service) handleAnswerInput(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteSSEError(sse, int(ae.Code), ae.Message, traceID)
 		return
 	}
+	if in.Decision != nil {
+		s.notifyInputCardAnswered(in.InputRequestID, *in.Decision, att.turnID)
+	}
 	s.streamTurnSSE(r.Context(), sse, att)
 }
 
@@ -386,6 +389,7 @@ func (s *Service) handleCancelInput(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
+	s.notifyInputCardCanceled(recordID)
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"canceled":   true,
 		"request_id": recordID,

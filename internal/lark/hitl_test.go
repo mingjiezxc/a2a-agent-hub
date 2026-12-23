@@ -601,10 +601,13 @@ func TestHandlerHitlEmbeddedSubmitUpdatesCardInPlace(t *testing.T) {
 		LarkAppID: "la_1", LarkChatID: "oc_p2p_1", LarkMessageID: "om_req_1",
 		LarkCardID: "card_orig", LarkCardSeq: 7,
 		Request: turn.InputRequest{Kind: turn.InputRequestToolApproval, TaskID: "task-1", ContextID: "ctx-1",
-			Tools: []turn.ToolApprovalRequest{{ID: "tool-1", Name: "kubectl_apply"}}},
+			Hint:  "需要批准集群变更",
+			Tools: []turn.ToolApprovalRequest{{ID: "tool-1", Name: "kubectl_apply", Args: json.RawMessage(`{"namespace":"mystore"}`)}}},
 	}
 	done := make(chan struct{})
-	f.runner.emit = func(context.Context, turn.Sink) {
+	f.runner.result = turn.Result{State: turn.StateCompleted, Text: "恢复后的结果"}
+	f.runner.emit = func(ctx context.Context, sink turn.Sink) {
+		_ = sink.Delta(ctx, "恢复后的结果")
 		select {
 		case <-done:
 		default:
@@ -624,19 +627,55 @@ func TestHandlerHitlEmbeddedSubmitUpdatesCardInPlace(t *testing.T) {
 	if resp.CardJSON != "" {
 		t.Fatalf("embedded submit must not replace the whole card: %s", resp.CardJSON)
 	}
-	batches := f.card.callsOf("batch_update")
-	if len(batches) != 1 || batches[0].CardID != "card_orig" || batches[0].Seq != 8 {
-		t.Fatalf("batch updates = %+v", batches)
-	}
-	for _, want := range []string{`"element_id":"hitl_form"`, "已提交你的决定", `"element_id":"status"`} {
-		if !strings.Contains(batches[0].Content, want) {
-			t.Errorf("batch update missing %q: %s", want, batches[0].Content)
-		}
-	}
 	select {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("continuation did not start")
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		settings := f.card.callsOf("update_settings")
+		if len(settings) >= 2 && strings.Contains(settings[len(settings)-1].Settings, `"streaming_mode":false`) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("card did not finalize on card_orig: settings=%+v calls=%+v", settings, f.card.snapshot())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if created := f.card.callsOf("create"); len(created) != 0 {
+		t.Fatalf("embedded submit created a new card: %+v", created)
+	}
+	if sent := f.card.callsOf("send_card"); len(sent) != 0 {
+		t.Fatalf("embedded submit sent a new card: %+v", sent)
+	}
+	var historyBatch *cardCall
+	for _, call := range f.card.callsOf("batch_update") {
+		if strings.Contains(call.Content, "hitl_history_ir_1") {
+			copy := call
+			historyBatch = &copy
+			break
+		}
+	}
+	if historyBatch == nil {
+		t.Fatalf("no history batch on original card: %+v", f.card.callsOf("batch_update"))
+	}
+	if historyBatch.CardID != "card_orig" {
+		t.Fatalf("history batch card = %q", historyBatch.CardID)
+	}
+	for _, want := range []string{"确认记录", "需要批准集群变更", "kubectl", "已批准", "delete_elements", "hitl_form", `"element_id":"answer"`} {
+		if !strings.Contains(historyBatch.Content, want) {
+			t.Errorf("history batch missing %q: %s", want, historyBatch.Content)
+		}
+	}
+	var sawAnswer bool
+	for _, call := range f.card.callsOf("update_element") {
+		if call.CardID == "card_orig" && call.ElementID == CardElementAnswer && strings.Contains(call.Content, "恢复后的结果") {
+			sawAnswer = true
+		}
+	}
+	if !sawAnswer {
+		t.Fatalf("resumed answer was not streamed into card_orig: %+v", f.card.callsOf("update_element"))
 	}
 }
 
@@ -823,5 +862,363 @@ func TestHandlerHitlCancelAction(t *testing.T) {
 			t.Fatal("cancel was not recorded")
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+type fakeTurnFollower struct {
+	mu      sync.Mutex
+	turnIDs []string
+	emit    func(context.Context, turn.Sink)
+	result  turn.Result
+	err     error
+}
+
+func (f *fakeTurnFollower) FollowTurn(ctx context.Context, turnID string, sink turn.Sink) (turn.Result, error) {
+	f.mu.Lock()
+	f.turnIDs = append(f.turnIDs, turnID)
+	emit := f.emit
+	res := f.result
+	err := f.err
+	f.mu.Unlock()
+	if emit != nil {
+		emit(ctx, sink)
+	}
+	return res, err
+}
+
+func TestSinkResumeContinuesOriginalCardWithHistory(t *testing.T) {
+	card := &fakeCard{}
+	sink := NewSink(SinkOptions{
+		API:      card,
+		Throttle: NoopThrottle(),
+		Title:    "Agent",
+		ChatID:   "oc_1",
+		Logger:   testLogger(),
+		Now:      time.Now,
+		Resume: &CardResume{
+			CardID:           "card_orig",
+			MessageID:        "om_orig",
+			Seq:              7,
+			HistoryMarkdown:  "**确认记录**\n问题与选择",
+			HistoryElementID: "hitl_history_ir_1",
+		},
+	})
+	ctx := context.Background()
+	if err := sink.Open(ctx); err != nil {
+		t.Fatalf("resume open: %v", err)
+	}
+	if created := card.callsOf("create"); len(created) != 0 {
+		t.Fatalf("resume must not create a card: %+v", created)
+	}
+	if sent := card.callsOf("send_card"); len(sent) != 0 {
+		t.Fatalf("resume must not send a card: %+v", sent)
+	}
+	settings := card.callsOf("update_settings")
+	if len(settings) != 1 || settings[0].CardID != "card_orig" || settings[0].Seq != 8 ||
+		!strings.Contains(settings[0].Settings, `"streaming_mode":true`) {
+		t.Fatalf("resume settings = %+v", settings)
+	}
+	batches := card.callsOf("batch_update")
+	if len(batches) != 1 || batches[0].CardID != "card_orig" || batches[0].Seq != 9 {
+		t.Fatalf("resume batch = %+v", batches)
+	}
+	for _, want := range []string{"hitl_history_ir_1", "问题与选择", "delete_elements", "hitl_form", `"element_id":"answer"`, `"element_id":"activity"`} {
+		if !strings.Contains(batches[0].Content, want) {
+			t.Errorf("resume batch missing %q: %s", want, batches[0].Content)
+		}
+	}
+	if err := sink.Delta(ctx, "新的回答"); err != nil {
+		t.Fatal(err)
+	}
+	if err := sink.Finish(ctx, turn.Result{State: turn.StateCompleted, Text: "新的回答"}); err != nil {
+		t.Fatal(err)
+	}
+	var sawAnswer bool
+	for _, call := range card.callsOf("update_element") {
+		if call.CardID == "card_orig" && call.ElementID == CardElementAnswer && call.Content == "新的回答" {
+			sawAnswer = true
+		}
+	}
+	if !sawAnswer {
+		t.Fatalf("resumed answer not written to original card: %+v", card.callsOf("update_element"))
+	}
+	if sink.CardID() != "card_orig" || sink.MessageID() != "om_orig" {
+		t.Fatalf("identity = %s/%s", sink.CardID(), sink.MessageID())
+	}
+}
+
+func TestHandlerSyncInputAnsweredFollowsTurnOnOriginalCard(t *testing.T) {
+	inputs := &fakeInputs{}
+	follower := &fakeTurnFollower{
+		result: turn.Result{State: turn.StateCompleted, Text: "网页确认后的结果"},
+	}
+	f := newHandlerFixture(t, func(opts *HandlerOptions) {
+		opts.Inputs = inputs
+		opts.Turns = follower
+	})
+	rec := &turn.InputRecord{
+		ID: "ir_1", ConversationID: "cv_1", UserID: "u_ou_user_1", AgentID: "ag_1",
+		LarkAppID: "la_1", LarkChatID: "oc_p2p_1", LarkMessageID: "om_req_1",
+		LarkCardID: "card_orig", LarkCardSeq: 7,
+		Request: turn.InputRequest{
+			Kind:  turn.InputRequestToolApproval,
+			Hint:  "需要批准集群变更",
+			Tools: []turn.ToolApprovalRequest{{ID: "tool-1", Name: "kubectl_apply", Args: json.RawMessage(`{"namespace":"mystore"}`)}},
+		},
+	}
+	decision := turn.InputDecision{
+		Kind:      turn.InputRequestToolApproval,
+		Approvals: []turn.ToolApprovalDecision{{ID: "tool-1", Approved: false, RejectionReason: "范围太大"}},
+	}
+	f.h.SyncInputAnswered(context.Background(), f.rt, rec, decision, "tr_web_2")
+	if created := f.card.callsOf("create"); len(created) != 0 {
+		t.Fatalf("web sync created a new card: %+v", created)
+	}
+	if sent := f.card.callsOf("send_card"); len(sent) != 0 {
+		t.Fatalf("web sync sent a new card: %+v", sent)
+	}
+	follower.mu.Lock()
+	turnIDs := append([]string(nil), follower.turnIDs...)
+	follower.mu.Unlock()
+	if len(turnIDs) != 1 || turnIDs[0] != "tr_web_2" {
+		t.Fatalf("followed turns = %v", turnIDs)
+	}
+	var history string
+	for _, call := range f.card.callsOf("batch_update") {
+		if strings.Contains(call.Content, "hitl_history_ir_1") {
+			history = call.Content
+		}
+	}
+	for _, want := range []string{"确认记录", "需要批准集群变更", "kubectl", "已拒绝", "范围太大", "hitl_form"} {
+		if !strings.Contains(history, want) {
+			t.Errorf("history missing %q: %s", want, history)
+		}
+	}
+	var sawAnswer bool
+	for _, call := range f.card.callsOf("update_element") {
+		if call.CardID == "card_orig" && call.ElementID == CardElementAnswer && strings.Contains(call.Content, "网页确认后的结果") {
+			sawAnswer = true
+		}
+	}
+	if !sawAnswer {
+		t.Fatalf("web-synced answer missing on card_orig: %+v", f.card.callsOf("update_element"))
+	}
+	settings := f.card.callsOf("update_settings")
+	if len(settings) < 2 || !strings.Contains(settings[len(settings)-1].Settings, `"streaming_mode":false`) {
+		t.Fatalf("web-synced card did not finalize: %+v", settings)
+	}
+}
+
+func TestHandlerSyncInputAnsweredEmbedsNextPauseOnSameCard(t *testing.T) {
+	inputs := &fakeInputs{}
+	follower := &fakeTurnFollower{
+		result: turn.Result{
+			State: turn.StateInputRequired,
+			Text:  "请选择区域",
+			Pending: &turn.InputRequest{
+				RecordID: "ir_2",
+				Kind:     turn.InputRequestAskUser,
+				Text:     "请选择区域",
+				Questions: []turn.AskUserQuestion{{
+					Question: "Which region?", Choices: []string{"us-east-1", "eu-west-1"},
+				}},
+			},
+		},
+	}
+	f := newHandlerFixture(t, func(opts *HandlerOptions) {
+		opts.Inputs = inputs
+		opts.Turns = follower
+	})
+	rec := &turn.InputRecord{
+		ID: "ir_1", ConversationID: "cv_1", UserID: "u_ou_user_1", AgentID: "ag_1",
+		LarkAppID: "la_1", LarkChatID: "oc_p2p_1", LarkMessageID: "om_req_1",
+		LarkCardID: "card_orig", LarkCardSeq: 7,
+		Request: turn.InputRequest{Kind: turn.InputRequestToolApproval,
+			Tools: []turn.ToolApprovalRequest{{ID: "tool-1", Name: "apply"}}},
+	}
+	decision := turn.InputDecision{Kind: turn.InputRequestToolApproval,
+		Approvals: []turn.ToolApprovalDecision{{ID: "tool-1", Approved: true}}}
+	f.h.SyncInputAnswered(context.Background(), f.rt, rec, decision, "tr_web_2")
+	var sawForm bool
+	for _, call := range f.card.callsOf("batch_update") {
+		if call.CardID == "card_orig" && strings.Contains(call.Content, `"tag":"form"`) && strings.Contains(call.Content, "hitl_submit") {
+			sawForm = true
+		}
+	}
+	if !sawForm {
+		t.Fatalf("next pause did not embed a form on card_orig: %+v", f.card.callsOf("batch_update"))
+	}
+	inputs.mu.Lock()
+	attached := append([]string(nil), inputs.attached...)
+	inputs.mu.Unlock()
+	if len(attached) != 1 || !strings.HasPrefix(attached[0], "ir_2|la_1|oc_p2p_1||om_req_1|card_orig|") {
+		t.Fatalf("attached = %+v", attached)
+	}
+	if created := f.card.callsOf("create"); len(created) != 0 {
+		t.Fatalf("second pause created a new card: %+v", created)
+	}
+}
+
+func TestHandlerSyncInputCanceledUpdatesOriginalCard(t *testing.T) {
+	f := newHandlerFixture(t, nil)
+	rec := &turn.InputRecord{
+		ID: "ir_1", ConversationID: "cv_1", UserID: "u_ou_user_1", AgentID: "ag_1",
+		LarkAppID: "la_1", LarkChatID: "oc_p2p_1", LarkMessageID: "om_req_1",
+		LarkCardID: "card_orig", LarkCardSeq: 3,
+	}
+	f.h.SyncInputCanceled(context.Background(), f.rt, rec)
+	batches := f.card.callsOf("batch_update")
+	if len(batches) != 1 || batches[0].CardID != "card_orig" || batches[0].Seq != 4 ||
+		!strings.Contains(batches[0].Content, "已取消等待") {
+		t.Fatalf("cancel sync batch = %+v", batches)
+	}
+	if created := f.card.callsOf("create"); len(created) != 0 {
+		t.Fatalf("cancel sync created a card: %+v", created)
+	}
+}
+
+func TestHandlerPausedTurnFallsBackToTextWithoutSecondCard(t *testing.T) {
+	inputs := &fakeInputs{}
+	f := newHandlerFixture(t, func(opts *HandlerOptions) { opts.Inputs = inputs })
+	f.card.batchErr = errors.New("lark cardkit.batch_update: code=500 msg=boom")
+	ctx := context.Background()
+	msg := f.msg("apply")
+	user, err := f.users.UpsertBotUser(ctx, msg.SenderOpenID, "", "", "")
+	if err != nil {
+		t.Fatalf("user: %v", err)
+	}
+	agent := testAgent("ag_1", "Research Agent")
+	f.runner.result = turn.Result{
+		State:  turn.StateInputRequired,
+		TaskID: "task-1",
+		Pending: &turn.InputRequest{
+			RecordID: "ir_1", Kind: turn.InputRequestToolApproval,
+			Tools: []turn.ToolApprovalRequest{{ID: "tool-1", Name: "kubectl_apply"}},
+		},
+	}
+	if err := f.h.runInputTurn(ctx, f.rt, targetFromMessage(msg), user, agent, turn.Input{
+		UserID: user.ID, AgentID: agent.ID, ConversationID: "cv_1", Text: "apply",
+		Source: turn.SourceLark, LarkAppID: "la_1", LarkChatID: msg.ChatID,
+	}, "https://hub.example.com/?c=cv_1"); err != nil {
+		t.Fatalf("runInputTurn: %v", err)
+	}
+	if created := f.card.callsOf("create"); len(created) != 1 {
+		t.Fatalf("cards created = %d, want only the turn card", len(created))
+	}
+	texts := f.card.callsOf("send_text")
+	if len(texts) != 1 || !strings.Contains(texts[0].Text, "当前卡片暂时不可用") ||
+		!strings.Contains(texts[0].Text, "https://hub.example.com/?c=cv_1") {
+		t.Fatalf("fallback texts = %+v", texts)
+	}
+}
+
+type fakeCanceler struct {
+	mu    sync.Mutex
+	calls []string
+}
+
+func (f *fakeCanceler) CancelTurn(_ context.Context, userID, turnID string) (bool, error) {
+	f.mu.Lock()
+	f.calls = append(f.calls, userID+":"+turnID)
+	f.mu.Unlock()
+	return true, nil
+}
+
+type blockingFollower struct {
+	started chan struct{}
+	release chan struct{}
+}
+
+func (f *blockingFollower) FollowTurn(_ context.Context, _ string, _ turn.Sink) (turn.Result, error) {
+	close(f.started)
+	<-f.release
+	return turn.Result{State: turn.StateCanceled}, nil
+}
+
+func TestHandlerSyncInputAnsweredStopButtonCancelsWebTurn(t *testing.T) {
+	inputs := &fakeInputs{}
+	follower := &blockingFollower{started: make(chan struct{}), release: make(chan struct{})}
+	canceler := &fakeCanceler{}
+	f := newHandlerFixture(t, func(opts *HandlerOptions) {
+		opts.Inputs = inputs
+		opts.Turns = follower
+		opts.Canceler = canceler
+	})
+	rec := &turn.InputRecord{
+		ID: "ir_1", ConversationID: "cv_1", UserID: "u_ou_user_1", AgentID: "ag_1",
+		LarkAppID: "la_1", LarkChatID: "oc_p2p_1", LarkMessageID: "om_req_1",
+		LarkCardID: "card_orig", LarkCardSeq: 7,
+		Request: turn.InputRequest{Kind: turn.InputRequestToolApproval},
+	}
+	decision := turn.InputDecision{Kind: turn.InputRequestToolApproval}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f.h.SyncInputAnswered(context.Background(), f.rt, rec, decision, "tr_web_2")
+	}()
+	select {
+	case <-follower.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("web-synced follower did not start")
+	}
+	resp, err := f.h.HandleCardAction(context.Background(), f.rt, CardAction{
+		OpenID: "ou_user_1", ChatID: "oc_p2p_1", MessageID: "om_req_1",
+		Action: CardActionCancelTurn,
+	})
+	if err != nil {
+		t.Fatalf("cancel callback: %v", err)
+	}
+	if resp == nil || resp.ToastType != "success" {
+		t.Fatalf("cancel response = %+v", resp)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		canceler.mu.Lock()
+		calls := append([]string(nil), canceler.calls...)
+		canceler.mu.Unlock()
+		if len(calls) == 1 {
+			if calls[0] != "u_ou_user_1:tr_web_2" {
+				t.Fatalf("cancel calls = %v", calls)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("web turn was not canceled through the card stop button: %v", calls)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	close(follower.release)
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("sync did not finish after cancel")
+	}
+}
+
+func TestBuildInputHistoryMarkdownAskUserPreservesQuestionAndChoice(t *testing.T) {
+	req := &turn.InputRequest{
+		Kind: turn.InputRequestAskUser,
+		Text: "需要人工确认",
+		Questions: []turn.AskUserQuestion{
+			{Question: "Which region?", Choices: []string{"us-east-1", "eu-west-1"}},
+			{Question: "Anything else?"},
+		},
+	}
+	decision := &turn.InputDecision{
+		Kind:    turn.InputRequestAskUser,
+		Answers: [][]string{{"eu-west-1"}, {"pep"}},
+		Note:    "注意窗口",
+	}
+	got := BuildInputHistoryMarkdown(req, decision, false)
+	for _, want := range []string{"确认记录", "需要人工确认", "Which region?", "eu-west-1", "Anything else?", "pep", "注意窗口"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("history missing %q: %s", want, got)
+		}
+	}
+	canceled := BuildInputHistoryMarkdown(req, nil, true)
+	for _, want := range []string{"Which region?", "已取消", "已取消等待"} {
+		if !strings.Contains(canceled, want) {
+			t.Errorf("canceled history missing %q: %s", want, canceled)
+		}
 	}
 }

@@ -539,6 +539,22 @@ per attachment (other messages keep `"parts": []`):
 
 `kind` is `image`, `file`, `audio`, `video` or `video_cover`.
 
+A user message created by a structured HITL decision additionally carries a
+persistent `hitl` part so the Web transcript can keep showing the question and
+selected result after submission:
+
+```json
+[{ "type": "hitl", "status": "answered",
+   "request": {"id": "ir_...", "kind": "tool_approval", "hint": "…",
+               "tools": [{"id": "tool-1", "name": "kubectl_apply", "args": {}}]},
+   "decision": {"kind": "tool_approval",
+                "approvals": [{"id": "tool-1", "approved": true}], "note": "…"},
+   "answered_at": "…" }]
+```
+
+Decisions submitted from either Web or Lark persist the same part; the `request`
+uses the `pending_input` shape above.
+
 | Method | Path | Body | Notes |
 |---|---|---|---|
 | GET | `/api/conversations?agent_id=` | — | own conversations, newest first |

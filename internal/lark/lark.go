@@ -183,6 +183,20 @@ type InputService interface {
 	OpenInputForConversation(ctx context.Context, conversationID string) (*turn.InputRecord, error)
 }
 
+// TurnFollower attaches a sink to an already running turn and replays its
+// buffered events before following it live. It must not cancel the turn when
+// the sink fails; Web-originated HITL decisions use it to mirror the resumed
+// turn into the original Lark card.
+type TurnFollower interface {
+	FollowTurn(ctx context.Context, turnID string, sink turn.Sink) (turn.Result, error)
+}
+
+// TurnCanceler cancels a running/queued turn by id. Web-originated HITL
+// decisions use it so the original card's stop button can stop that turn.
+type TurnCanceler interface {
+	CancelTurn(ctx context.Context, userID, turnID string) (bool, error)
+}
+
 // BotController runs the long-connection clients. *Manager implements it.
 type BotController interface {
 	Start(ctx context.Context) error

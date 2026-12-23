@@ -184,6 +184,102 @@ func marshalInputCard(spec InputCardSpec, form *cardForm, fallback bool) (string
 	return string(raw), nil
 }
 
+// inputHistoryMaxBytes bounds one persistent question/decision record on a
+// card so repeated pauses do not grow the card past the platform limit.
+const inputHistoryMaxBytes = 3 * 1024
+
+// BuildInputHistoryMarkdown renders the persistent record of a paused request
+// and the user's choice. It is inserted above the resumed answer so the
+// question and selected result remain visible later on the card. canceled is
+// true for a request closed without a decision.
+func BuildInputHistoryMarkdown(req *turn.InputRequest, decision *turn.InputDecision, canceled bool) string {
+	if req == nil {
+		return ""
+	}
+	title := "需要你确认"
+	switch req.Kind {
+	case turn.InputRequestToolApproval:
+		title = "需要你确认后执行"
+	case turn.InputRequestAskUser:
+		title = "Agent 需要你的补充信息"
+	}
+	var b strings.Builder
+	b.WriteString("**确认记录 · " + title + "**")
+	if askedBy := strings.TrimSpace(req.AskedBy); askedBy != "" {
+		b.WriteString("\n\n来自子 Agent：" + escapeCardMarkdown(askedBy))
+	}
+	prompt := strings.TrimSpace(req.Hint)
+	if prompt == "" {
+		prompt = strings.TrimSpace(req.Text)
+	}
+	if prompt != "" {
+		duplicate := false
+		for _, question := range req.Questions {
+			if normalizeCardText(question.Question) == normalizeCardText(prompt) {
+				duplicate = true
+				break
+			}
+		}
+		if !duplicate {
+			b.WriteString("\n\n" + escapeCardMarkdownLines(prompt))
+		}
+	}
+	switch req.Kind {
+	case turn.InputRequestToolApproval:
+		byID := make(map[string]turn.ToolApprovalDecision, len(req.Tools))
+		if decision != nil {
+			for _, approval := range decision.Approvals {
+				byID[approval.ID] = approval
+			}
+		}
+		for _, tool := range req.Tools {
+			name := tool.Name
+			if name == "" {
+				name = tool.ID
+			}
+			verdict := "未决定"
+			if canceled {
+				verdict = "已取消"
+			} else if approval, ok := byID[tool.ID]; ok {
+				if approval.Approved {
+					verdict = "已批准"
+				} else {
+					verdict = "已拒绝"
+					if reason := strings.TrimSpace(approval.RejectionReason); reason != "" {
+						verdict += "（原因：" + escapeCardMarkdown(reason) + "）"
+					}
+				}
+			}
+			b.WriteString("\n\n**" + escapeCardMarkdown(name) + "** · " + verdict)
+			b.WriteString("\n```json\n" + formatInputArgs(tool.Args) + "\n```")
+		}
+	case turn.InputRequestAskUser:
+		for i, question := range req.Questions {
+			text := strings.TrimSpace(question.Question)
+			if text == "" {
+				text = fmt.Sprintf("问题 %d", i+1)
+			}
+			answer := "（未回答）"
+			if canceled {
+				answer = "（已取消）"
+			} else if decision != nil && i < len(decision.Answers) && len(decision.Answers[i]) > 0 {
+				answer = strings.Join(decision.Answers[i], "、")
+			}
+			b.WriteString("\n\n**" + escapeCardMarkdownLines(text) + "**")
+			b.WriteString("\n你的选择：" + escapeCardMarkdownLines(answer))
+		}
+	}
+	if decision != nil {
+		if note := strings.TrimSpace(decision.Note); note != "" {
+			b.WriteString("\n\n备注：" + escapeCardMarkdownLines(note))
+		}
+	}
+	if canceled {
+		b.WriteString("\n\n**已取消等待**")
+	}
+	return TruncateText(strings.TrimSpace(b.String()), inputHistoryMaxBytes)
+}
+
 // buildInputForm renders the CardKit form. bodyText is the markdown already
 // shown in the card body above the form; an ask_user question equal to it is
 // omitted from the form so the long confirmation prompt appears only once.

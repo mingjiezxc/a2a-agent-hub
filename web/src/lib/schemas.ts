@@ -123,6 +123,45 @@ export const pendingInputSchema = z.object({
 
 export type PendingInput = z.infer<typeof pendingInputSchema>
 
+export const hitlDecisionSchema = z.object({
+  kind: z.enum(['tool_approval', 'ask_user', 'unknown']).catch('unknown'),
+  approvals: z
+    .array(
+      z.object({
+        id: z.string().default(''),
+        approved: boolField,
+        rejection_reason: z.string().optional(),
+      }),
+    )
+    .default([]),
+  answers: z.array(z.array(z.string())).default([]),
+  note: z.string().default(''),
+})
+
+export type HitlDecision = z.infer<typeof hitlDecisionSchema>
+
+export const hitlPartSchema = z.object({
+  type: z.literal('hitl'),
+  status: z.string().default('answered'),
+  request: pendingInputSchema,
+  decision: hitlDecisionSchema.nullish().transform((value) => value ?? null),
+  answered_at: timestamp,
+})
+
+export type HitlPart = z.infer<typeof hitlPartSchema>
+
+/** Returns the structured HITL record carried by a message's parts, if any. */
+export function findHitlPart(parts: unknown): HitlPart | null {
+  if (!Array.isArray(parts)) return null
+  for (const item of parts) {
+    if (!item || typeof item !== 'object') continue
+    if ((item as { type?: unknown }).type !== 'hitl') continue
+    const parsed = hitlPartSchema.safeParse(item)
+    if (parsed.success) return parsed.data
+  }
+  return null
+}
+
 export interface InputDecisionPayload {
   kind: 'tool_approval' | 'ask_user'
   approvals?: { id: string; approved: boolean; rejection_reason?: string }[]

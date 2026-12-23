@@ -157,13 +157,16 @@ as a normal message — the bot parses text commands.
   Lark card; CardKit rejects `max_length` above 1000) sent with the decision.
   A long question already rendered in the card body is not repeated by the
   form. Only the user who started the turn can submit; in group chats
-  other members get a "only the initiator" toast. Submission is claimed once
-  and the original card is updated in place (form replaced by a short result,
-  controls removed), while the resumed turn streams into a new card. If the
-  request cannot be embedded, a compact standalone card without repeated prose
-  is used as fallback; if the full request does not fit the 30 KB card limit,
-  the fallback has **no** approval controls and links to the Web console
-  instead.
+  other members get a "only the initiator" toast. Confirmation options always
+  live on the turn's original card (no standalone confirmation card): after a
+  decision is submitted from either the card or the Web console, the old form
+  is replaced by a persistent `确认记录` block showing the question/tool
+  arguments and the chosen result above the answer, and the resumed turn
+  streams into that same card. If a later pause occurs, its form is embedded
+  into the same card again. If the card cannot host the form at all, the bot
+  sends a text fallback with the Web console link instead of a second card.
+  Web submissions also update the original Lark card and mirror the resumed
+  turn into it; a Web cancel replaces the form with the canceled state.
 - **Queued messages**: messages arriving while a turn of the same chat is
   still running are no longer superseded or canceled. Each message gets its
   own card and is accepted into the chat service's durable per-conversation

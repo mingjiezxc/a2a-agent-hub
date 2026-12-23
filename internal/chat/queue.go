@@ -600,6 +600,45 @@ func (s *Service) waitTurn(ctx context.Context, turnID, userID string, sink turn
 	}
 }
 
+// FollowTurn attaches a sink to an already running turn and replays its
+// buffered events before following it live. Unlike waitTurn it never cancels
+// the turn when the sink fails: it mirrors a Web-answered turn into the
+// original Lark card without owning the turn.
+func (s *Service) FollowTurn(ctx context.Context, turnID string, sink turn.Sink) (turn.Result, error) {
+	if sink == nil {
+		sink = turn.NoopSink{}
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	turnID = strings.TrimSpace(turnID)
+	if turnID == "" {
+		return turn.Result{}, apperr.NotFound("回合不存在")
+	}
+	hub := s.hub(turnID)
+	if hub == nil {
+		return turn.Result{}, apperr.NotFound("回合不存在或已结束")
+	}
+	cursor := 0
+	for {
+		pending, done, res, runErr, wait := hub.poll(cursor)
+		for _, ev := range pending {
+			cursor++
+			if err := deliverLiveEvent(ctx, sink, ev); err != nil {
+				slog.Warn("chat: follow turn sink error", "turn_id", turnID, "error", err)
+			}
+		}
+		if done {
+			return res, runErr
+		}
+		select {
+		case <-wait:
+		case <-ctx.Done():
+			return turn.Result{}, ctx.Err()
+		}
+	}
+}
+
 func deliverLiveEvent(ctx context.Context, sink turn.Sink, ev sseEvent) error {
 	switch ev.name {
 	case "status":

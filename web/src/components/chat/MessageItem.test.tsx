@@ -168,3 +168,78 @@ describe('MessageItem process panel', () => {
     expect(screen.queryByText('思考过程')).not.toBeInTheDocument()
   })
 })
+
+describe('MessageItem HITL history', () => {
+  it('keeps the question, tool args and decision visible after confirmation', () => {
+    const message = messageSchema.parse({
+      id: 'msg_hitl',
+      role: 'user',
+      content: '已批准工具：kubectl_apply',
+      created_at: 1_700_000_000_000,
+      parts: [
+        {
+          type: 'hitl',
+          status: 'answered',
+          request: {
+            id: 'ir_1',
+            kind: 'tool_approval',
+            hint: '需要批准集群变更',
+            tools: [
+              {
+                id: 'tool-1',
+                call_id: 'call-1',
+                name: 'kubectl_apply',
+                args: { namespace: 'mystore', image: 'example:v2' },
+              },
+            ],
+          },
+          decision: {
+            kind: 'tool_approval',
+            approvals: [{ id: 'tool-1', approved: false, rejection_reason: '范围太大' }],
+            note: '先灰度',
+          },
+        },
+      ],
+    })
+    render(<MessageItem message={message} agentName="sre-dev-agent" />)
+    expect(screen.getByText(/确认记录/)).toBeInTheDocument()
+    expect(screen.getByText('需要批准集群变更')).toBeInTheDocument()
+    expect(screen.getByText('kubectl_apply')).toBeInTheDocument()
+    expect(screen.getByText('已拒绝')).toBeInTheDocument()
+    expect(screen.getByText('原因：范围太大')).toBeInTheDocument()
+    expect(screen.getByText(/example:v2/)).toBeInTheDocument()
+    expect(screen.getByText('备注：先灰度')).toBeInTheDocument()
+    expect(screen.queryByText('已批准工具：kubectl_apply')).not.toBeInTheDocument()
+  })
+
+  it('keeps each ask_user question and selected answer visible', () => {
+    const message = messageSchema.parse({
+      id: 'msg_hitl_ask',
+      role: 'user',
+      content: 'Which region?：us-east-1',
+      parts: [
+        {
+          type: 'hitl',
+          status: 'answered',
+          request: {
+            id: 'ir_2',
+            kind: 'ask_user',
+            questions: [
+              { question: 'Which region?', choices: ['us-east-1', 'eu-west-1'] },
+              { question: 'Anything else?' },
+            ],
+          },
+          decision: {
+            kind: 'ask_user',
+            answers: [['us-east-1'], ['pep']],
+          },
+        },
+      ],
+    })
+    render(<MessageItem message={message} agentName="sre-dev-agent" />)
+    expect(screen.getByText('Which region?')).toBeInTheDocument()
+    expect(screen.getByText('Anything else?')).toBeInTheDocument()
+    expect(screen.getByText('us-east-1')).toBeInTheDocument()
+    expect(screen.getByText('pep')).toBeInTheDocument()
+  })
+})

@@ -58,6 +58,14 @@ type AttachmentService interface {
 	Read(ctx context.Context, userID string, att domain.Attachment, maxBytes int64) ([]byte, error)
 }
 
+// InputCardSync receives notifications when a structured HITL request backed
+// by a Lark card is answered or canceled from the Web console, so the original
+// Lark card can keep streaming the turn and show the same question/result.
+type InputCardSync interface {
+	SyncInputAnswered(ctx context.Context, rec *turn.InputRecord, decision turn.InputDecision, turnID string)
+	SyncInputCanceled(ctx context.Context, rec *turn.InputRecord)
+}
+
 // Deps are the chat service collaborators.
 type Deps struct {
 	DB     *sql.DB
@@ -97,6 +105,7 @@ type Service struct {
 	now              func() time.Time
 	tracer           trace.Tracer
 	metrics          *telemetry.Metrics
+	inputCardSync    InputCardSync
 
 	mu           sync.Mutex
 	running      map[string]*runningTurn
@@ -148,6 +157,20 @@ func NewService(d Deps) *Service {
 		queuedTraces:     make(map[string]*queuedTrace),
 		wake:             make(chan struct{}, 1),
 	}
+}
+
+// SetInputCardSync wires the optional Lark card mirror used when a Web user
+// answers or cancels a structured confirmation that came from a Lark card.
+func (s *Service) SetInputCardSync(sync InputCardSync) {
+	s.mu.Lock()
+	s.inputCardSync = sync
+	s.mu.Unlock()
+}
+
+func (s *Service) inputCardSyncHook() InputCardSync {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.inputCardSync
 }
 
 // Default attachment inline limits for A2A delivery. kagent's ADK A2A server
@@ -451,6 +474,7 @@ func (s *Service) begin(ctx context.Context, in turn.Input) (*queuedAttempt, err
 	// A decision resumes the exact paused task; its request record owns the
 	// task/context/agent ids and the canonical summary text. Claiming happened
 	// before begin so a duplicate submission can never reach this point.
+	var decisionPart *hitlPart
 	if in.Decision != nil {
 		if !in.Source.Interactive() {
 			return nil, apperr.Invalid("该入口不支持提交确认决定")
@@ -484,6 +508,13 @@ func (s *Service) begin(ctx context.Context, in turn.Input) (*queuedAttempt, err
 		in.AgentID = rec.AgentID
 		in.TaskID = rec.TaskID
 		in.ContextID = rec.ContextID
+		decisionPart = &hitlPart{
+			Type:       "hitl",
+			Status:     turn.InputStatusAnswered,
+			Request:    rec.DTO(),
+			Decision:   &decision,
+			AnsweredAt: rec.AnsweredAt,
+		}
 	}
 
 	in.Text = strings.TrimSpace(in.Text)
@@ -564,7 +595,7 @@ func (s *Service) begin(ctx context.Context, in turn.Input) (*queuedAttempt, err
 		ConversationID: conversation.ID,
 		Role:           "user",
 		Content:        in.Text,
-		PartsJSON:      userMessagePartsJSON(in.Attachments),
+		PartsJSON:      userMessagePartsJSON(in.Attachments, decisionPart),
 		TraceID:        traceID,
 		CreatedAt:      now,
 	}

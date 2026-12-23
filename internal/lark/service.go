@@ -53,6 +53,10 @@ type ServiceOptions struct {
 	Runner turn.Runner
 	// Inputs persists and claims structured HITL pauses (optional).
 	Inputs InputService
+	// Turns follows a turn started elsewhere (optional; Web-answered HITL).
+	Turns TurnFollower
+	// Canceler cancels a followed turn from the card stop button (optional).
+	Canceler TurnCanceler
 	// Manager runs the long-connection bots.
 	Manager BotController
 	// Logger receives diagnostics.
@@ -122,6 +126,8 @@ func NewService(o ServiceOptions) (*Service, error) {
 			Events:                    o.Events,
 			Runner:                    o.Runner,
 			Inputs:                    o.Inputs,
+			Turns:                     o.Turns,
+			Canceler:                  o.Canceler,
 			Attachments:               o.Attachments,
 			Resources:                 o.Resources,
 			Audit:                     o.Audit,

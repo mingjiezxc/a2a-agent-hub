@@ -199,13 +199,25 @@ type attachmentPart struct {
 	URL       string `json:"url"`
 }
 
+// hitlPart is the persisted record of a structured HITL question and the
+// user's decision, stored on the decision's user message. The Web transcript
+// renders it so the question and selected result stay visible later.
+type hitlPart struct {
+	Type       string               `json:"type"`
+	Status     string               `json:"status"`
+	Request    *turn.InputRecordDTO `json:"request"`
+	Decision   *turn.InputDecision  `json:"decision,omitempty"`
+	AnsweredAt *time.Time           `json:"answered_at,omitempty"`
+}
+
 // userMessagePartsJSON renders the stored user-message parts for inbound
-// attachments. Turns without attachments keep the historical "[]".
-func userMessagePartsJSON(atts []turn.Attachment) string {
-	if len(atts) == 0 {
+// attachments and a HITL decision record. Turns without either keep the
+// historical "[]".
+func userMessagePartsJSON(atts []turn.Attachment, hitl *hitlPart) string {
+	if len(atts) == 0 && hitl == nil {
 		return "[]"
 	}
-	parts := make([]attachmentPart, 0, len(atts))
+	parts := make([]any, 0, len(atts)+1)
 	for _, att := range atts {
 		url := att.URL
 		if url == "" && att.ID != "" {
@@ -221,6 +233,9 @@ func userMessagePartsJSON(atts []turn.Attachment) string {
 			SHA256:    att.SHA256,
 			URL:       url,
 		})
+	}
+	if hitl != nil {
+		parts = append(parts, hitl)
 	}
 	return marshalJSON(parts)
 }

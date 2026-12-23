@@ -40,6 +40,12 @@ type HandlerOptions struct {
 	Runner turn.Runner
 	// Inputs persists and claims structured HITL pauses (optional).
 	Inputs InputService
+	// Turns follows a turn started elsewhere (Web HITL answer) so the original
+	// Lark card streams the same turn instead of staying frozen (optional).
+	Turns TurnFollower
+	// Canceler cancels a turn followed from Web when the card stop button is
+	// used (optional).
+	Canceler TurnCanceler
 	// Audit records lark.bot.message / lark.card.error.
 	Audit audit.Recorder
 	// Logger is used for diagnostics (default: slog.Default()).
@@ -738,6 +744,12 @@ func (h *Handler) handleCancel(ctx context.Context, rt *AppRuntime, msg InboundM
 				if err := h.opts.Inputs.CancelInputRequest(ctx, user.ID, rec.ID); err != nil {
 					return h.reply(ctx, rt, msg, "取消确认失败："+apperr.From(err).Message)
 				}
+				if rec.LarkCardID != "" {
+					result := "**已取消等待**\n\n已关闭这次确认，Agent 任务不会继续执行。"
+					if err := h.updateEmbeddedInputCard(ctx, rt, rec, result, "**已取消等待**"); err != nil {
+						h.opts.Logger.Warn("lark: update canceled hitl card failed", "record_id", rec.ID, "err", err)
+					}
+				}
 				return h.reply(ctx, rt, msg, "已取消等待中的确认。")
 			}
 		}
@@ -1182,112 +1194,10 @@ func targetFromMessage(msg InboundMessage) larkTurnTarget {
 }
 
 // runInputTurn executes one turn for an existing conversation and streams it
-// into a new card. A structured pause sends a second, interactive card after
-// the summary so the controls are not embedded in the streaming card.
+// into a fresh card. A structured pause embeds the interactive form into that
+// same card so confirmation always happens on the original card.
 func (h *Handler) runInputTurn(ctx context.Context, rt *AppRuntime, target larkTurnTarget, user domain.User, agent domain.Agent, in turn.Input, webURL string) error {
-	sink := NewSink(SinkOptions{
-		API:                       rt.Cards,
-		Throttle:                  h.opts.Throttle(),
-		Title:                     displayAgentName(agent),
-		Subtitle:                  strings.TrimSpace(agent.Description),
-		ChatID:                    target.ChatID,
-		ReplyTo:                   target.ReplyTo,
-		ThreadID:                  target.ThreadID,
-		WebURL:                    webURL,
-		Logger:                    h.opts.Logger,
-		ActivityAnimationInterval: h.opts.ActivityAnimationInterval,
-		OnError: func(op string, cardErr error) {
-			h.opts.Audit.Record(context.WithoutCancel(ctx), audit.Event{ //nolint:errcheck // best effort
-				ActorType:  "system",
-				Action:     audit.ActionLarkCardError,
-				TargetType: "lark_app",
-				TargetID:   rt.App.ID,
-				Outcome:    domain.AuditOutcomeFailure,
-				Reason:     truncateReason(cardErr.Error()),
-				DetailJSON: mustJSON(map[string]string{"op": op, "chat_id": target.ChatID, "message_id": target.MessageID}),
-			})
-			if h.opts.OnCardError != nil {
-				h.opts.OnCardError(rt.App, op, cardErr)
-			}
-		},
-	})
-
-	runCtx, cancel := context.WithCancel(ctx)
-	key := rt.App.ID + ":" + target.ChatID
-	token := h.register(key, cancel)
-	defer func() {
-		h.unregister(key, token)
-		cancel()
-	}()
-
-	if err := sink.Open(runCtx); err != nil {
-		h.opts.Logger.Debug("lark card open failed, will use plain text", "err", err)
-	}
-
-	started := time.Now()
-	res, runErr := h.opts.Runner.Run(runCtx, in, sink)
-	if res.StartedAt.IsZero() {
-		res.StartedAt = started
-	}
-	if res.FinishedAt.IsZero() {
-		res.FinishedAt = time.Now()
-	}
-	sink.SetTraceID(res.TraceID)
-
-	finalCtx, finalCancel := context.WithTimeout(context.WithoutCancel(ctx), finalizeTimeout)
-	defer finalCancel()
-	if runErr != nil {
-		_ = sink.Fail(finalCtx, runErr)
-	} else {
-		_ = sink.Finish(finalCtx, res)
-	}
-
-	convID := in.ConversationID
-	if res.ConversationID != "" {
-		convID = res.ConversationID
-	}
-	// Only an interrupted task is resumable; persisting a completed/failed task
-	// id would make the next message try to continue a finished A2A task.
-	nextTaskID := ""
-	if res.State == turn.StateInputRequired {
-		nextTaskID = res.TaskID
-	}
-	if h.opts.Conversations != nil && convID != "" {
-		stateCtx, stateCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		_ = h.opts.Conversations.UpdateA2AState(stateCtx, convID, res.ContextID, nextTaskID)
-		stateCancel()
-	}
-	auditMsg := InboundMessage{
-		ChatID:    target.ChatID,
-		ChatType:  target.ChatType,
-		ThreadID:  target.ThreadID,
-		MessageID: target.MessageID,
-		EventID:   target.EventID,
-	}
-	h.recordTurn(ctx, rt, auditMsg, user, agent, convID, res, runErr)
-	if res.Pending != nil && res.Pending.RecordID != "" {
-		embedded := false
-		inserted := false
-		if h.opts.Inputs != nil {
-			if err := sink.ShowInputForm(finalCtx, res.Pending); err == nil {
-				inserted = true
-				if err := h.opts.Inputs.AttachLarkCard(finalCtx, res.Pending.RecordID, rt.App.ID, target.ChatID, target.ThreadID, sink.MessageID(), sink.CardID(), int64(sink.Seq())); err == nil {
-					embedded = true
-				} else {
-					h.opts.Logger.Warn("lark hitl embed attach failed",
-						"chat_id", target.ChatID, "record_id", res.Pending.RecordID, "err", err)
-					h.sendInputFallback(finalCtx, rt, target, res.Pending, webURL)
-				}
-			}
-		}
-		if !embedded && !inserted {
-			if err := h.sendInputRequestCard(finalCtx, rt, target, res.Pending, displayAgentName(agent), webURL); err != nil {
-				h.opts.Logger.Warn("lark hitl card failed, falling back to web",
-					"chat_id", target.ChatID, "record_id", res.Pending.RecordID, "err", err)
-			}
-		}
-	}
-	return nil
+	return h.runTurnForInput(ctx, rt, target, user, agent, in, webURL, nil)
 }
 
 // resolveAgent picks the agent for one message: the per-chat selection when it

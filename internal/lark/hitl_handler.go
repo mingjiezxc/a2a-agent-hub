@@ -11,41 +11,6 @@ import (
 	"github.com/mingjiezxc/a2a-agent-hub/internal/turn"
 )
 
-// sendInputRequestCard sends the interactive confirmation card and records its
-// message id on the request. Any failure falls back to a Web link; it never
-// leaves the user with controls that cannot be answered.
-func (h *Handler) sendInputRequestCard(ctx context.Context, rt *AppRuntime, target larkTurnTarget, pending *turn.InputRequest, agentName, webURL string) error {
-	if h.opts.Inputs == nil || rt.Cards == nil || pending == nil || pending.RecordID == "" {
-		return nil
-	}
-	cardJSON, err := BuildInputRequestCard(InputCardSpec{
-		Request:   pending,
-		AgentName: agentName,
-		WebURL:    webURL,
-	})
-	if err != nil {
-		h.sendInputFallback(ctx, rt, target, pending, webURL)
-		return err
-	}
-	cardID, err := rt.Cards.CreateCard(ctx, cardJSON)
-	if err != nil {
-		h.sendInputFallback(ctx, rt, target, pending, webURL)
-		return err
-	}
-	messageID, err := rt.Cards.SendCard(ctx, target.ChatID, target.ReplyTo, target.ThreadID, cardID)
-	if err != nil {
-		h.sendInputFallback(ctx, rt, target, pending, webURL)
-		return err
-	}
-	if err := h.opts.Inputs.AttachLarkCard(ctx, pending.RecordID, rt.App.ID, target.ChatID, target.ThreadID, messageID, "", 0); err != nil {
-		h.opts.Logger.Warn("lark: attach confirmation card failed",
-			"record_id", pending.RecordID, "chat_id", target.ChatID, "message_id", messageID, "err", err)
-		h.sendInputFallback(ctx, rt, target, pending, webURL)
-		return err
-	}
-	return nil
-}
-
 // sendInputFallback sends prose + Web link without any approval buttons.
 func (h *Handler) sendInputFallback(ctx context.Context, rt *AppRuntime, target larkTurnTarget, pending *turn.InputRequest, webURL string) {
 	if rt.Cards == nil {
@@ -268,10 +233,15 @@ func (h *Handler) submitHitlCard(ctx context.Context, rt *AppRuntime, user domai
 	summary := turn.DecisionSummary(&rec.Request, &decision)
 	answer := "**已提交你的决定**\n\n" + summary + "\n\nAgent 正在继续处理，结果会出现在新的消息卡片中。"
 	cardJSON := ""
+	var resume *CardResume
 	if rec.LarkCardID != "" {
-		result := "**已提交你的决定**\n\n" + escapeCardMarkdownLines(summary)
-		if err := h.updateEmbeddedInputCard(ctx, rt, rec, result, "**已提交决定** · Agent 继续处理中"); err != nil {
-			h.opts.Logger.Warn("lark: update embedded hitl card failed", "record_id", rec.ID, "err", err)
+		// Keep the whole exchange on the original card: the history block
+		// preserves the question and decision, and the resumed turn streams
+		// into the same card instead of spawning a new one.
+		if in.Decision != nil {
+			resume = resumeCardSpec(rec, in.Decision)
+		} else {
+			resume = resumeCardSpec(rec, &decision)
 		}
 	} else if raw, err := BuildCard(CardSpec{
 		Title:   displayAgentName(agent),
@@ -290,7 +260,7 @@ func (h *Handler) submitHitlCard(ctx context.Context, rt *AppRuntime, user domai
 	}
 	webURL := h.cardConversationURL(in.ConversationID)
 	go func() {
-		if err := h.runInputTurn(context.Background(), rt, target, user, agent, in, webURL); err != nil {
+		if err := h.runTurnForInput(context.Background(), rt, target, user, agent, in, webURL, resume); err != nil {
 			h.opts.Logger.Warn("lark: resume hitl task failed",
 				"record_id", rec.ID, "conversation_id", in.ConversationID, "err", err)
 		}

@@ -267,3 +267,73 @@ describe('ChatPage queued turns', () => {
     expect(screen.queryByText('当前会话回合队列')).not.toBeInTheDocument()
   })
 })
+
+describe('ChatPage HITL history', () => {
+  it('renders the persisted question/decision record and hides the duplicate assistant echo', async () => {
+    const agent = agentSchema.parse({ id: 'ag_1', name: 'sre-dev-agent', status: 'online' })
+    const base = conversationSchema.parse({
+      id: 'cv_hist',
+      agent_id: 'ag_1',
+      agent_name: 'sre-dev-agent',
+      title: '确认历史',
+    })
+    const question = 'Which region?'
+    stubFetch((input) => {
+      const url = urlOf(input)
+      if (url.includes('/api/conversations/cv_hist')) {
+        return jsonResponse({
+          conversation: base,
+          messages: [
+            {
+              id: 'msg_q',
+              conversation_id: 'cv_hist',
+              role: 'assistant',
+              content: question,
+              created_at: 1_700_000_000_000,
+            },
+            {
+              id: 'msg_hitl',
+              conversation_id: 'cv_hist',
+              role: 'user',
+              content: 'Which region?：us-east-1',
+              created_at: 1_700_000_001_000,
+              parts: [
+                {
+                  type: 'hitl',
+                  status: 'answered',
+                  request: {
+                    id: 'ir_1',
+                    kind: 'ask_user',
+                    text: question,
+                    questions: [
+                      { question, choices: ['us-east-1', 'eu-west-1'] },
+                    ],
+                  },
+                  decision: { kind: 'ask_user', answers: [['us-east-1']] },
+                  answered_at: 1_700_000_001_000,
+                },
+              ],
+            },
+            {
+              id: 'msg_a',
+              conversation_id: 'cv_hist',
+              role: 'assistant',
+              content: '已执行',
+              created_at: 1_700_000_002_000,
+            },
+          ],
+        })
+      }
+      if (url.includes('/api/conversations')) return jsonResponse([base])
+      if (url.includes('/api/agents')) return jsonResponse([agent])
+      return jsonResponse(null)
+    })
+
+    renderWithProviders(<ChatPage />, { route: '/?c=cv_hist&agent=ag_1' })
+
+    expect(await screen.findByText(/确认记录/)).toBeInTheDocument()
+    expect(screen.getAllByText(question)).toHaveLength(1)
+    expect(screen.getByText('us-east-1')).toBeInTheDocument()
+    expect(screen.getByText('已执行')).toBeInTheDocument()
+  })
+})

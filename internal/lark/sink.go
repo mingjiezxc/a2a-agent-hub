@@ -49,6 +49,20 @@ type SinkOptions struct {
 	// ActivityAnimationInterval animates the running activity header when > 0.
 	// Zero disables the animation.
 	ActivityAnimationInterval time.Duration
+	// Resume continues an existing CardKit card in place instead of creating a
+	// new message. The card keeps its message id; the history block records
+	// the question and decision before the resumed answer streams in.
+	Resume *CardResume
+}
+
+// CardResume identifies one existing streaming card and the persistent
+// question/decision record to place above the resumed answer.
+type CardResume struct {
+	CardID           string
+	MessageID        string
+	Seq              int64
+	HistoryMarkdown  string
+	HistoryElementID string
 }
 
 // Sink streams one turn into a CardKit card and falls back to a plain text
@@ -126,6 +140,9 @@ func (s *Sink) Open(ctx context.Context) error {
 	}
 	s.opened = true
 	s.startedAt = s.opts.Now()
+	if s.opts.Resume != nil && strings.TrimSpace(s.opts.Resume.CardID) != "" {
+		return s.resumeLocked(ctx, *s.opts.Resume)
+	}
 	if s.opts.API == nil {
 		s.degradeLocked("open", fmt.Errorf("no card api"))
 		return nil
@@ -159,6 +176,102 @@ func (s *Sink) Open(ctx context.Context) error {
 		return err
 	}
 	s.msgID = msgID
+	s.startActivityAnimationLocked(ctx)
+	return nil
+}
+
+// resumeLocked continues an existing card after a HITL decision: it enables
+// streaming again, inserts the finished question/decision record above the
+// answer, removes the old form and resets the answer/activity/status for the
+// resumed turn. The original message is never replaced by a new card.
+func (s *Sink) resumeLocked(ctx context.Context, resume CardResume) error {
+	s.cardID = strings.TrimSpace(resume.CardID)
+	s.msgID = strings.TrimSpace(resume.MessageID)
+	s.seq = int(resume.Seq)
+	if s.opts.API == nil {
+		s.degradeLocked("resume", fmt.Errorf("no card api"))
+		return nil
+	}
+	settings, err := CardSettings(true, s.summary())
+	if err != nil {
+		s.degradeLocked("resume.settings", err)
+		return err
+	}
+	s.seq++
+	if err := s.opts.API.UpdateSettings(ctx, s.cardID, settings, s.seq); err != nil {
+		s.degradeLocked("resume.settings", err)
+		return err
+	}
+	actions := make([]any, 0, 5)
+	if history := strings.TrimSpace(resume.HistoryMarkdown); history != "" {
+		historyID := strings.TrimSpace(resume.HistoryElementID)
+		if historyID == "" {
+			historyID = "hitl_history"
+		}
+		actions = append(actions, map[string]any{
+			"action": "add_elements",
+			"params": map[string]any{
+				"type":              "insert_before",
+				"target_element_id": CardElementAnswer,
+				"elements": []any{cardMarkdown{
+					Tag:       "markdown",
+					ElementID: historyID,
+					Content:   history,
+				}},
+			},
+		})
+	}
+	actions = append(actions, map[string]any{
+		"action": "delete_elements",
+		"params": map[string]any{"element_ids": []string{hitlFormElementID}},
+	})
+	panel := buildActivityPanel(ActivitySpec{
+		Summary: activityRunningSummary,
+		Body:    activityPlaceholder,
+	})
+	actions = append(actions,
+		map[string]any{
+			"action": "update_element",
+			"params": map[string]any{
+				"element_id": CardElementAnswer,
+				"element": cardMarkdown{
+					Tag:       "markdown",
+					ElementID: CardElementAnswer,
+					Content:   " ",
+				},
+			},
+		},
+		map[string]any{
+			"action": "update_element",
+			"params": map[string]any{
+				"element_id": CardElementActivity,
+				"element":    panel,
+			},
+		},
+		map[string]any{
+			"action": "update_element",
+			"params": map[string]any{
+				"element_id": CardElementStatus,
+				"element": cardMarkdown{
+					Tag:       "markdown",
+					ElementID: CardElementStatus,
+					Content:   StatusMarkdown(turn.StateWorking, "", turn.Usage{}, "", 0),
+					TextSize:  "notation",
+				},
+			},
+		},
+	)
+	raw, err := json.Marshal(actions)
+	if err != nil {
+		s.degradeLocked("resume.actions", err)
+		return err
+	}
+	s.seq++
+	if err := s.opts.API.BatchUpdateCard(ctx, s.cardID, string(raw), s.seq); err != nil {
+		s.degradeLocked("resume.prepare", err)
+		return err
+	}
+	s.state = turn.StateWorking
 	s.startActivityAnimationLocked(ctx)
 	return nil
 }
@@ -500,7 +613,7 @@ func (s *Sink) MessageID() string {
 // ShowInputForm inserts the HITL confirmation form into the already-finished
 // card, before the status footer. It is called after Finish, so it does not
 // check s.closed; a card without an entity (degraded) returns an error and
-// lets the caller use the standalone fallback.
+// lets the caller degrade to the Web-link fallback text.
 func (s *Sink) ShowInputForm(ctx context.Context, req *turn.InputRequest) error {
 	if req == nil {
 		return fmt.Errorf("lark input form: nil request")
@@ -525,8 +638,11 @@ func (s *Sink) ShowInputForm(ctx context.Context, req *turn.InputRequest) error 
 	if err != nil {
 		return fmt.Errorf("lark input form: build actions: %w", err)
 	}
-	s.seq++
-	if err := s.opts.API.BatchUpdateCard(ctx, s.cardID, string(actions), s.seq); err != nil {
+	err = s.callCardWithStreamingRetry(ctx, func() error {
+		s.seq++
+		return s.opts.API.BatchUpdateCard(ctx, s.cardID, string(actions), s.seq)
+	})
+	if err != nil {
 		if s.opts.Logger != nil {
 			s.opts.Logger.Warn("lark input form embed failed", "err", err)
 		}

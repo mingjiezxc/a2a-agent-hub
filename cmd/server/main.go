@@ -193,12 +193,14 @@ func run() error {
 	larkSvc, err := lark.NewService(lark.ServiceOptions{
 		Config: cfg, DB: sqlDB, Store: larkRepo, Conversations: larkConvs, Events: larkEvents,
 		Box: box, Audit: auditSvc, Users: authSvc, Agents: agentCatalog, Access: agentSvc,
-		Runner: chatSvc, Inputs: chatSvc, Manager: larkManager, Logger: log,
+		Runner: chatSvc, Inputs: chatSvc, Turns: chatSvc, Canceler: chatSvc,
+		Manager: larkManager, Logger: log,
 		Attachments: attachmentSaverOrNil(attachmentSvc),
 	})
 	if err != nil {
 		return fmt.Errorf("lark service: %w", err)
 	}
+	chatSvc.SetInputCardSync(larkSvc)
 	if err := larkSvc.Start(rootCtx); err != nil {
 		log.Warn("lark bot manager did not start", "err", err)
 	}
