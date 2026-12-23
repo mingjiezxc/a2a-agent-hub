@@ -75,10 +75,19 @@ type Sink struct {
 	tools       []turn.ToolCall
 	thoughts    strings.Builder
 	notes       []ActivityNote
-	traceID     string
-	elapsed     time.Duration
-	startedAt   time.Time
-	degradeOp   string
+	// pushedActivityBody is the last body content sent to the card's inner
+	// markdown element. The initial card carries activityPlaceholder.
+	pushedActivityBody string
+	// activityBodyDisabled stops body updates after an API rejection without
+	// stopping the header animation.
+	activityBodyDisabled bool
+	// lastTickWasBody alternates body and header writes when the body keeps
+	// changing, so both stay live under the shared card-write throttle.
+	lastTickWasBody bool
+	traceID         string
+	elapsed         time.Duration
+	startedAt       time.Time
+	degradeOp       string
 
 	animMu     sync.Mutex
 	animCancel context.CancelFunc
@@ -86,7 +95,10 @@ type Sink struct {
 }
 
 // Sink renders reasoning separately from the answer.
-var _ turn.ThoughtSink = (*Sink)(nil)
+var (
+	_ turn.ThoughtSink      = (*Sink)(nil)
+	_ turn.ToolProgressSink = (*Sink)(nil)
+)
 
 // NewSink builds a sink for one reply.
 func NewSink(opts SinkOptions) *Sink {
@@ -96,7 +108,12 @@ func NewSink(opts SinkOptions) *Sink {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
-	return &Sink{opts: opts, traceID: opts.TraceID, startedAt: opts.Now()}
+	return &Sink{
+		opts:               opts,
+		traceID:            opts.TraceID,
+		startedAt:          opts.Now(),
+		pushedActivityBody: activityPlaceholder,
+	}
 }
 
 // Open creates the card entity and sends it into the chat. Operational failures
@@ -205,23 +222,57 @@ func (s *Sink) pushActivityAnimation(ctx context.Context, frame int) bool {
 	if !s.opts.Throttle.Allow() {
 		return true
 	}
-	raw, err := json.Marshal([]any{activityAnimationAction(activityRunningSummaryAt(frame))})
+	thoughts := s.thoughts.String()
+	body := activityLiveBody(thoughts, s.notes, s.tools)
+	if !s.activityBodyDisabled && body != s.pushedActivityBody && !s.lastTickWasBody {
+		s.lastTickWasBody = true
+		s.pushActivityBodyLocked(ctx, body)
+		return true
+	}
+	s.lastTickWasBody = false
+	raw, err := json.Marshal([]any{activityAnimationAction(ActivityLiveSummary(frame, thoughts, s.notes, s.tools))})
 	if err != nil {
 		if s.opts.Logger != nil {
 			s.opts.Logger.Warn("lark activity animation build failed", "err", err)
 		}
 		return false
 	}
-	s.seq++
 	callCtx, cancel := context.WithTimeout(ctx, activityAnimationCallTimeout)
 	defer cancel()
-	if err := s.opts.API.BatchUpdateCard(callCtx, s.cardID, string(raw), s.seq); err != nil {
+	err = s.callCardWithStreamingRetry(callCtx, func() error {
+		s.seq++
+		return s.opts.API.BatchUpdateCard(callCtx, s.cardID, string(raw), s.seq)
+	})
+	if err != nil {
 		if ctx.Err() == nil && s.opts.Logger != nil {
 			s.opts.Logger.Warn("lark activity animation update failed", "err", err)
 		}
 		return false
 	}
 	return true
+}
+
+// pushActivityBodyLocked streams the live activity body into the panel's inner
+// markdown element. It updates only that element's content, never the panel
+// itself, so a panel the user expanded stays expanded. It must be called with
+// s.mu held and a throttle slot already reserved.
+func (s *Sink) pushActivityBodyLocked(ctx context.Context, body string) {
+	callCtx, cancel := context.WithTimeout(ctx, activityAnimationCallTimeout)
+	defer cancel()
+	err := s.callCardWithStreamingRetry(callCtx, func() error {
+		s.seq++
+		return s.opts.API.UpdateElement(callCtx, s.cardID, CardElementActivityBody, body, s.seq)
+	})
+	if err != nil {
+		// A rejected body update must not take the header animation down with
+		// it; stop trying body updates until the final full-panel update.
+		s.activityBodyDisabled = true
+		if ctx.Err() == nil && s.opts.Logger != nil {
+			s.opts.Logger.Warn("lark activity body update failed", "err", err)
+		}
+		return
+	}
+	s.pushedActivityBody = body
 }
 
 // Status records a turn state transition. Intermediate states are not pushed on
@@ -356,15 +407,45 @@ func (s *Sink) Artifact(_ context.Context, a turn.Artifact) error {
 	return nil
 }
 
-// Tool records one tool call for the footer.
+// ToolStarted records a running tool call as soon as the agent starts it, so
+// the running header count and the panel body reflect it before the call
+// finishes.
+func (s *Sink) ToolStarted(_ context.Context, t turn.ToolCall) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil
+	}
+	s.upsertToolLocked(t)
+	return nil
+}
+
+// Tool records a completed tool call for the footer and panel. A completion
+// with the same id as an earlier ToolStarted replaces that entry so the count
+// stays one per invocation.
 func (s *Sink) Tool(_ context.Context, t turn.ToolCall) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.tools) >= 50 {
+	if s.closed {
 		return nil
 	}
-	s.tools = append(s.tools, t)
+	s.upsertToolLocked(t)
 	return nil
+}
+
+func (s *Sink) upsertToolLocked(t turn.ToolCall) {
+	if t.ID != "" {
+		for i := range s.tools {
+			if s.tools[i].ID == t.ID {
+				s.tools[i] = t
+				return
+			}
+		}
+	}
+	if len(s.tools) >= 50 {
+		return
+	}
+	s.tools = append(s.tools, t)
 }
 
 // Usage records token usage for the footer.

@@ -19,6 +19,11 @@ const (
 	// CardElementActivity is the element_id of the collapsed "thinking and
 	// tools" panel above the answer.
 	CardElementActivity = "activity"
+	// CardElementActivityBody is the element_id of the live markdown body
+	// inside the activity panel. It is updated through the element content API
+	// while the turn runs so the panel structure (and its expanded state) stays
+	// untouched.
+	CardElementActivityBody = "activity_body"
 	// CardElementStop and CardElementWeb are the element_ids of the top action
 	// bar buttons. column_set itself does not document element_id support, so
 	// the individual buttons are addressable for removal.
@@ -404,8 +409,9 @@ func buildActivityPanel(spec ActivitySpec) cardPanel {
 		Header:          activityPanelHeader(summary),
 		Border:          &cardBorder{Color: "grey", CornerRadius: "5px"},
 		Elements: []cardMarkdown{{
-			Tag:     "markdown",
-			Content: TruncateText(body, ActivityMaxBodyBytes),
+			Tag:       "markdown",
+			ElementID: CardElementActivityBody,
+			Content:   TruncateText(body, ActivityMaxBodyBytes),
 		}},
 	}
 }
@@ -432,6 +438,18 @@ func activityRunningSummaryAt(frame int) string {
 		frame = -frame
 	}
 	return "**思考与工具** · 进行中" + strings.Repeat(".", frame%activityRunningFrames+1)
+}
+
+// ActivityLiveSummary renders the collapsed header while a turn is running:
+// the animated dots plus the counts observed so far. It stays in step with
+// ActivitySummary so the final header does not jump to a different vocabulary.
+func ActivityLiveSummary(frame int, thoughts string, notes []ActivityNote, tools []turn.ToolCall) string {
+	base := activityRunningSummaryAt(frame)
+	parts := activityCounts(thoughts, notes, tools)
+	if len(parts) == 0 {
+		return base
+	}
+	return base + " · " + strings.Join(parts, " · ")
 }
 
 // activityAnimationAction builds the partial component update that changes
@@ -465,6 +483,16 @@ func BuildActivityPanel(thoughts string, notes []ActivityNote, tools []turn.Tool
 
 // ActivitySummary renders the collapsed header: one line of counts.
 func ActivitySummary(thoughts string, notes []ActivityNote, tools []turn.ToolCall) string {
+	parts := activityCounts(thoughts, notes, tools)
+	if len(parts) == 0 {
+		return "**思考与工具** · 无过程记录"
+	}
+	return "**思考与工具** · " + strings.Join(parts, " · ")
+}
+
+// activityCounts renders the count fragments shared by the running header,
+// the final header and the live body budget.
+func activityCounts(thoughts string, notes []ActivityNote, tools []turn.ToolCall) []string {
 	parts := make([]string, 0, 3)
 	if trimmed := strings.TrimSpace(thoughts); trimmed != "" {
 		parts = append(parts, fmt.Sprintf("思考 %d 字", utf8.RuneCountInString(trimmed)))
@@ -475,10 +503,17 @@ func ActivitySummary(thoughts string, notes []ActivityNote, tools []turn.ToolCal
 	if n := countTools(tools); n > 0 {
 		parts = append(parts, fmt.Sprintf("工具 %d 次", n))
 	}
-	if len(parts) == 0 {
-		return "**思考与工具** · 无过程记录"
+	return parts
+}
+
+// activityLiveBody renders the body while a turn is running. Until something
+// has been observed it keeps the placeholder from the initial card instead of
+// claiming the turn has no process record.
+func activityLiveBody(thoughts string, notes []ActivityNote, tools []turn.ToolCall) string {
+	if strings.TrimSpace(thoughts) == "" && len(notes) == 0 && countTools(tools) == 0 {
+		return activityPlaceholder
 	}
-	return "**思考与工具** · " + strings.Join(parts, " · ")
+	return activityBody(thoughts, notes, tools)
 }
 
 func activityBody(thoughts string, notes []ActivityNote, tools []turn.ToolCall) string {

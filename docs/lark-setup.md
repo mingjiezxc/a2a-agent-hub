@@ -131,6 +131,16 @@ as a normal message — the bot parses text commands.
   expanded panel and its body are left intact. The animation stops before the
   final counts are written, and an animation failure is best-effort (it never
   degrades the card).
+- Live progress is visible before the turn ends: the running header appends
+  the current counts (`进行中. · 工具 K 次` and, when present, `思考 N 字` /
+  `进度 M 条`), and the panel body streams the reasoning excerpt, progress
+  notes and tool names/status/duration. The body is updated through the
+  CardKit element content API on its inner `activity_body` markdown, so
+  updating it does not collapse a panel the user expanded. Tool arguments and
+  results are intentionally not shown on the card. Body and header writes
+  alternate under the shared card-write throttle; a rejected body update stops
+  body streaming without degrading the card, and an expired ten-minute
+  streaming window is reopened before the update is retried.
 - Command replies (`/help`, `/agent`, ...) are static Markdown cards, so bold,
   inline code and lists render instead of literal `**`. `/agents` is the
   exception: each available agent is a bordered, clickable card with its name,
