@@ -2,6 +2,7 @@ package chat
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -21,6 +22,7 @@ func (s *Service) Register(mux *http.ServeMux) {
 	mux.Handle("PATCH /api/conversations/{id}", auth.RequireUser(http.HandlerFunc(s.handlePatchConversation)))
 	mux.Handle("DELETE /api/conversations/{id}", auth.RequireUser(http.HandlerFunc(s.handleDeleteConversation)))
 	mux.Handle("POST /api/conversations/{id}/turns", auth.RequireUser(http.HandlerFunc(s.handleCreateTurn)))
+	mux.Handle("GET /api/turns/{id}/stream", auth.RequireUser(http.HandlerFunc(s.handleTurnStream)))
 	mux.Handle("POST /api/turns/{id}/cancel", auth.RequireUser(http.HandlerFunc(s.handleCancelTurn)))
 	mux.Handle("POST /api/input-requests/{id}/answer", auth.RequireUser(http.HandlerFunc(s.handleAnswerInput)))
 	mux.Handle("POST /api/input-requests/{id}/cancel", auth.RequireUser(http.HandlerFunc(s.handleCancelInput)))
@@ -131,6 +133,57 @@ func (s *Service) handleCancelTurn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"canceled": canceled, "turn_id": turnID}, "ok", httpx.TraceID(r.Context()))
+}
+
+// handleTurnStream attaches to an already queued/running turn and replays the
+// turn's buffered events from the start before following it live. It lets a
+// Web tab follow a turn started elsewhere (Lark, MCP, or another tab) with the
+// same process panel and streaming answer as a locally initiated turn.
+func (s *Service) handleTurnStream(w http.ResponseWriter, r *http.Request) {
+	user, err := principalUser(r)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	turnID := strings.TrimSpace(r.PathValue("id"))
+	row, err := s.repo.getTurn(r.Context(), turnID)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			httpx.WriteError(w, r, apperr.NotFound("回合不存在"))
+			return
+		}
+		httpx.WriteError(w, r, apperr.Internal(err))
+		return
+	}
+	// A shared Lark conversation may have been started by another member, so
+	// the conversation owner may follow its turn as well as the turn's sender.
+	if row.UserID != user.ID {
+		if _, ownErr := s.ownedConversation(r.Context(), user.ID, row.ConversationID); ownErr != nil {
+			httpx.WriteError(w, r, apperr.NotFound("回合不存在"))
+			return
+		}
+	}
+	hub := s.hub(turnID)
+	if hub == nil {
+		httpx.WriteError(w, r, apperr.NotFound("回合已结束，请刷新会话"))
+		return
+	}
+	sse, err := httpx.NewSSE(w, r)
+	if err != nil {
+		httpx.WriteError(w, r, apperr.Internal(err))
+		return
+	}
+	traceID := row.TraceID
+	if traceID == "" {
+		traceID = httpx.TraceID(r.Context())
+	}
+	s.streamTurnSSE(r.Context(), sse, &queuedAttempt{
+		turnID:         row.ID,
+		conversationID: row.ConversationID,
+		userMessageID:  row.UserMessageID,
+		traceID:        traceID,
+		hub:            hub,
+	})
 }
 
 // turnRequest is the POST /api/conversations/{id}/turns payload.

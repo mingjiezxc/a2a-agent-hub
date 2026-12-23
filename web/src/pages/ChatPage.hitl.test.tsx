@@ -7,8 +7,8 @@ import { jsonResponse, renderWithProviders, urlOf } from '../test/harness'
 function stubFetch(
   handler: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response> | Response,
 ) {
-  const mock = vi.fn(
-    async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => handler(input, init),
+  const mock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> =>
+    handler(input, init),
   )
   vi.stubGlobal('fetch', mock)
   return mock
@@ -31,7 +31,14 @@ describe('ChatPage HITL confirmation', () => {
         conversation_id: 'cv_1',
         kind: 'tool_approval',
         hint: '需要批准集群变更',
-        tools: [{ id: 'tool-1', call_id: 'call-1', name: 'kubectl_apply', args: { namespace: 'mystore' } }],
+        tools: [
+          {
+            id: 'tool-1',
+            call_id: 'call-1',
+            name: 'kubectl_apply',
+            args: { namespace: 'mystore' },
+          },
+        ],
       },
       waiting_for_input: true,
     }
@@ -101,7 +108,8 @@ describe('ChatPage HITL duplication', () => {
       agent_name: 'sre-dev-agent',
       title: '重复问题',
     })
-    const question = '诊断结论：请核对变更范围后确认是否继续执行，并核对 kubectl diff 结果后确认是否执行。'
+    const question =
+      '诊断结论：请核对变更范围后确认是否继续执行，并核对 kubectl diff 结果后确认是否执行。'
     const pending = {
       ...base,
       pending_input: {
@@ -143,21 +151,14 @@ describe('ChatPage HITL duplication', () => {
   })
 })
 
-
 describe('ChatPage queued turns', () => {
-  it('shows active and queued turns from the conversation and cancels a queued turn', async () => {
+  it('shows queued turns from the conversation and cancels a queued turn', async () => {
     const agent = agentSchema.parse({ id: 'ag_1', name: 'sre-dev-agent', status: 'online' })
     const base = conversationSchema.parse({
       id: 'cv_q',
       agent_id: 'ag_1',
       agent_name: 'sre-dev-agent',
       title: '排队会话',
-      active_turn: {
-        turn_id: 'tr_active',
-        state: 'running',
-        text: '正在执行的消息',
-        created_at: 1_700_000_000_000,
-      },
       queued_turns: [
         {
           turn_id: 'tr_queued',
@@ -191,8 +192,7 @@ describe('ChatPage queued turns', () => {
 
     renderWithProviders(<ChatPage />, { route: '/?c=cv_q&agent=ag_1' })
 
-    expect(await screen.findByText('正在执行的消息')).toBeInTheDocument()
-    expect(screen.getByText('第二条消息')).toBeInTheDocument()
+    expect(await screen.findByText('第二条消息')).toBeInTheDocument()
     expect(screen.getByText('排队第 1 位')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '取消' }))
     await waitFor(() => {
@@ -202,5 +202,68 @@ describe('ChatPage queued turns', () => {
       )
       expect(call).toBeTruthy()
     })
+  })
+
+  it('attaches to a running turn started elsewhere and streams its process', async () => {
+    const agent = agentSchema.parse({ id: 'ag_1', name: 'sre-dev-agent', status: 'online' })
+    const base = conversationSchema.parse({
+      id: 'cv_attach',
+      agent_id: 'ag_1',
+      agent_name: 'sre-dev-agent',
+      title: '飞书发起的回合',
+      active_turn: {
+        turn_id: 'tr_active',
+        state: 'running',
+        text: '帮我检查网关',
+        created_at: 1_700_000_000_000,
+      },
+    })
+    const mock = stubFetch((input, init) => {
+      const url = urlOf(input)
+      const method = init?.method ?? 'GET'
+      if (method === 'GET' && url.includes('/api/turns/tr_active/stream')) {
+        return new Response(
+          [
+            'event: turn.start',
+            'data: {"turn_id":"tr_active","conversation_id":"cv_attach","message_id":"msg_1","trace_id":"trace-live","state":"working"}',
+            '',
+            'event: thought',
+            'data: {"text":"先检查 MCP 配置"}',
+            '',
+            'event: tool',
+            'data: {"id":"call-1","name":"gitlab_search","status":"running","source":"agent"}',
+            '',
+            'event: tool',
+            'data: {"id":"call-1","name":"gitlab_search","status":"ok","source":"agent","duration_ms":120,"result":{"ok":true}}',
+            '',
+            'event: delta',
+            'data: {"text":"正在分析"}',
+            '',
+          ].join('\n'),
+          { headers: { 'content-type': 'text/event-stream' } },
+        )
+      }
+      if (url.includes('/api/conversations/cv_attach')) {
+        return jsonResponse({ conversation: base, messages: [] })
+      }
+      if (url.includes('/api/conversations')) return jsonResponse([base])
+      if (url.includes('/api/agents')) return jsonResponse([agent])
+      return jsonResponse(null)
+    })
+
+    renderWithProviders(<ChatPage />, { route: '/?c=cv_attach&agent=ag_1' })
+
+    await waitFor(() => {
+      const call = mock.mock.calls.find(
+        ([input, init]) =>
+          urlOf(input).includes('/api/turns/tr_active/stream') && (init?.method ?? 'GET') === 'GET',
+      )
+      expect(call).toBeTruthy()
+    })
+    expect(await screen.findByText('先检查 MCP 配置')).toBeInTheDocument()
+    expect(screen.getByText('思考与工具过程 · 1 个工具')).toBeInTheDocument()
+    expect(screen.getByText('gitlab_search')).toBeInTheDocument()
+    expect(screen.getByText('正在分析')).toBeInTheDocument()
+    expect(screen.queryByText('当前会话回合队列')).not.toBeInTheDocument()
   })
 })

@@ -132,9 +132,9 @@ as a normal message — the bot parses text commands.
   final counts are written, and an animation failure is best-effort (it never
   degrades the card).
 - Live progress is visible before the turn ends: the running header appends
-  the current counts (`进行中. · 工具 K 次` and, when present, `思考 N 字` /
-  `进度 M 条`), and the panel body streams the reasoning excerpt, progress
-  notes and tool names/status/duration. The body is updated through the
+  the current counts before the running suffix (`思考 N 字 · 进度 M 条 ·
+  工具 K 次 · 进行中.`), and the panel body streams the reasoning excerpt,
+  progress notes and tool names/status/duration. The body is updated through the
   CardKit element content API on its inner `activity_body` markdown, so
   updating it does not collapse a panel the user expanded. Tool arguments and
   results are intentionally not shown on the card. Body and header writes

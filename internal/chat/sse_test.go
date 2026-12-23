@@ -3,6 +3,9 @@ package chat_test
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -214,6 +217,89 @@ func TestSSENotFoundAndValidation(t *testing.T) {
 	rec = env.doJSON(env.user, "POST", "/api/conversations/cv_missing/turns", map[string]any{"text": "x"})
 	if rec.Code != 404 {
 		t.Fatalf("missing conversation status = %d", rec.Code)
+	}
+}
+
+func TestSSEAttachToRunningTurnReplaysAndFollows(t *testing.T) {
+	agentSrv := newFakeAgentServer(t, true)
+	env := newTestEnv(t, agentSrv.url)
+	conv := env.createConversation()
+
+	srv := httptest.NewServer(env.withPrincipal(env.mux, env.user))
+	defer srv.Close()
+	otherSrv := httptest.NewServer(env.withPrincipal(env.mux, env.other))
+	defer otherSrv.Close()
+
+	originalDone := make(chan error, 1)
+	go func() {
+		resp, err := http.Post(srv.URL+"/api/conversations/"+conv.ID+"/turns", "application/json", strings.NewReader(`{"text":"delayed"}`))
+		if err != nil {
+			originalDone <- err
+			return
+		}
+		defer resp.Body.Close()
+		_, err = io.ReadAll(resp.Body)
+		originalDone <- err
+	}()
+	var turnID string
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if ids := env.svc.RunningTurns(); len(ids) > 0 {
+			turnID = ids[0]
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if turnID == "" {
+		t.Fatal("turn never started")
+	}
+
+	foreign, err := http.Get(otherSrv.URL + "/api/turns/" + turnID + "/stream")
+	if err != nil {
+		t.Fatalf("foreign attach: %v", err)
+	}
+	foreignBody, _ := io.ReadAll(foreign.Body)
+	foreign.Body.Close()
+	if foreign.StatusCode != 404 {
+		t.Fatalf("foreign attach status = %d body=%s", foreign.StatusCode, foreignBody)
+	}
+
+	resp, err := http.Get(srv.URL + "/api/turns/" + turnID + "/stream")
+	if err != nil {
+		t.Fatalf("attach: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("attach status = %d body=%s", resp.StatusCode, body)
+	}
+	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/event-stream") {
+		t.Fatalf("attach content-type = %q", ct)
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read attach stream: %v", err)
+	}
+	events := parseSSE(t, string(body))
+	if len(events) < 3 || events[0].Event != "turn.start" {
+		t.Fatalf("attach events = %v", eventNames(events))
+	}
+	var text strings.Builder
+	var sawDelta, sawDone bool
+	for _, ev := range events {
+		switch ev.Event {
+		case "delta":
+			sawDelta = true
+			text.WriteString(ev.Data["text"].(string))
+		case "done":
+			sawDone = true
+		}
+	}
+	if !sawDelta || !sawDone || !strings.Contains(text.String(), "delayed answer") {
+		t.Fatalf("attach events = %v, text=%q", eventNames(events), text.String())
+	}
+	if err := <-originalDone; err != nil {
+		t.Fatalf("original stream: %v", err)
 	}
 }
 

@@ -547,6 +547,7 @@ per attachment (other messages keep `"parts": []`):
 | PATCH | `/api/conversations/{id}` | `{ "title" }` | own |
 | DELETE | `/api/conversations/{id}` | — | own |
 | POST | `/api/conversations/{id}/turns` | `{ "text", "context_id"?, "task_id"? }` | SSE response, `Content-Type: text/event-stream`; accepted and queued durably |
+| GET | `/api/turns/{id}/stream` | — | SSE response; follows an existing queued/running turn of the caller (or of their conversation), replaying buffered events from the start then streaming live; 404 when the turn is unknown, invisible, or its live buffer has expired |
 | POST | `/api/turns/{id}/cancel` | — | own running or queued turn |
 | POST | `/api/input-requests/{id}/answer` | `{ "kind", "approvals"?, "answers"?, "note"? }` | own paused request; claims the request, then queues and streams the resumed turn over SSE |
 | POST | `/api/input-requests/{id}/cancel` | — | own open request; closes it and best-effort cancels the upstream task |
@@ -578,6 +579,10 @@ starts with `turn.start` (carrying `state: "queued"` plus `turn_id`,
 
 A disconnect stops only the subscription; a queued/running interactive turn
 continues in the background and can be cancelled via `POST /api/turns/{id}/cancel`.
+`GET /api/turns/{id}/stream` uses the same SSE event contract and lets the Web
+console follow a turn started from Lark, MCP or another browser tab; it replays
+the turn's in-memory event buffer (for a running or recently finished turn,
+retained 30 seconds after completion) before switching to live delivery.
 Turns accepted in one conversation run strictly FIFO, at most one at a time;
 different conversations run in parallel. After a restart, `running` turns are
 marked failed with an interruption message and `queued` turns resume in order.

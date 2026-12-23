@@ -261,9 +261,9 @@ func (r *repo) getTurn(ctx context.Context, id string) (*domain.Turn, error) {
 		endedAt   sql.NullInt64
 	)
 	err := r.db.QueryRowContext(ctx, `SELECT id, conversation_id, user_id, agent_id, state,
-		trace_id, task_id, context_id, started_at, ended_at FROM turns WHERE id = ?`, id).
+		trace_id, task_id, context_id, user_message_id, started_at, ended_at FROM turns WHERE id = ?`, id).
 		Scan(&t.ID, &t.ConversationID, &t.UserID, &t.AgentID, &t.State,
-			&t.TraceID, &t.TaskID, &t.ContextID, &startedAt, &endedAt)
+			&t.TraceID, &t.TaskID, &t.ContextID, &t.UserMessageID, &startedAt, &endedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}

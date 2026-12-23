@@ -10,11 +10,7 @@ import {
   Sparkles,
   StopCircle,
 } from 'lucide-react'
-import {
-  apiRequest,
-  describeApiError,
-  toApiError,
-} from '../lib/api'
+import { apiRequest, describeApiError, toApiError } from '../lib/api'
 import {
   agentListSchema,
   conversationDetailSchema,
@@ -83,7 +79,10 @@ function pendingStatusText(phase: string, detail: string): string {
   return detail || '已提交，等待 Agent 返回内容…'
 }
 
-function phaseLabel(phase: string): { label: string; variant: 'accent' | 'success' | 'neutral' | 'danger' | 'warning' } {
+function phaseLabel(phase: string): {
+  label: string
+  variant: 'accent' | 'success' | 'neutral' | 'danger' | 'warning'
+} {
   switch (phase) {
     case 'connecting':
       return { label: '连接中', variant: 'accent' }
@@ -110,12 +109,16 @@ export default function ChatPage() {
   const stream = useTurnStream()
   const pendingCounter = useRef(0)
   const handledSyncRef = useRef('')
+  const attachAttemptRef = useRef('')
 
   const activeId = searchParams.get('c') ?? ''
   const agentParam = searchParams.get('agent') ?? ''
 
   const [draft, setDraft] = useState('')
   const [pending, setPending] = useState<PendingTurn | null>(null)
+  // A turn started elsewhere (Lark, MCP or another tab) that this page is
+  // following over its attachable SSE stream.
+  const [attachedTurnId, setAttachedTurnId] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [cancellingInput, setCancellingInput] = useState(false)
   const [cancelling, setCancelling] = useState(false)
@@ -157,10 +160,7 @@ export default function ChatPage() {
 
   const agents = useMemo(() => agentsQuery.data ?? [], [agentsQuery.data])
   const conversations = conversationsQuery.data ?? []
-  const messages = useMemo(
-    () => conversationQuery.data?.messages ?? [],
-    [conversationQuery.data],
-  )
+  const messages = useMemo(() => conversationQuery.data?.messages ?? [], [conversationQuery.data])
 
   const listConversation = conversations.find((item) => item.id === activeId)
   const activeConversation = conversationQuery.data ?? listConversation ?? null
@@ -176,12 +176,13 @@ export default function ChatPage() {
   // agent is missing was revoked (or deleted) for this user.
   const agentRevoked = Boolean(
     activeConversation?.agent_id &&
-      !agentsQuery.isPending &&
-      !agents.some((agent) => agent.id === activeConversation.agent_id),
+    !agentsQuery.isPending &&
+    !agents.some((agent) => agent.id === activeConversation.agent_id),
   )
 
   const refetchConversations = conversationsQuery.refetch
   const refetchConversation = conversationQuery.refetch
+  const attachStream = stream.attach
   const resetStream = stream.reset
 
   const { phase } = stream.state
@@ -191,9 +192,7 @@ export default function ChatPage() {
   const streamIsActive = stream.isActive
   const conversationPendingInput = conversationQuery.data?.pending_input ?? null
   const visiblePendingInput =
-    pending || streamIsActive
-      ? null
-      : (stream.state.pendingInput ?? conversationPendingInput)
+    pending || streamIsActive ? null : (stream.state.pendingInput ?? conversationPendingInput)
   // A structured pause persists the agent status message as the last
   // assistant message. That message is usually the same text as the pending
   // confirmation card, so hide the echo while the card is open.
@@ -213,13 +212,16 @@ export default function ChatPage() {
   }, [messages, visiblePendingInput])
   const waitingForText = Boolean(
     !visiblePendingInput &&
-      !pending &&
-      !streamIsActive &&
-      conversationQuery.data?.waiting_for_input,
+    !pending &&
+    !streamIsActive &&
+    conversationQuery.data?.waiting_for_input,
   )
-  const showServerQueue = !pending && !streamIsActive
-  const serverActiveTurn = showServerQueue ? conversationQuery.data?.active_turn ?? null : null
-  const serverQueuedTurns = showServerQueue ? conversationQuery.data?.queued_turns ?? [] : []
+  const rawActiveTurn = conversationQuery.data?.active_turn ?? null
+  const rawQueuedTurns = conversationQuery.data?.queued_turns ?? []
+  const activeServerTurnId = rawActiveTurn?.turn_id ?? ''
+  const showServerQueue = !pending && !streamIsActive && !attachedTurnId
+  const serverActiveTurn = showServerQueue ? rawActiveTurn : null
+  const serverQueuedTurns = showServerQueue ? rawQueuedTurns : []
 
   // Once a turn completes (or is canceled), reload persisted messages and drop
   // the optimistic exchange so the transcript stays authoritative.
@@ -250,14 +252,63 @@ export default function ChatPage() {
     return () => {
       alive = false
     }
+  }, [pending, phase, refetchConversations, refetchConversation, resetStream, notify])
+
+  // Follow a turn started elsewhere so the Web console shows the same live
+  // answer, reasoning and tool activity as a locally initiated turn.
+  useEffect(() => {
+    if (!activeId || pending || streamIsActive || attachedTurnId || !activeServerTurnId) return
+    const attemptKey = `${activeId}:${activeServerTurnId}`
+    if (attachAttemptRef.current === attemptKey) return
+    attachAttemptRef.current = attemptKey
+    setAttachedTurnId(activeServerTurnId)
+    void attachStream(activeServerTurnId).then((outcome) => {
+      if (outcome !== 'failed' && outcome !== 'aborted') return
+      setAttachedTurnId('')
+      resetStream()
+      void refetchConversation()
+    })
   }, [
+    activeId,
     pending,
-    phase,
-    refetchConversations,
-    refetchConversation,
+    streamIsActive,
+    attachedTurnId,
+    activeServerTurnId,
+    attachStream,
     resetStream,
-    notify,
+    refetchConversation,
   ])
+
+  // Once an attached turn completes (or is canceled), reload persisted
+  // messages and release the local stream state.
+  useEffect(() => {
+    if (!attachedTurnId) return
+    if (phase !== 'done' && phase !== 'canceled') return
+    const key = `attach:${attachedTurnId}:${phase}`
+    if (handledSyncRef.current === key) return
+    handledSyncRef.current = key
+    let alive = true
+    void (async () => {
+      try {
+        await Promise.all([refetchConversations(), refetchConversation()])
+        if (alive) {
+          setAttachedTurnId('')
+          resetStream()
+        }
+      } catch (error) {
+        if (alive) {
+          notify({
+            title: '同步对话失败',
+            description: describeApiError(error, '回复可能尚未显示，请刷新页面'),
+            variant: 'error',
+          })
+        }
+      }
+    })()
+    return () => {
+      alive = false
+    }
+  }, [attachedTurnId, phase, refetchConversations, refetchConversation, resetStream, notify])
 
   // Keep the transcript pinned to the newest content.
   useEffect(() => {
@@ -338,6 +389,8 @@ export default function ChatPage() {
     if (!guardStreaming()) return
     resetStream()
     setPending(null)
+    setAttachedTurnId('')
+    attachAttemptRef.current = ''
     setDraft('')
     const next = new URLSearchParams()
     const id = agentId ?? effectiveAgentId
@@ -350,6 +403,8 @@ export default function ChatPage() {
     if (!guardStreaming()) return
     resetStream()
     setPending(null)
+    setAttachedTurnId('')
+    attachAttemptRef.current = ''
     setDraft('')
     const next = new URLSearchParams()
     next.set('c', conversation.id)
@@ -380,7 +435,9 @@ export default function ChatPage() {
     if (!effectiveAgentId) {
       notify({
         title: '请先选择 Agent',
-        description: agents.length ? '在顶部选择一个 Agent。' : '还没有注册 Agent，请联系管理员添加。',
+        description: agents.length
+          ? '在顶部选择一个 Agent。'
+          : '还没有注册 Agent，请联系管理员添加。',
         variant: 'error',
       })
       return
@@ -511,6 +568,7 @@ export default function ChatPage() {
     try {
       await Promise.all([refetchConversation(), refetchConversations()])
       setPending(null)
+      setAttachedTurnId('')
       resetStream()
     } catch (error) {
       notify({
@@ -525,6 +583,7 @@ export default function ChatPage() {
 
   function dismissPending() {
     setPending(null)
+    setAttachedTurnId('')
     resetStream()
   }
 
@@ -606,105 +665,110 @@ export default function ChatPage() {
     </div>
   )
 
-  const streamingBlock = pending ? (
-    <div className="space-y-5">
-      <div className="flex flex-col items-end gap-1">
-        <div className="max-w-2xl whitespace-pre-wrap break-words rounded-2xl rounded-br-md bg-accent-soft px-4 py-2.5 text-sm leading-6 text-ink">
-          {pending.text}
-        </div>
-        <time className="text-xs text-subtle">{formatDateTime(new Date(pending.startedAt))}</time>
-      </div>
-
-      <div className="flex gap-3">
-        <span
-          aria-hidden
-          className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-accent"
-        >
-          <Bot className="h-3.5 w-3.5" />
-        </span>
-        <div className="min-w-0 flex-1">
-          <div className="mb-1.5 flex flex-wrap items-center gap-2">
-            <span className="text-xs font-medium text-ink">{agentName || 'Agent'}</span>
-            <StatusBadge label={phaseLabel(phase).label} variant={phaseLabel(phase).variant} />
-            {stream.state.traceId ? <TraceId traceId={stream.state.traceId} /> : null}
+  const streamingBlock =
+    pending || attachedTurnId ? (
+      <div className="space-y-5">
+        {pending ? (
+          <div className="flex flex-col items-end gap-1">
+            <div className="max-w-2xl whitespace-pre-wrap break-words rounded-2xl rounded-br-md bg-accent-soft px-4 py-2.5 text-sm leading-6 text-ink">
+              {pending.text}
+            </div>
+            <time className="text-xs text-subtle">
+              {formatDateTime(new Date(pending.startedAt))}
+            </time>
           </div>
+        ) : null}
 
-          {stream.state.text ? (
-            <div>
-              <ChatMarkdown content={stream.state.text} />
-              {streamIsActive ? <span aria-hidden className="stream-cursor" /> : null}
+        <div className="flex gap-3">
+          <span
+            aria-hidden
+            className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-accent"
+          >
+            <Bot className="h-3.5 w-3.5" />
+          </span>
+          <div className="min-w-0 flex-1">
+            <div className="mb-1.5 flex flex-wrap items-center gap-2">
+              <span className="text-xs font-medium text-ink">{agentName || 'Agent'}</span>
+              <StatusBadge label={phaseLabel(phase).label} variant={phaseLabel(phase).variant} />
+              {stream.state.traceId ? <TraceId traceId={stream.state.traceId} /> : null}
             </div>
-          ) : streamIsActive ? (
-            <div className="space-y-2 py-1" role="status" aria-live="polite">
-              <div className="flex items-center gap-2 text-xs text-muted">
-                <Spinner label="Agent 正在处理" />
-                {pendingStatusText(phase, stream.state.statusDetail)}
+
+            {stream.state.text ? (
+              <div>
+                <ChatMarkdown content={stream.state.text} />
+                {streamIsActive ? <span aria-hidden className="stream-cursor" /> : null}
               </div>
-              <Skeleton className="h-3 w-4/5" />
-              <Skeleton className="h-3 w-3/5" />
-            </div>
-          ) : null}
+            ) : streamIsActive ? (
+              <div className="space-y-2 py-1" role="status" aria-live="polite">
+                <div className="flex items-center gap-2 text-xs text-muted">
+                  <Spinner label="Agent 正在处理" />
+                  {pendingStatusText(phase, stream.state.statusDetail)}
+                </div>
+                <Skeleton className="h-3 w-4/5" />
+                <Skeleton className="h-3 w-3/5" />
+              </div>
+            ) : null}
 
-          <TurnActivity
-            thoughts={stream.state.thoughts}
-            tools={stream.state.tools}
-            live={streamIsActive}
-          />
-          <ArtifactList artifacts={stream.state.artifacts} />
+            <TurnActivity
+              thoughts={stream.state.thoughts}
+              tools={stream.state.tools}
+              live={streamIsActive}
+            />
+            <ArtifactList artifacts={stream.state.artifacts} />
 
-          {phase === 'error' || phase === 'disconnected' ? (
-            <InlineAlert
-              tone="danger"
-              title={phase === 'disconnected' ? '连接已中断' : 'Agent 执行失败'}
-              className="mt-2"
-            >
-              {stream.state.error && stream.state.error.code > 0 ? (
-                <p>
-                  错误码：<code className="font-mono">{stream.state.error.code}</code>
+            {phase === 'error' || phase === 'disconnected' ? (
+              <InlineAlert
+                tone="danger"
+                title={phase === 'disconnected' ? '连接已中断' : 'Agent 执行失败'}
+                className="mt-2"
+              >
+                {stream.state.error && stream.state.error.code > 0 ? (
+                  <p>
+                    错误码：<code className="font-mono">{stream.state.error.code}</code>
+                  </p>
+                ) : null}
+                <p>{stream.state.error?.message || '回复失败，请稍后重试。'}</p>
+                {stream.state.error?.traceId ? (
+                  <p className="mt-1 flex items-center gap-1">
+                    <span>Trace</span>
+                    <TraceId traceId={stream.state.error.traceId} />
+                  </p>
+                ) : null}
+                <p className="mt-1">
+                  本轮回复可能未完整保存。重新加载对话可查看服务端已保存的内容；也可以关闭提示后重新发送。
                 </p>
-              ) : null}
-              <p>{stream.state.error?.message || '回复失败，请稍后重试。'}</p>
-              {stream.state.error?.traceId ? (
-                <p className="mt-1 flex items-center gap-1">
-                  <span>Trace</span>
-                  <TraceId traceId={stream.state.error.traceId} />
-                </p>
-              ) : null}
-              <p className="mt-1">
-                本轮回复可能未完整保存。重新加载对话可查看服务端已保存的内容；也可以关闭提示后重新发送。
+                <div className="mt-2 flex flex-wrap gap-2">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => void handleReload()}
+                    loading={syncing}
+                  >
+                    <RefreshCw aria-hidden className="h-3.5 w-3.5" />
+                    重新加载对话
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={dismissPending}>
+                    关闭提示
+                  </Button>
+                </div>
+              </InlineAlert>
+            ) : phase === 'canceled' ? (
+              <InlineAlert tone="info" className="mt-2">
+                已请求取消本轮回复，正在同步已保存的内容…
+              </InlineAlert>
+            ) : null}
+
+            <MessageMeta usage={stream.state.usage} />
+            {streamIsActive ? (
+              <p className="mt-2 flex items-center gap-1 text-xs text-subtle">
+                <StopCircle aria-hidden className="h-3.5 w-3.5" />
+                回复进行中，可点击「停止」中断。
               </p>
-              <div className="mt-2 flex flex-wrap gap-2">
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => void handleReload()}
-                  loading={syncing}
-                >
-                  <RefreshCw aria-hidden className="h-3.5 w-3.5" />
-                  重新加载对话
-                </Button>
-                <Button size="sm" variant="ghost" onClick={dismissPending}>
-                  关闭提示
-                </Button>
-              </div>
-            </InlineAlert>
-          ) : phase === 'canceled' ? (
-            <InlineAlert tone="info" className="mt-2">
-              已请求取消本轮回复，正在同步已保存的内容…
-            </InlineAlert>
-          ) : null}
-
-          <MessageMeta usage={stream.state.usage} />
-          {streamIsActive ? (
-            <p className="mt-2 flex items-center gap-1 text-xs text-subtle">
-              <StopCircle aria-hidden className="h-3.5 w-3.5" />
-              回复进行中，可点击「停止」中断。
-            </p>
-          ) : null}
+            ) : null}
+          </div>
         </div>
       </div>
-    </div>
-  ) : null
+    ) : null
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -772,11 +836,7 @@ export default function ChatPage() {
             conversations={conversations}
             activeId={activeId}
             isLoading={conversationsQuery.isPending}
-            error={
-              conversationsQuery.isError
-                ? toApiError(conversationsQuery.error).message
-                : null
-            }
+            error={conversationsQuery.isError ? toApiError(conversationsQuery.error).message : null}
             onRetry={() => void refetchConversations()}
             onSelect={openConversation}
             onNew={() => startNewChat()}
@@ -789,7 +849,8 @@ export default function ChatPage() {
           {agentRevoked ? (
             <div className="mx-auto w-full max-w-3xl px-4 pt-3 sm:px-6">
               <InlineAlert tone="danger" title="无法继续该会话">
-                该会话所属的 Agent 已被撤销访问权限，历史消息仍可查看，但无法继续发送。请联系管理员恢复授权。
+                该会话所属的 Agent
+                已被撤销访问权限，历史消息仍可查看，但无法继续发送。请联系管理员恢复授权。
               </InlineAlert>
             </div>
           ) : null}
@@ -844,6 +905,7 @@ export default function ChatPage() {
                     </div>
                   ) : messages.length === 0 &&
                     !pending &&
+                    !attachedTurnId &&
                     !serverActiveTurn &&
                     serverQueuedTurns.length === 0 ? (
                     welcome
@@ -869,7 +931,9 @@ export default function ChatPage() {
                                   size="sm"
                                   variant="ghost"
                                   loading={cancellingTurnId === serverActiveTurn.turn_id}
-                                  onClick={() => void handleCancelServerTurn(serverActiveTurn.turn_id)}
+                                  onClick={() =>
+                                    void handleCancelServerTurn(serverActiveTurn.turn_id)
+                                  }
                                 >
                                   停止
                                 </Button>
@@ -877,7 +941,10 @@ export default function ChatPage() {
                             ) : null}
                             {serverQueuedTurns.map((item) => (
                               <li key={item.turn_id} className="flex items-center gap-2 text-xs">
-                                <StatusBadge label={`排队第 ${item.queue_position} 位`} variant="warning" />
+                                <StatusBadge
+                                  label={`排队第 ${item.queue_position} 位`}
+                                  variant="warning"
+                                />
                                 <span className="min-w-0 flex-1 truncate text-ink">
                                   {item.text || '（无文本）'}
                                 </span>
@@ -913,7 +980,8 @@ export default function ChatPage() {
               ) : waitingForText ? (
                 <div className="mx-auto w-full max-w-3xl px-4 pb-3 sm:px-6">
                   <InlineAlert tone="warning" title="Agent 正在等待你的补充输入">
-                    直接在下方回复即可继续同一任务。若不想继续，可以发送 `/cancel`（Lark）或删除会话。
+                    直接在下方回复即可继续同一任务。若不想继续，可以发送
+                    `/cancel`（Lark）或删除会话。
                   </InlineAlert>
                 </div>
               ) : null}
@@ -924,10 +992,7 @@ export default function ChatPage() {
                 onSend={() => void handleSend()}
                 onCancel={() => void handleCancel()}
                 disabled={
-                  !effectiveAgentId ||
-                  submitting ||
-                  agentRevoked ||
-                  Boolean(visiblePendingInput)
+                  !effectiveAgentId || submitting || agentRevoked || Boolean(visiblePendingInput)
                 }
                 streaming={streamIsActive}
                 canCancel={Boolean(stream.state.turnId)}
@@ -939,8 +1004,8 @@ export default function ChatPage() {
                     : waitingForText
                       ? `回复 ${agentName || 'Agent'} 补充信息…`
                       : effectiveAgentId
-                    ? `发送给 ${agentName || 'Agent'}，按 Enter 发送`
-                    : '暂无可用 Agent'
+                        ? `发送给 ${agentName || 'Agent'}，按 Enter 发送`
+                        : '暂无可用 Agent'
                 }
               />
             </>
@@ -971,11 +1036,7 @@ export default function ChatPage() {
             conversations={conversations}
             activeId={activeId}
             isLoading={conversationsQuery.isPending}
-            error={
-              conversationsQuery.isError
-                ? toApiError(conversationsQuery.error).message
-                : null
-            }
+            error={conversationsQuery.isError ? toApiError(conversationsQuery.error).message : null}
             onRetry={() => void refetchConversations()}
             onSelect={openConversation}
             onNew={() => {

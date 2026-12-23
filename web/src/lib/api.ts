@@ -225,29 +225,33 @@ export async function apiRequest<T = null>(
 }
 
 /**
- * Starts a server-sent event request with POST + fetch streaming. The caller
- * owns the response body reader and the abort signal.
+ * Starts a server-sent event request (POST with a JSON body, or GET to attach
+ * to an existing stream) using fetch streaming. The caller owns the response
+ * body reader and the abort signal.
  */
 export async function openEventStream(
   path: string,
-  body: unknown,
-  options: { signal?: AbortSignal; redirectOn401?: boolean } = {},
+  body?: unknown,
+  options: { signal?: AbortSignal; redirectOn401?: boolean; method?: 'GET' | 'POST' } = {},
 ): Promise<Response> {
+  const method = options.method ?? 'POST'
   const headers: Record<string, string> = {
     Accept: 'text/event-stream',
-    'Content-Type': 'application/json',
     'Cache-Control': 'no-cache',
   }
-  const csrf = getCsrfToken()
-  if (csrf) headers['X-CSRF-Token'] = csrf
+  if (method === 'POST') {
+    headers['Content-Type'] = 'application/json'
+    const csrf = getCsrfToken()
+    if (csrf) headers['X-CSRF-Token'] = csrf
+  }
 
   let response: Response
   try {
     response = await fetch(path, {
-      method: 'POST',
+      method,
       headers,
       credentials: 'same-origin',
-      body: JSON.stringify(body),
+      body: method === 'POST' ? JSON.stringify(body) : undefined,
       signal: options.signal,
     })
   } catch (error) {

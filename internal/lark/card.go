@@ -434,22 +434,28 @@ func activityPanelHeader(summary string) cardPanelHeader {
 
 // activityRunningSummaryAt returns the running header frame with 1..N dots.
 func activityRunningSummaryAt(frame int) string {
+	return "**思考与工具** · 进行中" + activityRunningDots(frame)
+}
+
+// activityRunningDots returns the animated trailing dots for a running header
+// frame.
+func activityRunningDots(frame int) string {
 	if frame < 0 {
 		frame = -frame
 	}
-	return "**思考与工具** · 进行中" + strings.Repeat(".", frame%activityRunningFrames+1)
+	return strings.Repeat(".", frame%activityRunningFrames+1)
 }
 
 // ActivityLiveSummary renders the collapsed header while a turn is running:
-// the animated dots plus the counts observed so far. It stays in step with
-// ActivitySummary so the final header does not jump to a different vocabulary.
+// the counts observed so far followed by the animated running suffix. It stays
+// in step with ActivitySummary so the final header does not jump to a different
+// vocabulary.
 func ActivityLiveSummary(frame int, thoughts string, notes []ActivityNote, tools []turn.ToolCall) string {
-	base := activityRunningSummaryAt(frame)
 	parts := activityCounts(thoughts, notes, tools)
 	if len(parts) == 0 {
-		return base
+		return activityRunningSummaryAt(frame)
 	}
-	return base + " · " + strings.Join(parts, " · ")
+	return "**思考与工具** · " + strings.Join(parts, " · ") + " · 进行中" + activityRunningDots(frame)
 }
 
 // activityAnimationAction builds the partial component update that changes

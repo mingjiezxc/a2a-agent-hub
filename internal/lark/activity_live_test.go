@@ -20,6 +20,9 @@ func TestActivityLiveSummaryIncludesRunningCounts(t *testing.T) {
 			t.Errorf("live summary missing %q: %s", want, got)
 		}
 	}
+	if toolIdx, runningIdx := strings.Index(got, "工具 1 次"), strings.Index(got, "进行中."); toolIdx == -1 || runningIdx == -1 || toolIdx > runningIdx {
+		t.Errorf("live summary order = %q, want counts before 进行中.", got)
+	}
 	if empty := ActivityLiveSummary(1, "", nil, nil); empty != activityRunningSummaryAt(1) {
 		t.Errorf("empty live summary = %q, want %q", empty, activityRunningSummaryAt(1))
 	}

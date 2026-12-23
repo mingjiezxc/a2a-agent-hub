@@ -1,5 +1,12 @@
 import { useCallback, useEffect, useReducer, useRef } from 'react'
-import { ApiError, apiRequest, describeApiError, isAbortError, openEventStream, toApiError } from '../lib/api'
+import {
+  ApiError,
+  apiRequest,
+  describeApiError,
+  isAbortError,
+  openEventStream,
+  toApiError,
+} from '../lib/api'
 import type { InputDecisionPayload } from '../lib/schemas'
 import { createSseParser, parseTurnEvent } from '../lib/sse'
 import {
@@ -14,11 +21,14 @@ export interface CancelResult {
   message?: string
 }
 
+export type AttachOutcome = 'ended' | 'failed' | 'aborted' | 'busy'
+
 export interface TurnStreamController {
   state: TurnStreamState
   isActive: boolean
-  start: (conversationId: string, text: string) => Promise<void>
-  answer: (requestId: string, decision: InputDecisionPayload) => Promise<void>
+  start: (conversationId: string, text: string) => void
+  answer: (requestId: string, decision: InputDecisionPayload) => void
+  attach: (turnId: string) => Promise<AttachOutcome>
   cancel: () => Promise<CancelResult>
   reset: () => void
 }
@@ -47,73 +57,91 @@ export function useTurnStream(): TurnStreamController {
     }
   }, [])
 
-  const runStream = useCallback(async (path: string, body: unknown) => {
-    if (runningRef.current) return
-    runningRef.current = true
-    cancelledRef.current = false
-    const controller = new AbortController()
-    abortRef.current = controller
-    dispatch({ type: 'start' })
+  const runStream = useCallback(
+    async (
+      path: string,
+      body: unknown,
+      method: 'GET' | 'POST' = 'POST',
+    ): Promise<AttachOutcome> => {
+      if (runningRef.current) return 'busy'
+      runningRef.current = true
+      cancelledRef.current = false
+      const controller = new AbortController()
+      abortRef.current = controller
+      dispatch({ type: 'start' })
+      let opened = false
 
-    try {
-      const response = await openEventStream(
-        path,
-        body,
-        { signal: controller.signal },
-      )
-      const reader = response.body?.getReader()
-      if (!reader) {
-        throw new ApiError({ code: -1, status: 0, message: '响应不包含可读取的事件流' })
-      }
+      try {
+        const response = await openEventStream(path, body, { signal: controller.signal, method })
+        opened = true
+        const reader = response.body?.getReader()
+        if (!reader) {
+          throw new ApiError({ code: -1, status: 0, message: '响应不包含可读取的事件流' })
+        }
 
-      const decoder = new TextDecoder()
-      let terminal = false
-      const parser = createSseParser({
-        onEvent: (frame) => {
-          const event = parseTurnEvent(frame)
-          if (!event) return
-          dispatch({ type: 'event', event })
-          if (event.type === 'done' || event.type === 'error') terminal = true
-        },
-      })
+        const decoder = new TextDecoder()
+        let terminal = false
+        const parser = createSseParser({
+          onEvent: (frame) => {
+            const event = parseTurnEvent(frame)
+            if (!event) return
+            dispatch({ type: 'event', event })
+            if (event.type === 'done' || event.type === 'error') terminal = true
+          },
+        })
 
-      while (!terminal) {
-        const { done, value } = await reader.read()
-        if (done) break
-        parser.feed(decoder.decode(value, { stream: true }))
-      }
+        while (!terminal) {
+          const { done, value } = await reader.read()
+          if (done) break
+          parser.feed(decoder.decode(value, { stream: true }))
+        }
 
-      if (!terminal) {
-        parser.feed(decoder.decode())
-        parser.end()
+        if (!terminal) {
+          parser.feed(decoder.decode())
+          parser.end()
+        }
+        void reader.cancel().catch(() => undefined)
+        dispatch({ type: 'end' })
+        return 'ended'
+      } catch (error) {
+        if (isAbortError(error)) {
+          // A user cancel already dispatched the canceled state; an unmount abort
+          // must not overwrite anything.
+          return 'aborted'
+        }
+        dispatch({
+          type: 'network-error',
+          message: describeApiError(error, '对话连接中断，请检查网络后重试'),
+        })
+        // A failure after the stream opened is a mid-turn disconnect that the UI
+        // shows in place; only a failure to attach at all lets the caller fall
+        // back to polling.
+        return opened ? 'ended' : 'failed'
+      } finally {
+        runningRef.current = false
+        abortRef.current = null
       }
-      void reader.cancel().catch(() => undefined)
-      dispatch({ type: 'end' })
-    } catch (error) {
-      if (isAbortError(error)) {
-        // A user cancel already dispatched the canceled state; an unmount abort
-        // must not overwrite anything.
-        return
-      }
-      dispatch({
-        type: 'network-error',
-        message: describeApiError(error, '对话连接中断，请检查网络后重试'),
-      })
-    } finally {
-      runningRef.current = false
-      abortRef.current = null
-    }
-  }, [])
+    },
+    [],
+  )
 
   const start = useCallback(
-    (conversationId: string, text: string) =>
-      runStream(`/api/conversations/${encodeURIComponent(conversationId)}/turns`, { text }),
+    (conversationId: string, text: string) => {
+      void runStream(`/api/conversations/${encodeURIComponent(conversationId)}/turns`, { text })
+    },
     [runStream],
   )
 
   const answer = useCallback(
-    (requestId: string, decision: InputDecisionPayload) =>
-      runStream(`/api/input-requests/${encodeURIComponent(requestId)}/answer`, decision),
+    (requestId: string, decision: InputDecisionPayload) => {
+      void runStream(`/api/input-requests/${encodeURIComponent(requestId)}/answer`, decision)
+    },
+    [runStream],
+  )
+
+  const attach = useCallback(
+    (turnId: string) =>
+      runStream(`/api/turns/${encodeURIComponent(turnId)}/stream`, undefined, 'GET'),
     [runStream],
   )
 
@@ -153,6 +181,7 @@ export function useTurnStream(): TurnStreamController {
     isActive: isTurnActive(state.phase),
     start,
     answer,
+    attach,
     cancel,
     reset,
   }
