@@ -429,7 +429,7 @@ func (s *Sink) ShowInputForm(ctx context.Context, req *turn.InputRequest) error 
 	if s.degraded || s.cardID == "" || s.opts.API == nil {
 		return fmt.Errorf("lark input form: card unavailable")
 	}
-	form, err := buildInputForm(req)
+	form, err := buildInputForm(req, s.text.String())
 	if err != nil {
 		return err
 	}
@@ -452,6 +452,21 @@ func (s *Sink) ShowInputForm(ctx context.Context, req *turn.InputRequest) error 
 		return err
 	}
 	return nil
+}
+
+// questionRepeatedInBody reports whether the card body already contains the
+// exact question markdown text. The A2A status message and the first ask_user
+// question are often identical, so the form omits the duplicate.
+func questionRepeatedInBody(body, question string) bool {
+	normalizedBody := normalizeCardText(body)
+	if normalizedBody == "" {
+		return false
+	}
+	return normalizeCardText(question) == normalizedBody
+}
+
+func normalizeCardText(s string) string {
+	return strings.Join(strings.Fields(s), " ")
 }
 
 // Text returns the accumulated answer text (diagnostics/tests).
@@ -550,12 +565,64 @@ func (s *Sink) pushAnswerLocked(ctx context.Context) {
 	if content == s.pushedText {
 		return
 	}
-	s.seq++
-	if err := s.opts.API.UpdateElement(ctx, s.cardID, CardElementAnswer, content, s.seq); err != nil {
+	err := s.callCardWithStreamingRetry(ctx, func() error {
+		s.seq++
+		return s.opts.API.UpdateElement(ctx, s.cardID, CardElementAnswer, content, s.seq)
+	})
+	if err != nil {
 		s.degradeLocked("content", err)
 		return
 	}
 	s.pushedText = content
+}
+
+const (
+	larkStreamingTimeoutCode = "code=200850"
+	larkStreamingClosedCode  = "code=300309"
+)
+
+// isStreamingClosedError reports whether Feishu rejected a card update because
+// streaming mode is no longer active. Feishu hard-closes streaming mode ten
+// minutes after it was last enabled; long turns otherwise lose their final
+// content update and degrade to a duplicate plain-text reply.
+func isStreamingClosedError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, larkStreamingClosedCode) ||
+		strings.Contains(msg, larkStreamingTimeoutCode)
+}
+
+// callCardWithStreamingRetry runs one CardKit update. If the card's streaming
+// window has expired, it reopens streaming mode once and retries the update.
+// Callers hold the Sink mutex.
+func (s *Sink) callCardWithStreamingRetry(ctx context.Context, call func() error) error {
+	err := call()
+	if err == nil || !isStreamingClosedError(err) {
+		return err
+	}
+	if reopenErr := s.reopenStreamingLocked(ctx); reopenErr != nil {
+		return fmt.Errorf("%w; reopen streaming mode: %v", err, reopenErr)
+	}
+	return call()
+}
+
+// reopenStreamingLocked turns streaming mode back on using the next sequence
+// number so the retried element update is accepted by CardKit.
+func (s *Sink) reopenStreamingLocked(ctx context.Context) error {
+	if s.cardID == "" || s.opts.API == nil {
+		return fmt.Errorf("card unavailable")
+	}
+	settings, err := CardSettings(true, s.summary())
+	if err != nil {
+		return err
+	}
+	s.seq++
+	if err := s.opts.API.UpdateSettings(ctx, s.cardID, settings, s.seq); err != nil {
+		return err
+	}
+	return nil
 }
 
 func (s *Sink) finalizeCardLocked(ctx context.Context) error {
@@ -577,8 +644,11 @@ func (s *Sink) pushFinalLocked(ctx context.Context) error {
 		content = "（没有返回内容）"
 	}
 	if content != s.pushedText {
-		s.seq++
-		if err := s.opts.API.UpdateElement(ctx, s.cardID, CardElementAnswer, content, s.seq); err != nil {
+		err := s.callCardWithStreamingRetry(ctx, func() error {
+			s.seq++
+			return s.opts.API.UpdateElement(ctx, s.cardID, CardElementAnswer, content, s.seq)
+		})
+		if err != nil {
 			s.degradeLocked("content.final", err)
 			return s.sendPlainLocked(ctx)
 		}
@@ -590,8 +660,11 @@ func (s *Sink) pushFinalLocked(ctx context.Context) error {
 	status := StatusMarkdown(s.state, s.detail, s.usage, s.traceID, s.elapsed)
 	// The platform counts the whole card, so the footer is kept compact.
 	status = TruncateText(status, 2000)
-	s.seq++
-	if err := s.opts.API.UpdateElement(ctx, s.cardID, CardElementStatus, status, s.seq); err != nil {
+	err := s.callCardWithStreamingRetry(ctx, func() error {
+		s.seq++
+		return s.opts.API.UpdateElement(ctx, s.cardID, CardElementStatus, status, s.seq)
+	})
+	if err != nil {
 		s.degradeLocked("status", err)
 		return s.sendPlainLocked(ctx)
 	}
@@ -603,7 +676,7 @@ func (s *Sink) pushFinalLocked(ctx context.Context) error {
 		return s.sendPlainLocked(ctx)
 	}
 	s.seq++
-	if err := s.opts.API.UpdateSettings(ctx, s.cardID, settings, s.seq); err != nil {
+	if err := s.opts.API.UpdateSettings(ctx, s.cardID, settings, s.seq); err != nil && !isStreamingClosedError(err) {
 		s.degradeLocked("settings", err)
 		return s.sendPlainLocked(ctx)
 	}
@@ -624,12 +697,15 @@ func (s *Sink) pushActionBarLocked(ctx context.Context) {
 		}
 		return
 	}
-	s.seq++
 	actions, err := json.Marshal([]any{action})
 	if err != nil {
 		return
 	}
-	if err := s.opts.API.BatchUpdateCard(ctx, s.cardID, string(actions), s.seq); err != nil && s.opts.Logger != nil {
+	err = s.callCardWithStreamingRetry(ctx, func() error {
+		s.seq++
+		return s.opts.API.BatchUpdateCard(ctx, s.cardID, string(actions), s.seq)
+	})
+	if err != nil && s.opts.Logger != nil {
 		s.opts.Logger.Warn("lark action bar update failed", "err", err)
 	}
 }
@@ -645,8 +721,11 @@ func (s *Sink) pushActivityLocked(ctx context.Context) {
 		}
 		return
 	}
-	s.seq++
-	if err := s.opts.API.UpdateCardElement(ctx, s.cardID, CardElementActivity, panel, s.seq); err != nil {
+	err = s.callCardWithStreamingRetry(ctx, func() error {
+		s.seq++
+		return s.opts.API.UpdateCardElement(ctx, s.cardID, CardElementActivity, panel, s.seq)
+	})
+	if err != nil {
 		if s.opts.Logger != nil {
 			s.opts.Logger.Warn("lark activity panel update failed", "err", err)
 		}
@@ -715,7 +794,7 @@ func plainStatusText(state turn.State, detail string, usage turn.Usage, tools []
 	if n := countTools(tools); n > 0 {
 		parts = append(parts, fmt.Sprintf("工具：%d 次", n))
 	}
-	if detail != "" {
+	if state == turn.StateFailed && detail != "" {
 		parts = append(parts, "说明："+oneLine(detail))
 	}
 	if traceID != "" {

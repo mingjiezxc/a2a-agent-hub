@@ -143,8 +143,10 @@ as a normal message — the bot parses text commands.
   `multi_select_static` / `input` and a submit button). Tool approvals show the
   tool name and complete arguments with approve/reject selects; `ask_user`
   questions render single/multi select or a text field. Both kinds also carry
-  an optional multiline `备注（可选）` field (`note`, 2000 chars max) sent with
-  the decision. Only the user who started the turn can submit; in group chats
+  an optional multiline `备注（可选）` field (`note`, 1000 chars max in the
+  Lark card; CardKit rejects `max_length` above 1000) sent with the decision.
+  A long question already rendered in the card body is not repeated by the
+  form. Only the user who started the turn can submit; in group chats
   other members get a "only the initiator" toast. Submission is claimed once
   and the original card is updated in place (form replaced by a short result,
   controls removed), while the resumed turn streams into a new card. If the

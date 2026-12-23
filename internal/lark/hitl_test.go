@@ -156,8 +156,18 @@ func TestBuildInputRequestCardAskUser(t *testing.T) {
 		t.Fatalf("component counts select/multi/input = %d/%d/%d", selects, multi, inputs)
 	}
 	note := findFieldByName(fields, "note")
-	if note == nil || note["input_type"] != "multiline_text" || note["max_length"] != float64(2000) {
+	if note == nil || note["input_type"] != "multiline_text" || note["max_length"] != float64(hitlInputMaxLength) {
 		t.Fatalf("note field = %+v", note)
+	}
+	// CardKit rejects max_length above 1000 with code 11310, which fails the
+	// whole confirmation card (not just the field).
+	for _, field := range fields {
+		if field["tag"] != "input" {
+			continue
+		}
+		if maxLength, ok := field["max_length"].(float64); !ok || maxLength > hitlInputMaxLength {
+			t.Fatalf("input %v max_length = %v, want <= %d", field["name"], field["max_length"], hitlInputMaxLength)
+		}
 	}
 }
 
@@ -285,6 +295,50 @@ func TestSinkShowInputFormInsertsIntoOriginalCard(t *testing.T) {
 	}
 	if sink.Seq() <= 0 {
 		t.Fatal("sequence not advanced")
+	}
+}
+
+func TestSinkShowInputFormSkipsQuestionAlreadyInCardBody(t *testing.T) {
+	const question = "是否执行这个很长的确认？"
+	card := &fakeCard{cardID: "card_orig"}
+	sink := newTestSink(card)
+	ctx := context.Background()
+	if err := sink.Open(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := sink.Delta(ctx, question); err != nil {
+		t.Fatal(err)
+	}
+	req := &turn.InputRequest{
+		RecordID: "ir_1",
+		Kind:     turn.InputRequestAskUser,
+		Text:     question,
+		Questions: []turn.AskUserQuestion{{
+			Question: question,
+			Choices:  []string{"确认", "取消"},
+		}},
+	}
+	if err := sink.Finish(ctx, turn.Result{Text: question, State: turn.StateInputRequired, Pending: req}); err != nil {
+		t.Fatal(err)
+	}
+	if err := sink.ShowInputForm(ctx, req); err != nil {
+		t.Fatalf("ShowInputForm: %v", err)
+	}
+	batches := card.callsOf("batch_update")
+	if len(batches) != 1 {
+		t.Fatalf("batch updates = %+v", batches)
+	}
+	content := batches[0].Content
+	for _, want := range []string{`"action":"add_elements"`, `"hitl_form"`, `"确认"`, `"取消"`} {
+		if !strings.Contains(content, want) {
+			t.Errorf("batch update missing %q: %s", want, content)
+		}
+	}
+	if strings.Contains(content, question) {
+		t.Fatalf("form repeated the question already shown in the card body: %s", content)
+	}
+	if strings.Contains(content, `"element_id":"answer"`) {
+		t.Fatalf("form embed must keep the rendered card body: %s", content)
 	}
 }
 

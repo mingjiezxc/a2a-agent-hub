@@ -14,6 +14,11 @@ const (
 	hitlCardActionCancel = "hitl_cancel"
 	hitlFormName         = "hitl_form"
 	hitlFormElementID    = "hitl_form"
+	// hitlInputMaxLength is the largest max_length CardKit accepts for an
+	// input element. Sending 2000 makes cardkit.create fail with code 11310
+	// ("max_length exceed the default maximum 1000"), which breaks the whole
+	// confirmation card. The Web form still allows 2000 characters.
+	hitlInputMaxLength = 1000
 )
 
 // InputCardSpec renders one structured pause request as an interactive card.
@@ -76,7 +81,7 @@ func BuildInputRequestCard(spec InputCardSpec) (string, error) {
 	if request.Kind == turn.InputRequestUnknown {
 		return marshalInputCard(spec, nil, true)
 	}
-	form, err := buildInputForm(request)
+	form, err := buildInputForm(request, "")
 	if err != nil {
 		return marshalInputCard(spec, nil, true)
 	}
@@ -179,7 +184,10 @@ func marshalInputCard(spec InputCardSpec, form *cardForm, fallback bool) (string
 	return string(raw), nil
 }
 
-func buildInputForm(request *turn.InputRequest) (*cardForm, error) {
+// buildInputForm renders the CardKit form. bodyText is the markdown already
+// shown in the card body above the form; an ask_user question equal to it is
+// omitted from the form so the long confirmation prompt appears only once.
+func buildInputForm(request *turn.InputRequest, bodyText string) (*cardForm, error) {
 	form := &cardForm{Tag: "form", ElementID: hitlFormElementID, Name: hitlFormName}
 	switch request.Kind {
 	case turn.InputRequestToolApproval:
@@ -223,7 +231,7 @@ func buildInputForm(request *turn.InputRequest) (*cardForm, error) {
 						Content: "拒绝原因（可选）",
 					},
 					Placeholder: &cardText{Tag: "plain_text", Content: "告诉 Agent 为什么拒绝"},
-					MaxLength:   1000,
+					MaxLength:   hitlInputMaxLength,
 					Width:       "fill",
 				},
 			)
@@ -241,10 +249,12 @@ func buildInputForm(request *turn.InputRequest) (*cardForm, error) {
 			if strings.TrimSpace(text) == "" {
 				text = fmt.Sprintf("问题 %d", i+1)
 			}
-			form.Elements = append(form.Elements, cardMarkdown{
-				Tag:     "markdown",
-				Content: "**" + escapeCardMarkdownLines(text) + "**",
-			})
+			if !questionRepeatedInBody(bodyText, text) {
+				form.Elements = append(form.Elements, cardMarkdown{
+					Tag:     "markdown",
+					Content: "**" + escapeCardMarkdownLines(text) + "**",
+				})
+			}
 			if len(question.Choices) == 0 {
 				form.Elements = append(form.Elements, cardInputField{
 					Tag:         "input",
@@ -253,7 +263,7 @@ func buildInputForm(request *turn.InputRequest) (*cardForm, error) {
 					Placeholder: &cardText{Tag: "plain_text", Content: "请填写回答"},
 					Required:    true,
 					InputType:   "multiline_text",
-					MaxLength:   1000,
+					MaxLength:   hitlInputMaxLength,
 					Width:       "fill",
 				})
 				continue
@@ -290,7 +300,7 @@ func buildInputForm(request *turn.InputRequest) (*cardForm, error) {
 		Label:       &cardText{Tag: "plain_text", Content: "备注（可选）"},
 		Placeholder: &cardText{Tag: "plain_text", Content: "补充说明，会随确认一起发送给 Agent"},
 		InputType:   "multiline_text",
-		MaxLength:   2000,
+		MaxLength:   hitlInputMaxLength,
 		Width:       "fill",
 	})
 	form.Elements = append(form.Elements, cardFormSubmitButton{

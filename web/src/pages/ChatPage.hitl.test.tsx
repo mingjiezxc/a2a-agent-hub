@@ -92,6 +92,57 @@ describe('ChatPage HITL confirmation', () => {
   })
 })
 
+describe('ChatPage HITL duplication', () => {
+  it('hides the assistant question echo while the confirmation card shows it', async () => {
+    const agent = agentSchema.parse({ id: 'ag_1', name: 'sre-dev-agent', status: 'online' })
+    const base = conversationSchema.parse({
+      id: 'cv_dup',
+      agent_id: 'ag_1',
+      agent_name: 'sre-dev-agent',
+      title: '重复问题',
+    })
+    const question = '诊断结论：请核对变更范围后确认是否继续执行，并核对 kubectl diff 结果后确认是否执行。'
+    const pending = {
+      ...base,
+      pending_input: {
+        id: 'ir_dup',
+        turn_id: 'tr_dup',
+        conversation_id: 'cv_dup',
+        kind: 'ask_user',
+        text: question,
+        questions: [{ question, choices: ['确认执行', '取消'] }],
+      },
+      waiting_for_input: true,
+    }
+    stubFetch((input) => {
+      const url = urlOf(input)
+      if (url.includes('/api/conversations/cv_dup')) {
+        return jsonResponse({
+          conversation: pending,
+          messages: [
+            {
+              id: 'msg_echo',
+              conversation_id: 'cv_dup',
+              role: 'assistant',
+              content: question,
+              trace_id: 'trace-echo',
+              created_at: 1_700_000_000_000,
+            },
+          ],
+        })
+      }
+      if (url.includes('/api/conversations')) return jsonResponse([pending])
+      if (url.includes('/api/agents')) return jsonResponse([agent])
+      return jsonResponse(null)
+    })
+
+    renderWithProviders(<ChatPage />, { route: '/?c=cv_dup&agent=ag_1' })
+
+    expect(await screen.findByText('Agent 需要你的补充信息')).toBeInTheDocument()
+    expect(screen.getAllByText(question)).toHaveLength(1)
+  })
+})
+
 
 describe('ChatPage queued turns', () => {
   it('shows active and queued turns from the conversation and cancels a queued turn', async () => {

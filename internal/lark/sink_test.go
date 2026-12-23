@@ -518,3 +518,97 @@ func TestSinkShowsQueuedStatusInFooter(t *testing.T) {
 		t.Fatalf("working status pushed %d updates", got)
 	}
 }
+
+func TestSinkReopensStreamingModeAfterTimeout(t *testing.T) {
+	card := &fakeCard{}
+	card.updateErrOnce = errors.New("lark cardkit.content: code=200850 msg=ErrMsg: Card streaming timeout;")
+	sink := newTestSink(card)
+	ctx := context.Background()
+	if err := sink.Open(ctx); err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if err := sink.Delta(ctx, "答案"); err != nil {
+		t.Fatalf("Delta: %v", err)
+	}
+	if sink.Degraded() {
+		t.Fatal("a streaming timeout must reopen streaming mode instead of degrading")
+	}
+	settings := card.callsOf("update_settings")
+	if len(settings) != 1 || !strings.Contains(settings[0].Settings, `"streaming_mode":true`) {
+		t.Fatalf("reopen settings = %+v", settings)
+	}
+	if updates := card.callsOf("update_element"); len(updates) != 2 {
+		t.Fatalf("answer updates = %d, want failed + retried", len(updates))
+	} else if updates[0].Seq >= updates[1].Seq {
+		t.Fatalf("retry sequence must advance: %d -> %d", updates[0].Seq, updates[1].Seq)
+	}
+	if err := sink.Finish(ctx, turn.Result{Text: "答案", State: turn.StateCompleted}); err != nil {
+		t.Fatalf("Finish: %v", err)
+	}
+	if sink.Degraded() {
+		t.Fatal("Finish must keep using the card after reopening streaming mode")
+	}
+	settings = card.callsOf("update_settings")
+	if len(settings) != 2 || !strings.Contains(settings[1].Settings, `"streaming_mode":false`) {
+		t.Fatalf("final settings = %+v", settings)
+	}
+	if texts := card.callsOf("send_text"); len(texts) != 0 {
+		t.Fatalf("unexpected plain text fallback: %+v", texts)
+	}
+}
+
+func TestSinkFinalStatusReopensClosedStreamingMode(t *testing.T) {
+	card := &fakeCard{}
+	sink := newTestSink(card)
+	ctx := context.Background()
+	if err := sink.Open(ctx); err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	// The answer itself was already streamed before Feishu's ten-minute
+	// streaming window closed; the footer update is the first call to fail.
+	if err := sink.Delta(ctx, "答案"); err != nil {
+		t.Fatalf("Delta: %v", err)
+	}
+	card.updateErrOnce = errors.New("lark cardkit.content: code=300309 msg=ErrMsg: streaming mode is closed;")
+	if err := sink.Finish(ctx, turn.Result{Text: "答案", State: turn.StateCompleted}); err != nil {
+		t.Fatalf("Finish: %v", err)
+	}
+	if sink.Degraded() {
+		t.Fatal("a closed streaming window must be reopened for the final footer")
+	}
+	updates := card.callsOf("update_element")
+	if len(updates) < 2 {
+		t.Fatalf("updates = %+v", updates)
+	}
+	last := updates[len(updates)-1]
+	if last.ElementID != CardElementStatus || !strings.Contains(last.Content, "已完成") {
+		t.Fatalf("last update = %+v, want completed footer", last)
+	}
+	settings := card.callsOf("update_settings")
+	var reopened, closed bool
+	for _, call := range settings {
+		if strings.Contains(call.Settings, `"streaming_mode":true`) {
+			reopened = true
+		}
+		if strings.Contains(call.Settings, `"streaming_mode":false`) {
+			closed = true
+		}
+	}
+	if !reopened || !closed {
+		t.Fatalf("settings = %+v, want reopen then close", settings)
+	}
+	if texts := card.callsOf("send_text"); len(texts) != 0 {
+		t.Fatalf("unexpected plain text fallback: %+v", texts)
+	}
+}
+
+func TestPlainStatusTextOmitsInputRequiredDetail(t *testing.T) {
+	waiting := plainStatusText(turn.StateInputRequired, "很长的重复问题正文", turn.Usage{}, nil, "trace-1", "https://hub.example.com", time.Second)
+	if strings.Contains(waiting, "说明：") {
+		t.Fatalf("input_required footer repeated the body: %q", waiting)
+	}
+	failed := plainStatusText(turn.StateFailed, "上游超时", turn.Usage{}, nil, "trace-2", "https://hub.example.com", time.Second)
+	if !strings.Contains(failed, "说明：上游超时") {
+		t.Fatalf("failed footer must keep the failure reason: %q", failed)
+	}
+}

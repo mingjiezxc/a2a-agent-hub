@@ -9,6 +9,7 @@ import type {
 import { Button } from '../ui/Button'
 import { InlineAlert } from '../ui/Feedback'
 import { Input, Label, Textarea } from '../ui/Field'
+import { ChatMarkdown } from './Markdown'
 
 function formatArgs(args: unknown): string {
   if (args === undefined || args === null) return '（无参数）'
@@ -23,6 +24,23 @@ function questionText(question: AskUserQuestion, index: number): string {
   return question.question.trim() || `问题 ${index + 1}`
 }
 
+function normalizedText(value: string): string {
+  return value.replace(/\s+/g, ' ').trim()
+}
+
+// The A2A status message, the request text and the first ask_user question are
+// frequently the same content. Prefer the explicit hint, and drop a summary
+// that would only repeat one of the questions.
+function requestSummary(request: PendingInput): string {
+  const candidate = request.hint.trim() || request.text.trim()
+  if (!candidate) return ''
+  const normalized = normalizedText(candidate)
+  const repeatsQuestion = request.questions.some(
+    (question) => normalizedText(question.question) === normalized,
+  )
+  return repeatsQuestion ? '' : candidate
+}
+
 export interface InputRequestCardProps {
   request: PendingInput
   busy?: boolean
@@ -35,14 +53,17 @@ export interface InputRequestCardProps {
  * explicitly submits; the request id is the Hub record id, never a value the
  * agent chose.
  */
-export function InputRequestCard({ request, busy = false, onSubmit, onCancel }: InputRequestCardProps) {
+export function InputRequestCard({
+  request,
+  busy = false,
+  onSubmit,
+  onCancel,
+}: InputRequestCardProps) {
   const [toolChoices, setToolChoices] = useState<Record<string, boolean>>({})
   const [reasons, setReasons] = useState<Record<string, string>>({})
   const [note, setNote] = useState('')
   const noteId = useId()
-  const [answers, setAnswers] = useState<string[][]>(() =>
-    request.questions.map(() => []),
-  )
+  const [answers, setAnswers] = useState<string[][]>(() => request.questions.map(() => []))
   const [submitting, setSubmitting] = useState(false)
 
   const disabled = busy || submitting
@@ -69,7 +90,7 @@ export function InputRequestCard({ request, busy = false, onSubmit, onCancel }: 
         ? 'Agent 需要你的补充信息'
         : 'Agent 正在等待确认'
 
-  const summary = request.hint.trim() || request.text.trim()
+  const summary = requestSummary(request)
 
   function setAllTools(approved: boolean) {
     const next: Record<string, boolean> = {}
@@ -139,9 +160,9 @@ export function InputRequestCard({ request, busy = false, onSubmit, onCancel }: 
   return (
     <section
       aria-label="等待你的确认"
-      className="rounded-xl border border-accent/30 bg-accent-soft/40 p-4 shadow-sm"
+      className="flex max-h-[65vh] flex-col rounded-xl border border-accent/30 bg-accent-soft/40 p-4 shadow-sm"
     >
-      <div className="flex items-start gap-3">
+      <div className="flex min-h-0 flex-1 items-start gap-3">
         <span
           aria-hidden
           className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-accent"
@@ -152,97 +173,107 @@ export function InputRequestCard({ request, busy = false, onSubmit, onCancel }: 
             <ShieldQuestion className="h-4 w-4" />
           )}
         </span>
-        <div className="min-w-0 flex-1">
-          <h3 className="text-sm font-semibold text-ink">{title}</h3>
-          {request.asked_by ? (
-            <p className="mt-0.5 text-xs text-subtle">来自子 Agent：{request.asked_by}</p>
-          ) : null}
-          {summary ? (
-            <p className="mt-1 whitespace-pre-wrap break-words text-xs leading-5 text-muted">
-              {summary}
-            </p>
-          ) : null}
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <div className="shrink-0">
+            <h3 className="text-sm font-semibold text-ink">{title}</h3>
+            {request.asked_by ? (
+              <p className="mt-0.5 text-xs text-subtle">来自子 Agent：{request.asked_by}</p>
+            ) : null}
+          </div>
 
-          {request.kind === 'tool_approval' ? (
-            <div className="mt-3 space-y-3">
-              <InlineAlert tone="warning" title="提交前不会执行这些操作">
-                <p className="text-xs">请核对每个工具及其完整参数。</p>
-              </InlineAlert>
-              <div className="flex flex-wrap gap-2">
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  disabled={disabled}
-                  onClick={() => setAllTools(true)}
-                >
-                  <Check aria-hidden className="h-3.5 w-3.5" />
-                  全部批准
-                </Button>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  disabled={disabled}
-                  onClick={() => setAllTools(false)}
-                >
-                  <X aria-hidden className="h-3.5 w-3.5" />
-                  全部拒绝
-                </Button>
-              </div>
-              {request.tools.map((tool) => (
-                <ToolDecision
-                  key={tool.id}
-                  tool={tool}
-                  choice={toolChoices[tool.id]}
-                  reason={reasons[tool.id] ?? ''}
-                  disabled={disabled}
-                  onChoice={(approved) => setToolChoice(tool.id, approved)}
-                  onReason={(value) => setReasons((current) => ({ ...current, [tool.id]: value }))}
-                />
-              ))}
-            </div>
-          ) : null}
-
-          {request.kind === 'ask_user' ? (
-            <div className="mt-3 space-y-3">
-              {request.questions.map((question, index) => (
-                <QuestionAnswer
-                  key={index}
-                  index={index}
-                  question={question}
-                  value={answers[index] ?? []}
-                  disabled={disabled}
-                  onSingle={(value) => setAnswer(index, [value])}
-                  onMultiple={(value) => toggleChoice(index, value, true)}
-                  onText={(value) => setAnswer(index, value ? [value] : [])}
-                />
-              ))}
-            </div>
-          ) : null}
-
-          {request.kind !== 'unknown' ? (
-            <div className="mt-3">
-              <Label htmlFor={noteId}>备注（可选）</Label>
-              <Textarea
-                id={noteId}
-                value={note}
-                onChange={(event) => setNote(event.target.value)}
-                disabled={disabled}
-                maxLength={2000}
-                placeholder="补充说明，会随确认一起发送给 Agent"
-                className="mt-1 min-h-20"
-              />
-            </div>
-          ) : null}
-
-          {request.kind === 'unknown' ? (
-            <InlineAlert tone="warning" title="当前版本无法识别该请求" className="mt-3">
-              <p className="text-xs">
-                Agent 等待的确认类型暂不受支持。请取消该任务，或升级 Hub 后重新发起。
+          <div
+            className="scroll-elegant mt-2 min-h-0 max-h-[45vh] overflow-y-auto pr-1.5"
+            data-input-scroll="true"
+          >
+            {summary ? (
+              <p className="whitespace-pre-wrap break-words text-sm leading-6 text-muted">
+                {summary}
               </p>
-            </InlineAlert>
-          ) : null}
+            ) : null}
 
-          <div className="mt-4 flex flex-wrap items-center gap-2">
+            {request.kind === 'tool_approval' ? (
+              <div className={summary ? 'mt-3 space-y-3' : 'space-y-3'}>
+                <InlineAlert tone="warning" title="提交前不会执行这些操作">
+                  <p className="text-xs">请核对每个工具及其完整参数。</p>
+                </InlineAlert>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={disabled}
+                    onClick={() => setAllTools(true)}
+                  >
+                    <Check aria-hidden className="h-3.5 w-3.5" />
+                    全部批准
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={disabled}
+                    onClick={() => setAllTools(false)}
+                  >
+                    <X aria-hidden className="h-3.5 w-3.5" />
+                    全部拒绝
+                  </Button>
+                </div>
+                {request.tools.map((tool) => (
+                  <ToolDecision
+                    key={tool.id}
+                    tool={tool}
+                    choice={toolChoices[tool.id]}
+                    reason={reasons[tool.id] ?? ''}
+                    disabled={disabled}
+                    onChoice={(approved) => setToolChoice(tool.id, approved)}
+                    onReason={(value) =>
+                      setReasons((current) => ({ ...current, [tool.id]: value }))
+                    }
+                  />
+                ))}
+              </div>
+            ) : null}
+
+            {request.kind === 'ask_user' ? (
+              <div className={summary ? 'mt-3 space-y-3' : 'space-y-3'}>
+                {request.questions.map((question, index) => (
+                  <QuestionAnswer
+                    key={index}
+                    index={index}
+                    question={question}
+                    value={answers[index] ?? []}
+                    disabled={disabled}
+                    onSingle={(value) => setAnswer(index, [value])}
+                    onMultiple={(value) => toggleChoice(index, value, true)}
+                    onText={(value) => setAnswer(index, value ? [value] : [])}
+                  />
+                ))}
+              </div>
+            ) : null}
+
+            {request.kind !== 'unknown' ? (
+              <div className="mt-3">
+                <Label htmlFor={noteId}>备注（可选）</Label>
+                <Textarea
+                  id={noteId}
+                  value={note}
+                  onChange={(event) => setNote(event.target.value)}
+                  disabled={disabled}
+                  maxLength={2000}
+                  placeholder="补充说明，会随确认一起发送给 Agent"
+                  className="mt-1 min-h-20"
+                />
+              </div>
+            ) : null}
+
+            {request.kind === 'unknown' ? (
+              <InlineAlert tone="warning" title="当前版本无法识别该请求" className="mt-3">
+                <p className="text-xs">
+                  Agent 等待的确认类型暂不受支持。请取消该任务，或升级 Hub 后重新发起。
+                </p>
+              </InlineAlert>
+            ) : null}
+          </div>
+
+          <div className="mt-3 flex shrink-0 flex-wrap items-center gap-2">
             {request.kind !== 'unknown' ? (
               <Button
                 size="sm"
@@ -254,12 +285,7 @@ export function InputRequestCard({ request, busy = false, onSubmit, onCancel }: 
                 提交决定
               </Button>
             ) : null}
-            <Button
-              size="sm"
-              variant="ghost"
-              disabled={submitting}
-              onClick={() => void onCancel()}
-            >
+            <Button size="sm" variant="ghost" disabled={submitting} onClick={() => void onCancel()}>
               取消任务
             </Button>
             {request.kind !== 'unknown' && !ready ? (
@@ -369,7 +395,8 @@ function QuestionAnswer({
   onMultiple: (value: string) => void
   onText: (value: string) => void
 }) {
-  const inputId = `question-${index}`
+  const labelId = useId()
+  const inputId = useId()
   const label = questionText(question, index)
   const multiple = question.multiple
   const choices = question.choices
@@ -378,14 +405,13 @@ function QuestionAnswer({
   if (choices.length === 0) {
     return (
       <div className="space-y-1.5">
-        <Label htmlFor={inputId}>
-          {label}
-          <span aria-hidden className="ml-0.5 text-danger">
-            *
-          </span>
-        </Label>
+        <div id={labelId}>
+          <ChatMarkdown content={label} />
+        </div>
         <Textarea
           id={inputId}
+          aria-labelledby={labelId}
+          aria-required="true"
           value={value[0] ?? ''}
           disabled={disabled}
           maxLength={4000}
@@ -397,13 +423,10 @@ function QuestionAnswer({
   }
 
   return (
-    <fieldset disabled={disabled} className="space-y-1.5">
-      <legend className="text-xs font-medium text-ink">
-        {label}
-        <span aria-hidden className="ml-0.5 text-danger">
-          *
-        </span>
-      </legend>
+    <fieldset disabled={disabled} aria-labelledby={labelId} className="space-y-1.5">
+      <div id={labelId}>
+        <ChatMarkdown content={label} />
+      </div>
       <div className="space-y-1">
         {choices.map((choice) => (
           <label

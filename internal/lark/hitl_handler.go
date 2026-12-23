@@ -52,7 +52,7 @@ func (h *Handler) sendInputFallback(ctx context.Context, rt *AppRuntime, target 
 		return
 	}
 	var b strings.Builder
-	b.WriteString("**需要你确认**\n")
+	b.WriteString("需要你确认\n")
 	if webURL != "" {
 		b.WriteString("当前卡片暂时不可用，请在网页控制台查看完整内容并提交决定：\n")
 		b.WriteString(webURL)

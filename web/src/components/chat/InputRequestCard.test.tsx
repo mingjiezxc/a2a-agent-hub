@@ -159,3 +159,37 @@ describe('InputRequestCard unknown', () => {
     await waitFor(() => expect(onCancel).toHaveBeenCalled())
   })
 })
+
+describe('InputRequestCard long ask_user', () => {
+  it('does not repeat the request text when it equals the question and scrolls long content', () => {
+    const question = '诊断结论：请核对变更范围后确认是否继续执行，并核对 kubectl diff 结果后确认是否执行。'
+    const request = pendingInputSchema.parse({
+      id: 'ir_dup',
+      turn_id: 'tr_dup',
+      conversation_id: 'cv_dup',
+      kind: 'ask_user',
+      text: question,
+      questions: [{ question, choices: ['确认执行', '取消'] }],
+    })
+    render(<InputRequestCard request={request} onSubmit={vi.fn()} onCancel={vi.fn()} />)
+
+    expect(screen.getAllByText(question)).toHaveLength(1)
+    const scroller = screen.getByText(question).closest('[data-input-scroll]')
+    expect(scroller).not.toBeNull()
+    expect(scroller).toHaveClass('overflow-y-auto', 'max-h-[45vh]')
+  })
+
+  it('renders markdown in ask_user questions as formatting', () => {
+    const request = pendingInputSchema.parse({
+      id: 'ir_md',
+      turn_id: 'tr_md',
+      conversation_id: 'cv_md',
+      kind: 'ask_user',
+      questions: [{ question: '执行 `kubectl apply` 吗？', choices: ['确认执行'] }],
+    })
+    render(<InputRequestCard request={request} onSubmit={vi.fn()} onCancel={vi.fn()} />)
+
+    const code = screen.getByText('kubectl apply')
+    expect(code.tagName).toBe('CODE')
+  })
+})

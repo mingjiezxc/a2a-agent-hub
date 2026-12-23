@@ -46,17 +46,18 @@ type cardCall struct {
 }
 
 type fakeCard struct {
-	mu           sync.Mutex
-	calls        []cardCall
-	createErr    error
-	sendErr      error
-	updateErr    error
-	batchErr     error
-	elementErr   error
-	settingsErr  error
-	textErr      error
-	failUpdateOn int // fail the nth (1-based) element update; 0 disables
-	cardID       string
+	mu            sync.Mutex
+	calls         []cardCall
+	createErr     error
+	sendErr       error
+	updateErr     error
+	updateErrOnce error
+	batchErr      error
+	elementErr    error
+	settingsErr   error
+	textErr       error
+	failUpdateOn  int // fail the nth (1-based) element update; 0 disables
+	cardID        string
 }
 
 func (f *fakeCard) record(c cardCall) {
@@ -104,6 +105,11 @@ func (f *fakeCard) UpdateElement(_ context.Context, cardID, elementID, content s
 	f.record(cardCall{Op: "update_element", CardID: cardID, ElementID: elementID, Content: content, Seq: seq})
 	if f.updateErr != nil {
 		return f.updateErr
+	}
+	if f.updateErrOnce != nil {
+		err := f.updateErrOnce
+		f.updateErrOnce = nil
+		return err
 	}
 	if f.failUpdateOn > 0 && len(f.callsOf("update_element")) >= f.failUpdateOn {
 		return errors.New("lark cardkit.content: code=403 msg=permission denied")

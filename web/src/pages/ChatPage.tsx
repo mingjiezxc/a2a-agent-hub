@@ -54,6 +54,10 @@ const SUGGESTIONS = ['介绍一下你能做什么', '帮我梳理一个实现方
 // Poll interval while a turn runs or waits outside this tab's SSE stream.
 const QUEUE_POLL_MS = 2500
 
+function normalizedCardText(value: string): string {
+  return value.replace(/\s+/g, ' ').trim()
+}
+
 function decisionSummary(request: PendingInput, decision: InputDecisionPayload): string {
   const note = decision.note?.trim()
   const suffix = note ? `\n备注：${note}` : ''
@@ -153,7 +157,10 @@ export default function ChatPage() {
 
   const agents = useMemo(() => agentsQuery.data ?? [], [agentsQuery.data])
   const conversations = conversationsQuery.data ?? []
-  const messages = conversationQuery.data?.messages ?? []
+  const messages = useMemo(
+    () => conversationQuery.data?.messages ?? [],
+    [conversationQuery.data],
+  )
 
   const listConversation = conversations.find((item) => item.id === activeId)
   const activeConversation = conversationQuery.data ?? listConversation ?? null
@@ -187,6 +194,23 @@ export default function ChatPage() {
     pending || streamIsActive
       ? null
       : (stream.state.pendingInput ?? conversationPendingInput)
+  // A structured pause persists the agent status message as the last
+  // assistant message. That message is usually the same text as the pending
+  // confirmation card, so hide the echo while the card is open.
+  const displayedMessages = useMemo(() => {
+    if (!visiblePendingInput || messages.length === 0) return messages
+    const last = messages[messages.length - 1]
+    if (last.role !== 'assistant') return messages
+    const lastText = normalizedCardText(last.content)
+    if (!lastText) return messages
+    const requestTexts = [
+      visiblePendingInput.text,
+      ...visiblePendingInput.questions.map((question) => question.question),
+    ]
+      .map(normalizedCardText)
+      .filter(Boolean)
+    return requestTexts.includes(lastText) ? messages.slice(0, -1) : messages
+  }, [messages, visiblePendingInput])
   const waitingForText = Boolean(
     !visiblePendingInput &&
       !pending &&
@@ -825,7 +849,7 @@ export default function ChatPage() {
                     welcome
                   ) : (
                     <div className="space-y-6">
-                      {messages.map((message) => (
+                      {displayedMessages.map((message) => (
                         <MessageItem key={message.id} message={message} agentName={agentName} />
                       ))}
                       {serverActiveTurn || serverQueuedTurns.length > 0 ? (
@@ -879,6 +903,7 @@ export default function ChatPage() {
               {visiblePendingInput ? (
                 <div className="mx-auto w-full max-w-3xl px-4 pb-3 sm:px-6">
                   <InputRequestCard
+                    key={visiblePendingInput.id}
                     request={visiblePendingInput}
                     busy={submitting || cancellingInput || streamIsActive}
                     onSubmit={handleInputSubmit}

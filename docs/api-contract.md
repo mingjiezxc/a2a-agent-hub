@@ -610,7 +610,8 @@ Answer bodies:
 { "kind": "ask_user", "answers": [["us-east-1"], ["follow-up text"]], "note": "…" }
 ```
 
-`note` is optional and accepted for both kinds. The canonical stored user
+`note` is optional and accepted for both kinds (API and Web allow up to 2000
+characters; the Lark card input field is capped at 1000 by CardKit). The canonical stored user
 message and `DecisionSummary` append `备注：<note>` (newlines preserved). On the
 wire, kagent HITL v1 has no note field, so the Hub delivers it compatibly: a
 note with a rejected tool is appended to that rejected call's
