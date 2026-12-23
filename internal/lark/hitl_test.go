@@ -651,7 +651,7 @@ func TestHandlerHitlEmbeddedSubmitUpdatesCardInPlace(t *testing.T) {
 	}
 	var historyBatch *cardCall
 	for _, call := range f.card.callsOf("batch_update") {
-		if strings.Contains(call.Content, "hitl_history_ir_1") {
+		if strings.Contains(call.Content, "hitl_a17189454f45943") {
 			copy := call
 			historyBatch = &copy
 			break
@@ -900,7 +900,7 @@ func TestSinkResumeContinuesOriginalCardWithHistory(t *testing.T) {
 			MessageID:        "om_orig",
 			Seq:              7,
 			HistoryMarkdown:  "**确认记录**\n问题与选择",
-			HistoryElementID: "hitl_history_ir_1",
+			HistoryElementID: "hitl_a17189454f45943",
 		},
 	})
 	ctx := context.Background()
@@ -922,7 +922,7 @@ func TestSinkResumeContinuesOriginalCardWithHistory(t *testing.T) {
 	if len(batches) != 1 || batches[0].CardID != "card_orig" || batches[0].Seq != 9 {
 		t.Fatalf("resume batch = %+v", batches)
 	}
-	for _, want := range []string{"hitl_history_ir_1", "问题与选择", "delete_elements", "hitl_form", `"element_id":"answer"`, `"element_id":"activity"`} {
+	for _, want := range []string{"hitl_a17189454f45943", "问题与选择", "delete_elements", "hitl_form", `"element_id":"answer"`, `"element_id":"activity"`} {
 		if !strings.Contains(batches[0].Content, want) {
 			t.Errorf("resume batch missing %q: %s", want, batches[0].Content)
 		}
@@ -985,7 +985,7 @@ func TestHandlerSyncInputAnsweredFollowsTurnOnOriginalCard(t *testing.T) {
 	}
 	var history string
 	for _, call := range f.card.callsOf("batch_update") {
-		if strings.Contains(call.Content, "hitl_history_ir_1") {
+		if strings.Contains(call.Content, "hitl_a17189454f45943") {
 			history = call.Content
 		}
 	}
@@ -1219,6 +1219,24 @@ func TestBuildInputHistoryMarkdownAskUserPreservesQuestionAndChoice(t *testing.T
 	for _, want := range []string{"Which region?", "已取消", "已取消等待"} {
 		if !strings.Contains(canceled, want) {
 			t.Errorf("canceled history missing %q: %s", want, canceled)
+		}
+	}
+}
+
+func TestHistoryElementIDFitsCardKitLimit(t *testing.T) {
+	for _, recordID := range []string{"", "ir_1", "ir_01a2a124c2927a8fa0deebf5caa8ee03"} {
+		got := historyElementID(recordID)
+		if len(got) == 0 || len(got) > 20 {
+			t.Fatalf("history element id %q has invalid length %d", got, len(got))
+		}
+		for i, r := range got {
+			valid := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_'
+			if i == 0 {
+				valid = (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z')
+			}
+			if !valid {
+				t.Fatalf("history element id %q contains invalid char %q", got, r)
+			}
 		}
 	}
 }

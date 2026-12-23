@@ -2,6 +2,8 @@ package lark
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"strings"
 	"time"
@@ -11,22 +13,30 @@ import (
 	"github.com/mingjiezxc/a2a-agent-hub/internal/turn"
 )
 
+// historyElementID returns a CardKit-safe element id for one decision record.
+// CardKit requires element ids to start with a letter, use only letters,
+// digits and underscores, and stay within 20 characters.
+func historyElementID(recordID string) string {
+	recordID = strings.TrimSpace(recordID)
+	if recordID == "" {
+		return "hitl_history"
+	}
+	sum := sha256.Sum256([]byte(recordID))
+	return "hitl_" + hex.EncodeToString(sum[:])[:15]
+}
+
 // resumeCardSpec builds the resume descriptor for an embedded HITL card. A
 // legacy record without a CardKit card id keeps the old standalone-card path.
 func resumeCardSpec(rec *turn.InputRecord, decision *turn.InputDecision) *CardResume {
 	if rec == nil || strings.TrimSpace(rec.LarkCardID) == "" {
 		return nil
 	}
-	historyID := "hitl_history"
-	if id := strings.TrimSpace(rec.ID); id != "" {
-		historyID = "hitl_history_" + id
-	}
 	return &CardResume{
 		CardID:           strings.TrimSpace(rec.LarkCardID),
 		MessageID:        strings.TrimSpace(rec.LarkMessageID),
 		Seq:              rec.LarkCardSeq,
 		HistoryMarkdown:  BuildInputHistoryMarkdown(&rec.Request, decision, false),
-		HistoryElementID: historyID,
+		HistoryElementID: historyElementID(rec.ID),
 	}
 }
 
