@@ -34,8 +34,8 @@ func TestA2ACLIAdminEndpoints(t *testing.T) {
 	}
 	var cfg A2ACLIConfig
 	decodeEnvelopeData(t, rec, &cfg)
-	if cfg.Enabled {
-		t.Fatal("new agent must be disabled by default")
+	if !cfg.Enabled {
+		t.Fatal("new agent must be enabled by default")
 	}
 	if cfg.CardURL != "http://127.0.0.1:8788/a2a/agents/"+agentID+"/.well-known/agent-card.json" {
 		t.Fatalf("card url = %q", cfg.CardURL)
@@ -48,20 +48,20 @@ func TestA2ACLIAdminEndpoints(t *testing.T) {
 		t.Fatalf("required scopes = %q", joined)
 	}
 
-	rec = doJSON(t, env.mux, env.admin, http.MethodPut, path, map[string]any{"enabled": true})
+	rec = doJSON(t, env.mux, env.admin, http.MethodPut, path, map[string]any{"enabled": false})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("PUT status = %d body=%s", rec.Code, rec.Body.String())
 	}
 	decodeEnvelopeData(t, rec, &cfg)
-	if !cfg.Enabled {
-		t.Fatal("PUT did not enable the endpoint")
+	if cfg.Enabled {
+		t.Fatal("PUT did not disable the endpoint")
 	}
 	var enabled bool
 	if err := env.db.QueryRow(`SELECT a2a_cli_enabled FROM agents WHERE id = ?`, agentID).Scan(&enabled); err != nil {
 		t.Fatal(err)
 	}
-	if !enabled {
-		t.Fatal("database flag was not updated")
+	if enabled {
+		t.Fatal("database flag was not updated to false")
 	}
 	found := false
 	for _, event := range env.recorder.events {
@@ -71,6 +71,21 @@ func TestA2ACLIAdminEndpoints(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("missing A2A CLI audit event")
+	}
+
+	rec = doJSON(t, env.mux, env.admin, http.MethodPut, path, map[string]any{"enabled": true})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	decodeEnvelopeData(t, rec, &cfg)
+	if !cfg.Enabled {
+		t.Fatal("PUT did not enable the endpoint")
+	}
+	if err := env.db.QueryRow(`SELECT a2a_cli_enabled FROM agents WHERE id = ?`, agentID).Scan(&enabled); err != nil {
+		t.Fatal(err)
+	}
+	if !enabled {
+		t.Fatal("database flag was not updated to true")
 	}
 
 	if rec := doJSON(t, env.mux, env.admin, http.MethodPut, path, map[string]any{}); rec.Code != http.StatusBadRequest {

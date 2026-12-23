@@ -81,7 +81,7 @@ Agent object (never includes secrets):
   "status": "online",
   "status_detail": "",
   "access_mode": "open",
-  "a2a_cli_enabled": false,
+  "a2a_cli_enabled": true,
   "auth_type": "none",
   "auth_header_name": "",
   "has_auth": false,
@@ -875,7 +875,7 @@ Admin endpoints:
 | PUT | `/api/agents/{id}/a2a-cli` | `{ "enabled": true\|false }`; same response; writes `agent.a2a_cli.update` audit |
 
 Switching an agent on/off is admin-only and independent of Agent PATCH (it does
-not re-resolve the card). Default is off. Protocol calls create normal Hub
+not re-resolve the card). Default is on for new and existing agents. Protocol calls create normal Hub
 conversations with `source=a2a`, and A2A tasks are stored in `a2a_tasks` scoped
 to the calling user (or the virtual token's hidden service identity) and agent.
 A2A `contextId` is the Hub conversation id.

@@ -114,7 +114,7 @@ export function A2ACLIPanel({
           <SwitchField
             id="a2a-cli-enabled"
             label="允许通过 a2a CLI 访问"
-            description="默认关闭。开启后仍需有效的访问令牌（个人访问令牌或虚拟令牌）和此 Agent 的访问权限。"
+            description="默认开启。开启后仍需有效的访问令牌（个人访问令牌或虚拟令牌）和此 Agent 的访问权限。"
             checked={config.enabled}
             disabled={toggleMutation.isPending}
             onCheckedChange={(checked) => toggleMutation.mutate(checked)}

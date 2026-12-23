@@ -22,9 +22,9 @@ MCP clients ──┘        │                  └─ upstream MCP tools
   Path-based endpoints (for example kagent `/agents/<ns>/<name>`) are
   auto-completed with `/.well-known/agent-card.json`; supply the agent's Bearer
   key when the gateway requires one.
-- **Inbound A2A CLI** — admins can opt individual agents into an A2A v1.0
-  JSON-RPC endpoint from **Agents → A2A CLI** and use the official `a2a` CLI
-  with a personal token or an admin-created virtual token. Sends run through
+- **Inbound A2A CLI** — agents expose an A2A v1.0 JSON-RPC endpoint by default
+  and admins can turn it off per agent from **Agents → A2A CLI**; use the
+  official `a2a` CLI with a personal token or an admin-created virtual token. Sends run through
   the Hub chat pipeline (history, source `a2a`, usage, observability,
   cancellation); tasks are persisted and scoped per caller/agent. See
   [docs/a2a-cli.md](docs/a2a-cli.md).

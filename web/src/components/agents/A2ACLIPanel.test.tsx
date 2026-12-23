@@ -36,6 +36,7 @@ describe('A2ACLIPanel', () => {
 
     const toggle = await screen.findByRole('switch', { name: '允许通过 a2a CLI 访问' })
     expect(toggle).not.toBeChecked()
+    expect(screen.getByText(/默认开启/)).toBeInTheDocument()
     expect(screen.queryByText(CARD_URL)).not.toBeInTheDocument()
 
     fireEvent.click(toggle)

@@ -197,7 +197,7 @@ type Agent struct {
 	AuthType        string `json:"auth_type"`
 	AuthHeaderName  string `json:"auth_header_name"`
 	AuthSecretEnc   string `json:"-"`
-	// A2ACLIEnabled opts the agent into the inbound a2a CLI endpoint.
+	// A2ACLIEnabled controls the inbound a2a CLI endpoint; it defaults to true.
 	A2ACLIEnabled bool `json:"a2a_cli_enabled"`
 	// SourceID/source_ref link an agent to a discovered directory (kagent).
 	// SourceName/SourceKind are populated by the repository join for display.

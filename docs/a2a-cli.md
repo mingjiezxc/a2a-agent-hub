@@ -7,8 +7,8 @@ Hub 可以把已开放的 Agent 作为 **A2A v1.0 JSON-RPC 服务端** 暴露给
 
 ## 前置条件
 
-1. 管理员在 **Agents → 选择 Agent → A2A CLI** 打开「允许通过 a2a CLI 访问」。
-   开关默认关闭；已有 Agent 升级后也保持关闭。
+1. 管理员可在 **Agents → 选择 Agent → A2A CLI** 管理「允许通过 a2a CLI 访问」。
+   开关默认开启；已有 Agent 升级后也会启用。如需停止入站访问，关闭该开关即可。
 2. 在 **访问令牌** 创建个人访问令牌，勾选 `agents:read`、`chat:write`、
    `tasks:read`。如只需要操作某个 Agent，可把令牌的 Agent 范围限制到它。机器集成
    也可以改由管理员在 **虚拟令牌** 页面创建并授权，见下文。

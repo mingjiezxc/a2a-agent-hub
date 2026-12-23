@@ -293,7 +293,8 @@ export default function SettingsPage() {
               </pre>
             </div>
             <p className="text-xs leading-5 text-muted">
-              在「Agents → 详情 → A2A CLI」为需要开放的 Agent 打开开关。令牌需包含{' '}
+              默认开启，可在「Agents → 详情 → A2A CLI」为单个 Agent
+              关闭。令牌需包含{' '}
               <code className="font-mono">agents:read</code>、<code className="font-mono">chat:write</code>、
               <code className="font-mono">tasks:read</code>，并继续受 Agent ACL 与令牌的 Agent 范围限制。
             </p>
