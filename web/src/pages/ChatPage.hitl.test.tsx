@@ -151,6 +151,260 @@ describe('ChatPage HITL duplication', () => {
   })
 })
 
+describe('ChatPage HITL immediate resolved record', () => {
+  it('shows 确认记录 with the submitted note before the resumed turn completes', async () => {
+    const agent = agentSchema.parse({ id: 'ag_1', name: 'sre-dev-agent', status: 'online' })
+    const base = conversationSchema.parse({
+      id: 'cv_imm',
+      agent_id: 'ag_1',
+      agent_name: 'sre-dev-agent',
+      title: '立即显示确认记录',
+    })
+    const question = 'Which region?'
+    const pending = {
+      ...base,
+      pending_input: {
+        id: 'ir_imm',
+        turn_id: 'tr_1',
+        conversation_id: 'cv_imm',
+        kind: 'ask_user',
+        questions: [{ question, choices: ['us-east-1', 'eu-west-1'] }],
+      },
+      waiting_for_input: true,
+    }
+    let answered = false
+    const mock = stubFetch((input, init) => {
+      const url = urlOf(input)
+      const method = init?.method ?? 'GET'
+      if (method === 'POST' && url.includes('/api/input-requests/ir_imm/answer')) {
+        answered = true
+        // Keep the resumed turn open so the optimistic record must render
+        // before any completion refetch can supply the persisted one.
+        return new Response(new ReadableStream<Uint8Array>({ start() {} }), {
+          headers: { 'content-type': 'text/event-stream' },
+        })
+      }
+      if (url.includes('/api/conversations/cv_imm')) {
+        return jsonResponse({
+          conversation: answered ? base : pending,
+          messages: [
+            {
+              id: 'msg_echo',
+              conversation_id: 'cv_imm',
+              role: 'assistant',
+              content: question,
+              created_at: 1_700_000_000_000,
+            },
+          ],
+        })
+      }
+      if (url.includes('/api/conversations')) return jsonResponse([answered ? base : pending])
+      if (url.includes('/api/agents')) return jsonResponse([agent])
+      return jsonResponse(null)
+    })
+
+    renderWithProviders(<ChatPage />, { route: '/?c=cv_imm&agent=ag_1' })
+
+    expect(await screen.findByText('Agent 需要你的补充信息')).toBeInTheDocument()
+    fireEvent.click(screen.getByLabelText('us-east-1'))
+    fireEvent.change(screen.getByLabelText('备注（可选）'), {
+      target: { value: '请先灰度' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: '提交决定' }))
+
+    expect(
+      await screen.findByText('确认记录 · Agent 需要你的补充信息'),
+    ).toBeInTheDocument()
+    expect(screen.getByText('备注：请先灰度')).toBeInTheDocument()
+    expect(screen.getByText('us-east-1')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '提交决定' })).not.toBeInTheDocument()
+    // The assistant echo of the question is replaced by the resolved record.
+    expect(screen.getAllByText(question)).toHaveLength(1)
+
+    const call = mock.mock.calls.find(
+      ([input, init]) =>
+        urlOf(input).includes('/api/input-requests/ir_imm/answer') &&
+        init?.method === 'POST',
+    )
+    expect(call).toBeTruthy()
+    expect(JSON.parse(String(call![1]?.body))).toEqual({
+      kind: 'ask_user',
+      answers: [['us-east-1']],
+      note: '请先灰度',
+    })
+  })
+
+  it('replaces the optimistic record with the persisted one without duplicates', async () => {
+    const agent = agentSchema.parse({ id: 'ag_1', name: 'sre-dev-agent', status: 'online' })
+    const base = conversationSchema.parse({
+      id: 'cv_done',
+      agent_id: 'ag_1',
+      agent_name: 'sre-dev-agent',
+      title: '确认完成',
+    })
+    const question = 'Which region?'
+    const request = {
+      id: 'ir_done',
+      turn_id: 'tr_1',
+      conversation_id: 'cv_done',
+      kind: 'ask_user',
+      questions: [{ question, choices: ['us-east-1', 'eu-west-1'] }],
+    }
+    const pending = { ...base, pending_input: request, waiting_for_input: true }
+    let answered = false
+    const mock = stubFetch((input, init) => {
+      const url = urlOf(input)
+      const method = init?.method ?? 'GET'
+      if (method === 'POST' && url.includes('/api/input-requests/ir_done/answer')) {
+        answered = true
+        return new Response(
+          [
+            'event: turn.start',
+            'data: {"turn_id":"tr_2","conversation_id":"cv_done","state":"working"}',
+            '',
+            'event: delta',
+            'data: {"text":"流式回复"}',
+            '',
+            'event: done',
+            'data: {"turn_id":"tr_2","conversation_id":"cv_done","state":"completed","text":"流式回复","usage":null,"tools":[]}',
+            '',
+          ].join('\n'),
+          { headers: { 'content-type': 'text/event-stream' } },
+        )
+      }
+      if (url.includes('/api/conversations/cv_done')) {
+        if (!answered) {
+          return jsonResponse({
+            conversation: pending,
+            messages: [
+              {
+                id: 'msg_echo',
+                conversation_id: 'cv_done',
+                role: 'assistant',
+                content: question,
+                created_at: 1_700_000_000_000,
+              },
+            ],
+          })
+        }
+        return jsonResponse({
+          conversation: base,
+          messages: [
+            {
+              id: 'msg_echo',
+              conversation_id: 'cv_done',
+              role: 'assistant',
+              content: question,
+              created_at: 1_700_000_000_000,
+            },
+            {
+              id: 'msg_hitl',
+              conversation_id: 'cv_done',
+              role: 'user',
+              content: 'Which region?：us-east-1',
+              created_at: 1_700_000_001_000,
+              parts: [
+                {
+                  type: 'hitl',
+                  status: 'answered',
+                  request,
+                  decision: {
+                    kind: 'ask_user',
+                    answers: [['us-east-1']],
+                    note: '请先灰度',
+                  },
+                  answered_at: 1_700_000_001_000,
+                },
+              ],
+            },
+            {
+              id: 'msg_a',
+              conversation_id: 'cv_done',
+              role: 'assistant',
+              content: '持久化回复',
+              created_at: 1_700_000_002_000,
+            },
+          ],
+        })
+      }
+      if (url.includes('/api/conversations')) return jsonResponse([answered ? base : pending])
+      if (url.includes('/api/agents')) return jsonResponse([agent])
+      return jsonResponse(null)
+    })
+
+    renderWithProviders(<ChatPage />, { route: '/?c=cv_done&agent=ag_1' })
+    expect(await screen.findByText('Agent 需要你的补充信息')).toBeInTheDocument()
+    fireEvent.click(screen.getByLabelText('us-east-1'))
+    fireEvent.change(screen.getByLabelText('备注（可选）'), {
+      target: { value: '请先灰度' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: '提交决定' }))
+
+    expect(await screen.findByText('持久化回复')).toBeInTheDocument()
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: '提交决定' })).not.toBeInTheDocument(),
+    )
+    expect(screen.getAllByText('确认记录 · Agent 需要你的补充信息')).toHaveLength(1)
+    expect(screen.getByText('备注：请先灰度')).toBeInTheDocument()
+    expect(screen.getAllByText(question)).toHaveLength(1)
+    expect(
+      mock.mock.calls.filter(([input]) =>
+        urlOf(input).includes('/api/conversations/cv_done'),
+      ).length,
+    ).toBeGreaterThanOrEqual(2)
+  })
+
+  it('restores the confirmation form when the answer request fails', async () => {
+    const agent = agentSchema.parse({ id: 'ag_1', name: 'sre-dev-agent', status: 'online' })
+    const base = conversationSchema.parse({
+      id: 'cv_fail',
+      agent_id: 'ag_1',
+      agent_name: 'sre-dev-agent',
+      title: '确认失败',
+    })
+    const question = 'Which region?'
+    const pending = {
+      ...base,
+      pending_input: {
+        id: 'ir_fail',
+        turn_id: 'tr_1',
+        conversation_id: 'cv_fail',
+        kind: 'ask_user',
+        questions: [{ question, choices: ['us-east-1', 'eu-west-1'] }],
+      },
+      waiting_for_input: true,
+    }
+    stubFetch((input, init) => {
+      const url = urlOf(input)
+      const method = init?.method ?? 'GET'
+      if (method === 'POST' && url.includes('/api/input-requests/ir_fail/answer')) {
+        return new Response(
+          'event: error\ndata: {"code":409,"message":"该确认请求已处理或已过期","trace_id":"trace-fail"}\n\n',
+          { headers: { 'content-type': 'text/event-stream' } },
+        )
+      }
+      if (url.includes('/api/conversations/cv_fail')) {
+        return jsonResponse({ conversation: pending, messages: [] })
+      }
+      if (url.includes('/api/conversations')) return jsonResponse([pending])
+      if (url.includes('/api/agents')) return jsonResponse([agent])
+      return jsonResponse(null)
+    })
+
+    renderWithProviders(<ChatPage />, { route: '/?c=cv_fail&agent=ag_1' })
+    expect(await screen.findByText('Agent 需要你的补充信息')).toBeInTheDocument()
+    fireEvent.click(screen.getByLabelText('us-east-1'))
+    fireEvent.click(screen.getByRole('button', { name: '提交决定' }))
+
+    expect(await screen.findByText('确认提交未完成')).toBeInTheDocument()
+    expect(
+      await screen.findByRole('button', { name: '提交决定' }),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/确认记录 ·/)).not.toBeInTheDocument()
+    expect(screen.getByText('该确认请求已处理或已过期')).toBeInTheDocument()
+  })
+})
+
 describe('ChatPage queued turns', () => {
   it('shows queued turns from the conversation and cancels a queued turn', async () => {
     const agent = agentSchema.parse({ id: 'ag_1', name: 'sre-dev-agent', status: 'online' })
@@ -309,7 +563,11 @@ describe('ChatPage HITL history', () => {
                       { question, choices: ['us-east-1', 'eu-west-1'] },
                     ],
                   },
-                  decision: { kind: 'ask_user', answers: [['us-east-1']] },
+                  decision: {
+                    kind: 'ask_user',
+                    answers: [['us-east-1']],
+                    note: '请先灰度',
+                  },
                   answered_at: 1_700_000_001_000,
                 },
               ],
@@ -334,6 +592,7 @@ describe('ChatPage HITL history', () => {
     expect(await screen.findByText(/确认记录/)).toBeInTheDocument()
     expect(screen.getAllByText(question)).toHaveLength(1)
     expect(screen.getByText('us-east-1')).toBeInTheDocument()
+    expect(screen.getByText('备注：请先灰度')).toBeInTheDocument()
     expect(screen.getByText('已执行')).toBeInTheDocument()
   })
 })

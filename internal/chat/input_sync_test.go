@@ -157,6 +157,59 @@ func TestSSEHITLAnswerNotifiesCardSyncAndPersistsHistory(t *testing.T) {
 	}
 }
 
+func TestSSEAskUserDecisionPersistsNoteInHistory(t *testing.T) {
+	agentSrv := newHITLFixture(t)
+	env := newTestEnv(t, agentSrv.url)
+	conv := env.createConversation()
+	rec := env.doJSON(env.user, "POST", "/api/conversations/"+conv.ID+"/turns", map[string]any{"text": "please hitl_ask"})
+	if rec.Code != 200 {
+		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	recordID := pendingRecordID(t, rec.Body.String())
+
+	rec = env.doJSON(env.user, "POST", "/api/input-requests/"+recordID+"/answer", map[string]any{
+		"kind":    "ask_user",
+		"answers": [][]string{{"us-east-1"}, {"因为需要"}},
+		"note":    "请先灰度",
+	})
+	if rec.Code != 200 {
+		t.Fatalf("answer status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	events := parseSSE(t, rec.Body.String())
+	if last := events[len(events)-1]; last.Event != "done" || last.Data["state"] != "completed" {
+		t.Fatalf("answer last = %q %+v", last.Event, last.Data)
+	}
+
+	_, messages, err := env.svc.GetConversation(context.Background(), env.user.ID, conv.ID)
+	if err != nil {
+		t.Fatalf("get conversation: %v", err)
+	}
+	var found bool
+	for _, message := range messages {
+		if message.Role != "user" {
+			continue
+		}
+		for _, raw := range message.Parts {
+			part, ok := raw.(map[string]any)
+			if !ok || part["type"] != "hitl" {
+				continue
+			}
+			found = true
+			decision, _ := part["decision"].(map[string]any)
+			if decision["note"] != "请先灰度" {
+				t.Errorf("hitl ask_user note = %v, want 请先灰度", decision["note"])
+			}
+			answers, _ := decision["answers"].([]any)
+			if len(answers) != 2 {
+				t.Errorf("hitl ask_user answers = %+v", decision["answers"])
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("decision user message has no hitl part: %+v", messages)
+	}
+}
+
 func TestSSEHITLCancelNotifiesCardSync(t *testing.T) {
 	agentSrv := newHITLFixture(t)
 	env := newTestEnv(t, agentSrv.url)

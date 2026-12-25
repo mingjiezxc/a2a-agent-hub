@@ -112,11 +112,12 @@ function ToolDetail({ tool }: { tool: ToolCall }) {
 }
 
 /**
- * Collapsed process panel showing the agent's full reasoning stream and tool
- * calls. While live it stays open so new thoughts/tools appear as they arrive;
- * in history it is collapsed by default and can be expanded to inspect the same
- * information. Unlike the Lark card, the web console applies no byte or item
- * budget to the reasoning stream or the number of tool rows.
+ * Process panel showing the agent's full reasoning stream and tool calls. It
+ * starts collapsed both live and in history (the live badge marks streaming
+ * activity) so running tools do not push the answer down; readers can expand
+ * it to inspect the same information. Unlike the Lark card, the web console
+ * applies no byte or item budget to the reasoning stream or the number of tool
+ * rows.
  */
 export function TurnActivity({
   thoughts,
@@ -141,7 +142,6 @@ export function TurnActivity({
   return (
     <details
       className="group my-2 rounded-lg border border-line bg-surface-muted/50"
-      open={live || undefined}
     >
       <summary className="flex cursor-pointer list-none items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-muted hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent [&::-webkit-details-marker]:hidden">
         <Lightbulb aria-hidden className="h-3.5 w-3.5" />

@@ -18,6 +18,7 @@ import {
   conversationSchema,
   findHitlPart,
   type Conversation,
+  type HitlPart,
   type InputDecisionPayload,
   type PendingInput,
 } from '../lib/schemas'
@@ -42,6 +43,7 @@ import { Composer } from '../components/chat/Composer'
 import { ChatMarkdown } from '../components/chat/Markdown'
 import { MessageItem } from '../components/chat/MessageItem'
 import { InputRequestCard } from '../components/chat/InputRequestCard'
+import { ResolvedInputCard } from '../components/chat/ResolvedInputCard'
 import { ArtifactList, MessageMeta, TurnActivity } from '../components/chat/MessageParts'
 
 interface PendingTurn {
@@ -49,6 +51,8 @@ interface PendingTurn {
   conversationId: string
   text: string
   startedAt: number
+  /** Optimistic HITL record shown until the persisted decision message loads. */
+  resolvedHitl?: HitlPart
 }
 
 const SUGGESTIONS = ['介绍一下你能做什么', '帮我梳理一个实现方案', '总结一段内容并给出要点']
@@ -76,6 +80,24 @@ function decisionSummary(request: PendingInput, decision: InputDecisionPayload):
     )
   }
   return '已提交对 Agent 提问的回答' + suffix
+}
+
+function optimisticHitlPart(
+  request: PendingInput,
+  decision: InputDecisionPayload,
+): HitlPart {
+  return {
+    type: 'hitl',
+    status: 'answered',
+    request,
+    decision: {
+      kind: decision.kind,
+      approvals: decision.approvals ?? [],
+      answers: decision.answers ?? [],
+      note: decision.note?.trim() ?? '',
+    },
+    answered_at: null,
+  }
 }
 
 function pendingStatusText(phase: string, detail: string): string {
@@ -213,18 +235,21 @@ export default function ChatPage() {
   const conversationPendingInput = conversationQuery.data?.pending_input ?? null
   const visiblePendingInput =
     pending || streamIsActive ? null : (stream.state.pendingInput ?? conversationPendingInput)
+  // Hide the echoed agent status while either the open form or the optimistic
+  // resolved record already shows the same question.
+  const hiddenEchoRequest = visiblePendingInput ?? pending?.resolvedHitl?.request ?? null
   // A structured pause persists the agent status message as the last
   // assistant message. That message is usually the same text as the pending
   // confirmation card, so hide the echo while the card is open.
   const displayedMessages = useMemo(() => {
     let base = messages
-    if (visiblePendingInput && base.length > 0) {
+    if (hiddenEchoRequest && base.length > 0) {
       const last = base[base.length - 1]
       if (last.role === 'assistant') {
         const lastText = normalizedCardText(last.content)
         const requestTexts = [
-          visiblePendingInput.text,
-          ...visiblePendingInput.questions.map((question) => question.question),
+          hiddenEchoRequest.text,
+          ...hiddenEchoRequest.questions.map((question) => question.question),
         ]
           .map(normalizedCardText)
           .filter(Boolean)
@@ -252,7 +277,16 @@ export default function ChatPage() {
       if (requestTexts.includes(previousText)) hidden.add(previous.id)
     }
     return hidden.size > 0 ? base.filter((message) => !hidden.has(message.id)) : base
-  }, [messages, visiblePendingInput])
+  }, [messages, hiddenEchoRequest])
+  const pendingResolvedHitl = pending?.resolvedHitl ?? null
+  const pendingResolvedPersisted = Boolean(
+    pendingResolvedHitl &&
+      messages.some(
+        (message) =>
+          message.role === 'user' &&
+          findHitlPart(message.parts)?.request.id === pendingResolvedHitl.request.id,
+      ),
+  )
   const groupedMessages = useMemo(() => buildChatTurns(displayedMessages), [displayedMessages])
   const navTurns = useMemo(() => {
     const persisted = groupedMessages.turns.map((turn) => ({
@@ -289,12 +323,25 @@ export default function ChatPage() {
 
   // Once a turn completes (or is canceled), reload persisted messages and drop
   // the optimistic exchange so the transcript stays authoritative.
+  const streamErrorMessage = stream.state.error?.message ?? ''
   useEffect(() => {
     if (!pending) return
-    if (phase !== 'done' && phase !== 'canceled') return
+    const terminal = phase === 'done' || phase === 'canceled'
+    // A rejected or interrupted HITL submit must not leave the optimistic
+    // 「已提交」 record behind: reload state so either the persisted decision or
+    // the still-open confirmation form is shown.
+    const failedHitl = Boolean(pending.resolvedHitl) && (phase === 'error' || phase === 'disconnected')
+    if (!terminal && !failedHitl) return
     const key = `${pending.key}:${phase}`
     if (handledSyncRef.current === key) return
     handledSyncRef.current = key
+    if (failedHitl) {
+      notify({
+        title: '确认提交未完成',
+        description: streamErrorMessage || '请检查确认内容后重试',
+        variant: 'error',
+      })
+    }
     let alive = true
     void (async () => {
       try {
@@ -316,7 +363,15 @@ export default function ChatPage() {
     return () => {
       alive = false
     }
-  }, [pending, phase, refetchConversations, refetchConversation, resetStream, notify])
+  }, [
+    pending,
+    phase,
+    streamErrorMessage,
+    refetchConversations,
+    refetchConversation,
+    resetStream,
+    notify,
+  ])
 
   // Follow a turn started elsewhere so the Web console shows the same live
   // answer, reasoning and tool activity as a locally initiated turn.
@@ -631,6 +686,7 @@ export default function ChatPage() {
       conversationId,
       text: decisionSummary(request, decision),
       startedAt: Date.now(),
+      resolvedHitl: optimisticHitlPart(request, decision),
     })
     setDraft('')
     void stream.answer(request.id, decision)
@@ -689,6 +745,7 @@ export default function ChatPage() {
     attachedConversationRef.current = ''
     attachAttemptRef.current = ''
     resetStream()
+    void Promise.all([refetchConversation(), refetchConversations()]).catch(() => undefined)
   }
 
   function requestDelete(conversation: Conversation) {
@@ -778,14 +835,25 @@ export default function ChatPage() {
     pending || attachedTurnId ? (
       <div className="space-y-5">
         {pending ? (
-          <div className="flex flex-col items-end gap-1">
-            <div className="max-w-2xl whitespace-pre-wrap break-words rounded-2xl rounded-br-md bg-accent-soft px-4 py-2.5 text-sm leading-6 text-ink">
-              {pending.text}
+          pending.resolvedHitl ? (
+            pendingResolvedPersisted ? null : (
+              <div className="flex flex-col items-end gap-1">
+                <ResolvedInputCard part={pending.resolvedHitl} />
+                <time className="text-xs text-subtle">
+                  {formatDateTime(new Date(pending.startedAt))}
+                </time>
+              </div>
+            )
+          ) : (
+            <div className="flex flex-col items-end gap-1">
+              <div className="max-w-2xl whitespace-pre-wrap break-words rounded-2xl rounded-br-md bg-accent-soft px-4 py-2.5 text-sm leading-6 text-ink">
+                {pending.text}
+              </div>
+              <time className="text-xs text-subtle">
+                {formatDateTime(new Date(pending.startedAt))}
+              </time>
             </div>
-            <time className="text-xs text-subtle">
-              {formatDateTime(new Date(pending.startedAt))}
-            </time>
-          </div>
+          )
         ) : null}
 
         <div className="flex gap-3">
