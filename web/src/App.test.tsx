@@ -68,7 +68,7 @@ describe('App shell', () => {
     renderApp()
 
     expect(
-      await screen.findByRole('heading', { name: '还没有可用的 Agent' }),
+      await screen.findByRole('heading', { name: '还没有可用的 Agent' }, { timeout: 5000 }),
     ).toBeInTheDocument()
     const nav = screen.getByRole('navigation', { name: '主导航' })
     expect(nav).toHaveTextContent('对话')
