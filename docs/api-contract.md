@@ -595,6 +595,9 @@ starts with `turn.start` (carrying `state: "queued"` plus `turn_id`,
 
 A disconnect stops only the subscription; a queued/running interactive turn
 continues in the background and can be cancelled via `POST /api/turns/{id}/cancel`.
+Switching conversations in the Web console likewise only drops that page's
+subscription (an accepted message or HITL decision is still persisted); returning
+to the conversation reattaches to its running turn via `GET /api/turns/{id}/stream`.
 `GET /api/turns/{id}/stream` uses the same SSE event contract and lets the Web
 console follow a turn started from Lark, MCP or another browser tab; it replays
 the turn's in-memory event buffer (for a running or recently finished turn,

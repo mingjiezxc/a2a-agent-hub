@@ -456,6 +456,27 @@ describe('turnStreamReducer', () => {
     state = turnStreamReducer(state, { type: 'cancel' })
     expect(state.phase).toBe('canceled')
 
+    let completed = turnStreamReducer(initialTurnState, { type: 'start' })
+    completed = turnStreamReducer(completed, {
+      type: 'event',
+      event: {
+        type: 'done',
+        turnId: 'tr_done',
+        messageId: '',
+        traceId: '',
+        taskId: '',
+        contextId: '',
+        state: 'completed',
+        text: '完成',
+        thoughts: '',
+        usage: null,
+        tools: [],
+        pendingInput: null,
+      },
+    })
+    completed = turnStreamReducer(completed, { type: 'cancel' })
+    expect(completed.phase).toBe('done')
+
     let errorState = turnStreamReducer(initialTurnState, { type: 'start' })
     errorState = turnStreamReducer(errorState, {
       type: 'event',

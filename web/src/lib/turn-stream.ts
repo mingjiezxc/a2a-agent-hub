@@ -245,6 +245,9 @@ export function turnStreamReducer(state: TurnStreamState, action: TurnAction): T
         },
       }
     case 'cancel':
+      if (state.phase === 'done' || state.phase === 'error' || state.phase === 'canceled') {
+        return state
+      }
       return {
         ...state,
         phase: 'canceled',

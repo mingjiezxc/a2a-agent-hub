@@ -210,6 +210,11 @@ type sseEvent struct {
 
 const heartbeatInterval = 15 * time.Second
 
+// turnEnqueueTimeout bounds detached claim/enqueue work. A browser may close
+// the SSE connection immediately after sending (for example when switching
+// sessions); the accepted turn or decision must still be persisted and run.
+const turnEnqueueTimeout = 30 * time.Second
+
 func (s *Service) handleCreateTurn(w http.ResponseWriter, r *http.Request) {
 	user, err := principalUser(r)
 	if err != nil {
@@ -249,7 +254,9 @@ func (s *Service) handleCreateTurn(w http.ResponseWriter, r *http.Request) {
 		ContextID: body.ContextID,
 		TaskID:    body.TaskID,
 	}
-	att, err := s.begin(r.Context(), in)
+	beginCtx, cancelBegin := context.WithTimeout(context.WithoutCancel(r.Context()), turnEnqueueTimeout)
+	defer cancelBegin()
+	att, err := s.begin(beginCtx, in)
 	if err != nil {
 		ae := apperr.From(err)
 		httpx.WriteSSEError(sse, int(ae.Code), ae.Message, traceID)
@@ -353,7 +360,9 @@ func (s *Service) handleAnswerInput(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	traceID := httpx.TraceID(r.Context())
-	in, err := s.ClaimInputRequest(r.Context(), user.ID, turn.SourceWeb, recordID, turn.InputDecision{
+	opCtx, cancelOp := context.WithTimeout(context.WithoutCancel(r.Context()), turnEnqueueTimeout)
+	defer cancelOp()
+	in, err := s.ClaimInputRequest(opCtx, user.ID, turn.SourceWeb, recordID, turn.InputDecision{
 		Kind:      body.Kind,
 		Approvals: body.Approvals,
 		Answers:   body.Answers,
@@ -364,7 +373,7 @@ func (s *Service) handleAnswerInput(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteSSEError(sse, int(ae.Code), ae.Message, traceID)
 		return
 	}
-	att, err := s.begin(r.Context(), in)
+	att, err := s.begin(opCtx, in)
 	if err != nil {
 		ae := apperr.From(err)
 		httpx.WriteSSEError(sse, int(ae.Code), ae.Message, traceID)

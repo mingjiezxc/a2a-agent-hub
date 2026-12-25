@@ -115,6 +115,11 @@ export default function ChatPage() {
   const pendingCounter = useRef(0)
   const handledSyncRef = useRef('')
   const attachAttemptRef = useRef('')
+  // attachRequestRef invalidates late attach outcomes from a conversation the
+  // reader already left; attachedConversationRef records which session the
+  // attached stream belongs to for browser back/forward navigation.
+  const attachRequestRef = useRef(0)
+  const attachedConversationRef = useRef('')
 
   const activeId = searchParams.get('c') ?? ''
   const agentParam = searchParams.get('agent') ?? ''
@@ -187,6 +192,18 @@ export default function ChatPage() {
   const refetchConversation = conversationQuery.refetch
   const attachStream = stream.attach
   const resetStream = stream.reset
+
+  // Re-read a conversation whenever the reader navigates to it so an
+  // in-flight server turn (started here or elsewhere) is discovered and
+  // attached even while the cached detail is still fresh.
+  const previousConversationIdRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (previousConversationIdRef.current === activeId) return
+    previousConversationIdRef.current = activeId
+    if (activeId) {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.conversation(activeId) })
+    }
+  }, [activeId, queryClient])
 
   const { phase } = stream.state
   // includes queued: a queued local turn can still be canceled from here and a
@@ -308,10 +325,23 @@ export default function ChatPage() {
     const attemptKey = `${activeId}:${activeServerTurnId}`
     if (attachAttemptRef.current === attemptKey) return
     attachAttemptRef.current = attemptKey
+    const attempt = ++attachRequestRef.current
+    attachedConversationRef.current = activeId
     setAttachedTurnId(activeServerTurnId)
     void attachStream(activeServerTurnId).then((outcome) => {
+      if (attachRequestRef.current !== attempt) return
+      if (outcome === 'busy') {
+        // Another stream still owns the hook; leave it alone and fall back to
+        // the server-queue view instead of aborting it.
+        setAttachedTurnId('')
+        attachedConversationRef.current = ''
+        return
+      }
       if (outcome !== 'failed' && outcome !== 'aborted') return
       setAttachedTurnId('')
+      attachedConversationRef.current = ''
+      // Keep attachAttemptRef so a failed attach is not retried in a loop;
+      // switching conversations or reloading clears it.
       resetStream()
       void refetchConversation()
     })
@@ -340,6 +370,7 @@ export default function ChatPage() {
         await Promise.all([refetchConversations(), refetchConversation()])
         if (alive) {
           setAttachedTurnId('')
+          attachedConversationRef.current = ''
           resetStream()
         }
       } catch (error) {
@@ -356,6 +387,23 @@ export default function ChatPage() {
       alive = false
     }
   }, [attachedTurnId, phase, refetchConversations, refetchConversation, resetStream, notify])
+
+  // Browser back/forward (or a link that changes ?c=) can move to another
+  // conversation without going through openConversation. Detach state that
+  // belongs to the conversation just left; the server keeps its turn running.
+  useEffect(() => {
+    const pendingElsewhere = Boolean(pending && pending.conversationId !== activeId)
+    const attachedElsewhere = Boolean(
+      attachedTurnId && attachedConversationRef.current !== activeId,
+    )
+    if (!pendingElsewhere && !attachedElsewhere) return
+    attachRequestRef.current += 1
+    resetStream()
+    setPending(null)
+    setAttachedTurnId('')
+    attachedConversationRef.current = ''
+    attachAttemptRef.current = ''
+  }, [activeId, pending, attachedTurnId, resetStream])
 
   // Keep the transcript pinned only while the reader is already at the bottom.
   useLayoutEffect(() => {
@@ -425,24 +473,21 @@ export default function ChatPage() {
     },
   })
 
-  function guardStreaming(): boolean {
-    if (!streamIsActive && phase !== 'connecting') return true
-    notify({
-      title: '当前回复仍在生成',
-      description: '请先停止当前回复，再切换会话或 Agent。',
-      variant: 'error',
-    })
-    return false
-  }
-
-  function startNewChat(agentId?: string) {
-    if (!guardStreaming()) return
-    scrollToNewest()
+  // Leaving a conversation only drops this page's subscription and optimistic
+  // state; the server-side turn keeps running in its own session.
+  function detachLocalStream() {
+    attachRequestRef.current += 1
     resetStream()
     setPending(null)
     setAttachedTurnId('')
+    attachedConversationRef.current = ''
     attachAttemptRef.current = ''
     setDraft('')
+  }
+
+  function startNewChat(agentId?: string) {
+    scrollToNewest()
+    detachLocalStream()
     const next = new URLSearchParams()
     const id = agentId ?? effectiveAgentId
     if (id) next.set('agent', id)
@@ -451,13 +496,12 @@ export default function ChatPage() {
   }
 
   function openConversation(conversation: Conversation) {
-    if (!guardStreaming()) return
+    if (conversation.id === activeId) {
+      setMobileListOpen(false)
+      return
+    }
     scrollToNewest()
-    resetStream()
-    setPending(null)
-    setAttachedTurnId('')
-    attachAttemptRef.current = ''
-    setDraft('')
+    detachLocalStream()
     const next = new URLSearchParams()
     next.set('c', conversation.id)
     next.set('agent', conversation.agent_id)
@@ -622,7 +666,10 @@ export default function ChatPage() {
     try {
       await Promise.all([refetchConversation(), refetchConversations()])
       setPending(null)
+      attachRequestRef.current += 1
       setAttachedTurnId('')
+      attachedConversationRef.current = ''
+      attachAttemptRef.current = ''
       resetStream()
     } catch (error) {
       notify({
@@ -637,15 +684,23 @@ export default function ChatPage() {
 
   function dismissPending() {
     setPending(null)
+    attachRequestRef.current += 1
     setAttachedTurnId('')
+    attachedConversationRef.current = ''
+    attachAttemptRef.current = ''
     resetStream()
   }
 
   function requestDelete(conversation: Conversation) {
-    if (streamIsActive) {
+    const currentTurnActive =
+      streamIsActive ||
+      Boolean(attachedTurnId) ||
+      Boolean(rawActiveTurn) ||
+      rawQueuedTurns.length > 0
+    if (conversation.id === activeId && currentTurnActive) {
       notify({
         title: '请先停止当前回复',
-        description: '流式回复进行中，暂时不能删除会话。',
+        description: '当前会话的回复仍在进行，暂时不能删除该会话。',
         variant: 'error',
       })
       return
@@ -847,7 +902,7 @@ export default function ChatPage() {
             aria-label="选择 Agent"
             value={effectiveAgentId}
             onChange={(event) => startNewChat(event.target.value)}
-            disabled={!agents.length || streamIsActive}
+            disabled={!agents.length}
             placeholder={agents.length ? undefined : '暂无 Agent'}
             options={agentOptions}
             className="h-8 w-44 pl-2.5 pr-8 text-xs sm:w-56"
@@ -875,8 +930,8 @@ export default function ChatPage() {
             variant="secondary"
             size="sm"
             onClick={() => startNewChat()}
-            disabled={streamIsActive || agents.length === 0}
-            title={streamIsActive ? '请先停止当前回复' : '新建对话'}
+            disabled={agents.length === 0}
+            title="新建对话"
           >
             <Plus aria-hidden className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">新对话</span>
@@ -1114,7 +1169,7 @@ export default function ChatPage() {
             variant="primary"
             size="sm"
             onClick={() => startNewChat()}
-            disabled={streamIsActive || agents.length === 0}
+            disabled={agents.length === 0}
           >
             <MessageSquarePlus aria-hidden className="h-3.5 w-3.5" />
             新建对话

@@ -44,7 +44,9 @@ export function useTurnStream(): TurnStreamController {
   const stateRef = useRef(state)
   const abortRef = useRef<AbortController | null>(null)
   const runningRef = useRef(false)
-  const cancelledRef = useRef(false)
+  // runIdRef identifies the current stream so a reset or a newer stream can
+  // ignore late frames and failures from an abandoned subscription.
+  const runIdRef = useRef(0)
 
   useEffect(() => {
     stateRef.current = state
@@ -52,8 +54,11 @@ export function useTurnStream(): TurnStreamController {
 
   useEffect(() => {
     return () => {
-      cancelledRef.current = true
-      abortRef.current?.abort()
+      runIdRef.current += 1
+      runningRef.current = false
+      const controller = abortRef.current
+      abortRef.current = null
+      controller?.abort()
     }
   }, [])
 
@@ -65,14 +70,19 @@ export function useTurnStream(): TurnStreamController {
     ): Promise<AttachOutcome> => {
       if (runningRef.current) return 'busy'
       runningRef.current = true
-      cancelledRef.current = false
       const controller = new AbortController()
       abortRef.current = controller
+      const runId = ++runIdRef.current
+      const current = () => runIdRef.current === runId
       dispatch({ type: 'start' })
       let opened = false
 
       try {
         const response = await openEventStream(path, body, { signal: controller.signal, method })
+        if (!current()) {
+          void response.body?.cancel().catch(() => undefined)
+          return 'aborted'
+        }
         opened = true
         const reader = response.body?.getReader()
         if (!reader) {
@@ -84,7 +94,7 @@ export function useTurnStream(): TurnStreamController {
         const parser = createSseParser({
           onEvent: (frame) => {
             const event = parseTurnEvent(frame)
-            if (!event) return
+            if (!event || !current()) return
             dispatch({ type: 'event', event })
             if (event.type === 'done' || event.type === 'error') terminal = true
           },
@@ -92,6 +102,10 @@ export function useTurnStream(): TurnStreamController {
 
         while (!terminal) {
           const { done, value } = await reader.read()
+          if (!current()) {
+            void reader.cancel().catch(() => undefined)
+            return 'aborted'
+          }
           if (done) break
           parser.feed(decoder.decode(value, { stream: true }))
         }
@@ -101,25 +115,36 @@ export function useTurnStream(): TurnStreamController {
           parser.end()
         }
         void reader.cancel().catch(() => undefined)
+        if (!current()) return 'aborted'
         dispatch({ type: 'end' })
         return 'ended'
       } catch (error) {
         if (isAbortError(error)) {
-          // A user cancel already dispatched the canceled state; an unmount abort
-          // must not overwrite anything.
+          // Reset, cancel and unmount bump runIdRef before aborting, so a
+          // still-current AbortError is an unexpected transport abort.
+          if (current()) {
+            dispatch({
+              type: 'network-error',
+              message: describeApiError(error, '对话连接中断，请检查网络后重试'),
+            })
+          }
           return 'aborted'
         }
-        dispatch({
-          type: 'network-error',
-          message: describeApiError(error, '对话连接中断，请检查网络后重试'),
-        })
+        if (current()) {
+          dispatch({
+            type: 'network-error',
+            message: describeApiError(error, '对话连接中断，请检查网络后重试'),
+          })
+        }
         // A failure after the stream opened is a mid-turn disconnect that the UI
         // shows in place; only a failure to attach at all lets the caller fall
         // back to polling.
         return opened ? 'ended' : 'failed'
       } finally {
-        runningRef.current = false
-        abortRef.current = null
+        if (current()) {
+          runningRef.current = false
+          abortRef.current = null
+        }
       }
     },
     [],
@@ -150,7 +175,8 @@ export function useTurnStream(): TurnStreamController {
     if (!isTurnActive(current.phase)) {
       return { ok: false, message: '当前没有进行中的回复' }
     }
-    cancelledRef.current = true
+    const cancelRunId = runIdRef.current
+    const controller = abortRef.current
     let failure: string | undefined
 
     if (current.turnId) {
@@ -166,13 +192,30 @@ export function useTurnStream(): TurnStreamController {
       }
     }
 
-    abortRef.current?.abort()
+    // A session switch during the cancel request already reset the hook; only
+    // touch the stream that this cancel was issued for.
+    if (runIdRef.current !== cancelRunId) {
+      return failure ? { ok: false, message: failure } : { ok: true }
+    }
+    if (!isTurnActive(stateRef.current.phase)) {
+      // The turn completed while the cancel request was in flight; do not
+      // overwrite its terminal state with a canceled notice.
+      return failure ? { ok: false, message: failure } : { ok: true }
+    }
+    runIdRef.current += 1
+    runningRef.current = false
+    abortRef.current = null
+    controller?.abort()
     dispatch({ type: 'cancel' })
     return failure ? { ok: false, message: failure } : { ok: true }
   }, [])
 
   const reset = useCallback(() => {
-    abortRef.current?.abort()
+    runIdRef.current += 1
+    runningRef.current = false
+    const controller = abortRef.current
+    abortRef.current = null
+    controller?.abort()
     dispatch({ type: 'reset' })
   }, [])
 
