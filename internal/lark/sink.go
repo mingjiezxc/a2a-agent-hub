@@ -20,6 +20,12 @@ const defaultActivityAnimationInterval = 700 * time.Millisecond
 // stuck request cannot hold the sink lock until the turn finalizes.
 const activityAnimationCallTimeout = 5 * time.Second
 
+// toolDetailLimit keeps the previous retention budget for full tool arguments
+// and results. Calls past it are still tracked and counted (the panel header
+// and plain-text footer keep growing), but their payload is dropped because
+// the Lark card only renders the tool name, status and duration.
+const toolDetailLimit = 50
+
 // SinkOptions configures one assistant reply for one Lark message.
 type SinkOptions struct {
 	// API renders the card and plain-text fallback.
@@ -87,8 +93,11 @@ type Sink struct {
 	queuedShown bool
 	usage       turn.Usage
 	tools       []turn.ToolCall
-	thoughts    strings.Builder
-	notes       []ActivityNote
+	// toolIndex maps a tool call id to its entry in tools so completions merge
+	// with their running record in O(1) even past the detail cap.
+	toolIndex map[string]int
+	thoughts  strings.Builder
+	notes     []ActivityNote
 	// pushedActivityBody is the last body content sent to the card's inner
 	// markdown element. The initial card carries activityPlaceholder.
 	pushedActivityBody string
@@ -548,17 +557,36 @@ func (s *Sink) Tool(_ context.Context, t turn.ToolCall) error {
 
 func (s *Sink) upsertToolLocked(t turn.ToolCall) {
 	if t.ID != "" {
-		for i := range s.tools {
-			if s.tools[i].ID == t.ID {
-				s.tools[i] = t
-				return
+		if s.toolIndex == nil {
+			s.toolIndex = make(map[string]int, len(s.tools))
+			for i := range s.tools {
+				if id := s.tools[i].ID; id != "" {
+					s.toolIndex[id] = i
+				}
 			}
 		}
-	}
-	if len(s.tools) >= 50 {
-		return
+		if i, ok := s.toolIndex[t.ID]; ok {
+			s.tools[i] = t
+			s.dropToolPayloadLocked(i)
+			return
+		}
+		s.toolIndex[t.ID] = len(s.tools)
 	}
 	s.tools = append(s.tools, t)
+	s.dropToolPayloadLocked(len(s.tools) - 1)
+}
+
+// dropToolPayloadLocked keeps the tracked tool list compact when a turn
+// invokes more tools than the detail cap: the entry stays available for
+// counting and header/footer statistics, while its heavy arguments and
+// results are released immediately.
+func (s *Sink) dropToolPayloadLocked(index int) {
+	if index < toolDetailLimit {
+		return
+	}
+	s.tools[index].Args = nil
+	s.tools[index].Result = nil
+	s.tools[index].Error = ""
 }
 
 // Usage records token usage for the footer.
@@ -727,7 +755,9 @@ func (s *Sink) absorbResultLocked(res turn.Result) {
 		s.usage = res.Usage
 	}
 	if len(res.Tools) > 0 && len(s.tools) == 0 {
-		s.tools = append(s.tools, res.Tools...)
+		for _, t := range res.Tools {
+			s.upsertToolLocked(t)
+		}
 	}
 	if res.TraceID != "" {
 		s.traceID = res.TraceID
