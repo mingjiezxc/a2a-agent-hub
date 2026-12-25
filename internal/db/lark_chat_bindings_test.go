@@ -53,6 +53,35 @@ func TestLarkSessionStore(t *testing.T) {
 			t.Fatalf("create conversation %s: %v", c.ID, err)
 		}
 	}
+	// Seed live turn rows: cv_a is running, the archived cv_archived is still
+	// running with two queued turns (the reported scenario), and cv_b only has
+	// a finished turn. Activity must remain visible after a chat switch.
+	if _, err := sqlDB.ExecContext(ctx, `INSERT INTO turns
+		(id, conversation_id, user_id, agent_id, state, trace_id, task_id, context_id, started_at)
+		VALUES (?,?,?,?,?,?,?,?,?)`,
+		"tr_run_a", "cv_a", user.ID, agent1.ID, domain.TurnRunning, "", "", "", domain.MS(now)); err != nil {
+		t.Fatalf("seed running turn: %v", err)
+	}
+	if _, err := sqlDB.ExecContext(ctx, `INSERT INTO turns
+		(id, conversation_id, user_id, agent_id, state, trace_id, task_id, context_id, started_at)
+		VALUES (?,?,?,?,?,?,?,?,?)`,
+		"tr_run_arch", "cv_archived", user.ID, agent1.ID, domain.TurnRunning, "", "", "", domain.MS(now)); err != nil {
+		t.Fatalf("seed archived running turn: %v", err)
+	}
+	for _, id := range []string{"tr_queue_arch_1", "tr_queue_arch_2"} {
+		if _, err := sqlDB.ExecContext(ctx, `INSERT INTO turns
+			(id, conversation_id, user_id, agent_id, state, trace_id, task_id, context_id, started_at)
+			VALUES (?,?,?,?,?,?,?,?,?)`,
+			id, "cv_archived", user.ID, agent1.ID, domain.TurnQueued, "", "", "", domain.MS(now)); err != nil {
+			t.Fatalf("seed queued turn %s: %v", id, err)
+		}
+	}
+	if _, err := sqlDB.ExecContext(ctx, `INSERT INTO turns
+		(id, conversation_id, user_id, agent_id, state, trace_id, task_id, context_id, started_at)
+		VALUES (?,?,?,?,?,?,?,?,?)`,
+		"tr_done_b", "cv_b", user.ID, agent1.ID, domain.TurnCompleted, "", "", "", domain.MS(now)); err != nil {
+		t.Fatalf("seed completed turn: %v", err)
+	}
 
 	// List: newest first, scoped to chat+agent, archived included.
 	list, err := repo.ListRecentConversations(ctx, appID, chatID, agent1.ID, 10)
@@ -66,12 +95,39 @@ func TestLarkSessionStore(t *testing.T) {
 	if strings.Join(ids, ",") != "cv_b,cv_a,cv_archived" {
 		t.Fatalf("list = %v, want cv_b,cv_a,cv_archived", ids)
 	}
+	byID := make(map[string]domain.Conversation, len(list))
+	for _, c := range list {
+		byID[c.ID] = c
+	}
+	if !byID["cv_a"].RunningTurn || byID["cv_a"].QueuedTurnCount != 0 {
+		t.Errorf("cv_a activity = running:%v queued:%d, want running:true queued:0",
+			byID["cv_a"].RunningTurn, byID["cv_a"].QueuedTurnCount)
+	}
+	if !byID["cv_archived"].RunningTurn || byID["cv_archived"].QueuedTurnCount != 2 {
+		t.Errorf("cv_archived activity = running:%v queued:%d, want running:true queued:2",
+			byID["cv_archived"].RunningTurn, byID["cv_archived"].QueuedTurnCount)
+	}
+	if byID["cv_b"].RunningTurn || byID["cv_b"].QueuedTurnCount != 0 {
+		t.Errorf("cv_b activity = running:%v queued:%d, want finished turn excluded",
+			byID["cv_b"].RunningTurn, byID["cv_b"].QueuedTurnCount)
+	}
 	limited, err := repo.ListRecentConversations(ctx, appID, chatID, agent1.ID, 2)
 	if err != nil {
 		t.Fatalf("ListRecentConversations limit: %v", err)
 	}
 	if len(limited) != 2 || limited[0].ID != "cv_b" || limited[1].ID != "cv_a" {
 		t.Fatalf("limited list = %+v", limited)
+	}
+	if !limited[1].RunningTurn || limited[0].RunningTurn {
+		t.Errorf("limited list activity = cv_b running:%v, cv_a running:%v",
+			limited[0].RunningTurn, limited[1].RunningTurn)
+	}
+	empty, err := repo.ListRecentConversations(ctx, appID, "oc_no_sessions", agent1.ID, 10)
+	if err != nil {
+		t.Fatalf("ListRecentConversations empty chat: %v", err)
+	}
+	if len(empty) != 0 {
+		t.Fatalf("empty chat list = %+v, want none", empty)
 	}
 
 	// Archive all active sessions of the chat, across agents.

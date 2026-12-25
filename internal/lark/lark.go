@@ -94,7 +94,9 @@ type ConversationStore interface {
 	// and agent.
 	ActiveConversation(ctx context.Context, appRecordID, chatID, agentID string) (domain.Conversation, error)
 	// ListRecentConversations returns the newest conversations for one chat,
-	// optionally restricted to one agent, including archived ones.
+	// optionally restricted to one agent, including archived ones. Returned
+	// conversations carry RunningTurn/QueuedTurnCount for display (e.g. the
+	// /sessions picker); other lookups leave those activity fields zero.
 	ListRecentConversations(ctx context.Context, appRecordID, chatID, agentID string, limit int) ([]domain.Conversation, error)
 	// CreateConversation inserts a Lark-sourced conversation.
 	CreateConversation(ctx context.Context, conv domain.Conversation) error

@@ -129,10 +129,7 @@ func buildSessionPickerCard(conv domain.Conversation, currentID string) cardInte
 	if isCurrent {
 		titleMarkdown += " <text_tag color='green'>当前</text_tag>"
 	}
-	state := "活跃中"
-	if conv.State == "archived" {
-		state = "已归档"
-	}
+	state := sessionPickerState(conv)
 	meta := fmt.Sprintf("%s · %s", state, conv.UpdatedAt.Format("2006-01-02 15:04"))
 	meta = escapeCardMarkdown(meta)
 
@@ -201,6 +198,22 @@ func buildSessionPickerCard(conv domain.Conversation, currentID string) cardInte
 			},
 		}},
 		Elements: []any{row},
+	}
+}
+
+// sessionPickerState prefers live turn activity over the chat-binding state:
+// an archived session whose turn is still running (or queued) is still active
+// work and must not be presented as archived.
+func sessionPickerState(conv domain.Conversation) string {
+	switch {
+	case conv.RunningTurn:
+		return "生成中"
+	case conv.QueuedTurnCount > 0:
+		return "排队中"
+	case conv.State == "archived":
+		return "已归档"
+	default:
+		return "活跃中"
 	}
 }
 

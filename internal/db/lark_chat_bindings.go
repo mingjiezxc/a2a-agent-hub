@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/mingjiezxc/a2a-agent-hub/internal/domain"
 )
@@ -156,17 +157,69 @@ func (r *LarkBindingRepo) ListRecentConversations(ctx context.Context, appRecord
 	if err != nil {
 		return nil, fmt.Errorf("list recent lark conversations: %w", err)
 	}
-	defer rows.Close()
 	out := make([]domain.Conversation, 0)
 	for rows.Next() {
 		c, err := scanLarkConversation(rows)
 		if err != nil {
+			_ = rows.Close()
 			return nil, fmt.Errorf("scan lark conversation: %w", err)
 		}
 		out = append(out, c)
 	}
 	if err := rows.Err(); err != nil {
+		_ = rows.Close()
 		return nil, fmt.Errorf("iterate lark conversations: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, fmt.Errorf("close lark conversations: %w", err)
+	}
+	if len(out) == 0 {
+		return out, nil
+	}
+
+	// Enrich with live turn activity so callers can distinguish an archived
+	// chat binding from a session that still has a running or queued turn.
+	ids := make([]string, 0, len(out))
+	index := make(map[string]int, len(out))
+	for i := range out {
+		ids = append(ids, out[i].ID)
+		index[out[i].ID] = i
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+	statusArgs := make([]any, 0, len(ids))
+	for _, id := range ids {
+		statusArgs = append(statusArgs, id)
+	}
+	statusRows, err := r.db.QueryContext(ctx, `SELECT conversation_id, state, COUNT(*)
+		FROM turns
+		WHERE conversation_id IN (`+placeholders+`) AND state IN (?, ?)
+		GROUP BY conversation_id, state`, append(statusArgs, domain.TurnRunning, domain.TurnQueued)...)
+	if err != nil {
+		return nil, fmt.Errorf("list conversation turn states: %w", err)
+	}
+	defer statusRows.Close()
+	for statusRows.Next() {
+		var (
+			conversationID string
+			state          string
+			count          int
+		)
+		if err := statusRows.Scan(&conversationID, &state, &count); err != nil {
+			return nil, fmt.Errorf("scan conversation turn state: %w", err)
+		}
+		i, ok := index[conversationID]
+		if !ok {
+			continue
+		}
+		switch state {
+		case domain.TurnRunning:
+			out[i].RunningTurn = true
+		case domain.TurnQueued:
+			out[i].QueuedTurnCount = count
+		}
+	}
+	if err := statusRows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate conversation turn states: %w", err)
 	}
 	return out, nil
 }

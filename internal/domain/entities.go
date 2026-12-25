@@ -308,6 +308,10 @@ type Conversation struct {
 	State        string    `json:"state"`
 	CreatedAt    time.Time `json:"created_at"`
 	UpdatedAt    time.Time `json:"updated_at"`
+	// RunningTurn and QueuedTurnCount are display-only activity derived from
+	// the turns table; they are not columns of conversations.
+	RunningTurn     bool `json:"-"`
+	QueuedTurnCount int  `json:"-"`
 }
 
 // Message is one stored chat message.

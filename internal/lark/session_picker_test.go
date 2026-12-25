@@ -92,6 +92,62 @@ func TestBuildSessionPicker(t *testing.T) {
 	}
 }
 
+func TestBuildSessionPickerShowsLiveTurnStates(t *testing.T) {
+	raw, err := BuildSessionPicker(SessionPickerSpec{
+		Conversations: []domain.Conversation{
+			{ID: "cv_running", Title: "运行中的旧会话", State: "archived", RunningTurn: true},
+			{ID: "cv_queued", Title: "排队中的旧会话", State: "archived", QueuedTurnCount: 2},
+			{ID: "cv_archived", Title: "已归档会话", State: "archived"},
+			{ID: "cv_active", Title: "当前空闲会话", State: "active"},
+		},
+		CurrentID: "cv_active",
+	})
+	if err != nil {
+		t.Fatalf("BuildSessionPicker: %v", err)
+	}
+	var doc struct {
+		Body struct {
+			Elements []map[string]any `json:"elements"`
+		} `json:"body"`
+	}
+	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
+		t.Fatalf("decode card: %v\n%s", err, raw)
+	}
+	markdownByID := make(map[string]string)
+	for _, element := range doc.Body.Elements {
+		if element["tag"] != "interactive_container" {
+			continue
+		}
+		value := firstBehaviorValue(t, element)
+		id, _ := value["session_id"].(string)
+		markdownByID[id] = joinCardMarkdown(collectCardElements([]any{element}, "markdown"))
+	}
+	cases := []struct {
+		id      string
+		want    string
+		notWant []string
+	}{
+		{id: "cv_running", want: "生成中", notWant: []string{"已归档", "活跃中"}},
+		{id: "cv_queued", want: "排队中", notWant: []string{"已归档"}},
+		{id: "cv_archived", want: "已归档"},
+		{id: "cv_active", want: "活跃中", notWant: []string{"已归档"}},
+	}
+	for _, tc := range cases {
+		markdown, ok := markdownByID[tc.id]
+		if !ok {
+			t.Fatalf("session card %s missing from card: %s", tc.id, raw)
+		}
+		if !strings.Contains(markdown, tc.want) {
+			t.Errorf("session %s status missing %q: %s", tc.id, tc.want, markdown)
+		}
+		for _, bad := range tc.notWant {
+			if strings.Contains(markdown, bad) {
+				t.Errorf("session %s must not show %q: %s", tc.id, bad, markdown)
+			}
+		}
+	}
+}
+
 func TestBuildSessionPickerLimitsToTen(t *testing.T) {
 	convs := make([]domain.Conversation, 12)
 	for i := range convs {
@@ -488,4 +544,47 @@ func TestHandleCardActionSwitchCardShowsPostSwitchState(t *testing.T) {
 		}
 	}
 	t.Fatal("switched session container not found in replacement card")
+}
+
+func TestHandleCardActionRunningSessionsStayGeneratingAcrossSwitch(t *testing.T) {
+	ctx := context.Background()
+	f := sessionFixture(t)
+	for i := range f.convs.convs {
+		switch f.convs.convs[i].ID {
+		case "cv_current", "cv_old":
+			f.convs.convs[i].RunningTurn = true
+		}
+	}
+
+	// The picker must reflect live turn state, not just the chat binding's
+	// active/archived flag: an archived session with a running turn is 生成中.
+	if err := f.h.HandleMessage(ctx, f.rt, p2pMessage("/sessions")); err != nil {
+		t.Fatal(err)
+	}
+	raw := lastCardMarkdown(t, f)
+	if !strings.Contains(raw, "生成中") || strings.Contains(raw, "已归档") {
+		t.Fatalf("sessions card must show running sessions as 生成中: %s", raw)
+	}
+
+	// Switching away from a running session must not relabel it as 已归档 in
+	// the replacement card either.
+	resp, err := f.h.HandleCardAction(ctx, f.rt, CardAction{
+		OpenID: "ou_user_1", ChatID: "oc_p2p_1",
+		Action: CardActionSwitchSession, SessionID: "cv_old",
+	})
+	if err != nil {
+		t.Fatalf("HandleCardAction: %v", err)
+	}
+	var doc struct {
+		Body struct {
+			Elements []map[string]any `json:"elements"`
+		} `json:"body"`
+	}
+	if err := json.Unmarshal([]byte(resp.CardJSON), &doc); err != nil {
+		t.Fatal(err)
+	}
+	markdown := joinCardMarkdown(collectCardElements(toAnySlice(doc.Body.Elements), "markdown"))
+	if !strings.Contains(markdown, "生成中") || strings.Contains(markdown, "已归档") {
+		t.Fatalf("post-switch card must keep running sessions as 生成中: %s", markdown)
+	}
 }
