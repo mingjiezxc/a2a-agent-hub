@@ -217,18 +217,18 @@ export default function AgentsPage() {
             />
           </div>
         ) : (
-          <TableWrap>
+          <TableWrap label="Agent 列表">
             <table className="table-shell">
               <thead>
                 <tr>
-                  <th>Agent</th>
-                  <th className="hidden md:table-cell">URL</th>
-                  <th>状态</th>
-                  <th className="hidden lg:table-cell">认证</th>
-                  <th className="hidden lg:table-cell">技能</th>
-                  <th className="hidden xl:table-cell">MCP</th>
-                  <th className="hidden sm:table-cell">更新</th>
-                  <th className="text-right">操作</th>
+                  <th scope="col">Agent</th>
+                  <th scope="col" className="hidden md:table-cell">URL</th>
+                  <th scope="col">状态</th>
+                  <th scope="col" className="hidden lg:table-cell">认证</th>
+                  <th scope="col" className="hidden lg:table-cell">技能</th>
+                  <th scope="col" className="hidden xl:table-cell">MCP</th>
+                  <th scope="col" className="hidden sm:table-cell">更新</th>
+                  <th scope="col" className="text-right">操作</th>
                 </tr>
               </thead>
               <tbody>

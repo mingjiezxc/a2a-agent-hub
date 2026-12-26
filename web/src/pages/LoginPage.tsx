@@ -115,11 +115,11 @@ export default function LoginPage() {
             <Sparkles aria-hidden className="h-3.5 w-3.5" />
             自托管的 A2A 控制平面
           </p>
-          <h1 className="text-3xl font-semibold leading-tight tracking-tight text-ink xl:text-4xl">
+          <p className="text-3xl font-semibold leading-tight tracking-tight text-ink xl:text-4xl">
             连接、对话并观测你的
             <br />
             A2A Agent 网络
-          </h1>
+          </p>
           <p className="mt-4 max-w-lg text-sm leading-6 text-muted">
             一个控制台管理 Agent 目录、飞书机器人、个人 MCP 令牌与完整用量审计。流式对话可直接看到 Agent
             的工具链与 Token 消耗。
@@ -147,7 +147,7 @@ export default function LoginPage() {
 
           <div className="surface-card p-6">
             <div className="mb-6">
-              <h2 className="text-lg font-semibold tracking-tight text-ink">登录控制台</h2>
+              <h1 className="text-lg font-semibold tracking-tight text-ink">登录控制台</h1>
               <p className="mt-1 text-xs leading-5 text-muted">
                 使用飞书账号登录。登录行为会写入审计日志，仅用于安全追溯。
               </p>

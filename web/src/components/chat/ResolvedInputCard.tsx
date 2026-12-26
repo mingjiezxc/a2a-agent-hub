@@ -126,7 +126,12 @@ export function ResolvedInputCard({ part }: { part: HitlPart }) {
                     {result.reason ? (
                       <p className="mt-1 text-xs text-muted">原因：{result.reason}</p>
                     ) : null}
-                    <pre className="scroll-elegant mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-md bg-surface p-2 font-mono text-xs leading-5 text-muted">
+                    <pre
+                      tabIndex={0}
+                      role="region"
+                      aria-label="工具调用参数"
+                      className="scroll-elegant mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-md bg-surface p-2 font-mono text-xs leading-5 text-muted"
+                    >
                       {formatArgs(tool.args)}
                     </pre>
                   </div>

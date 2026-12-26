@@ -949,6 +949,7 @@ export default function ChatPage() {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
+      <h1 className="sr-only">对话</h1>
       <header className="flex h-12 shrink-0 items-center gap-2 border-b border-line bg-surface px-2 sm:px-4">
         <Button
           variant="ghost"
@@ -1112,6 +1113,7 @@ export default function ChatPage() {
                         ))}
                         {serverActiveTurn || serverQueuedTurns.length > 0 ? (
                           <div
+                            role="group"
                             className="rounded-xl border border-line bg-surface-muted/50 p-3"
                             aria-label="回合队列"
                           >

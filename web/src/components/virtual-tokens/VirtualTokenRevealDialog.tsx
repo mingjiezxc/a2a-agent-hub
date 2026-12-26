@@ -79,7 +79,7 @@ export function VirtualTokenRevealDialog({
                 value={credential.token}
                 aria-label="完整虚拟令牌"
                 onFocus={(event) => event.currentTarget.select()}
-                className="token-value min-w-0 flex-1 px-3 py-2 select-all"
+                className="token-value min-w-11 flex-1 px-3 py-2 select-all"
               />
               <Button
                 variant="secondary"
@@ -100,7 +100,12 @@ export function VirtualTokenRevealDialog({
               A2A 调用示例
               {firstAgent ? `（${firstAgent.name || firstAgent.id}）` : ''}
             </p>
-            <pre className="token-value overflow-x-auto p-3 text-xs leading-5">
+            <pre
+              tabIndex={0}
+              role="region"
+              aria-label="A2A 调用示例"
+              className="token-value overflow-x-auto p-3 text-xs leading-5"
+            >
 {`${cardURL ? `GET  ${cardURL}\n` : ''}${rpcURL ? `POST ${rpcURL}\n` : ''}Authorization: Bearer ${credential.token}`}
             </pre>
             <p className="mt-1.5 text-xs leading-5 text-subtle">

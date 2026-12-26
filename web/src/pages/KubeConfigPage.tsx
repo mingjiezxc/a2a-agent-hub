@@ -260,7 +260,14 @@ function ConfigMapDetailView({
           {entries.map(([key, value]) => (
             <div key={key} className="rounded-lg border border-line">
               <p className="border-b border-line bg-surface-muted/50 px-2.5 py-1 font-mono text-xs font-medium text-ink">{key}</p>
-              <pre className="scroll-elegant max-h-32 overflow-auto whitespace-pre-wrap break-all px-2.5 py-2 text-xs text-muted">{value || '（空）'}</pre>
+              <pre
+                tabIndex={0}
+                role="region"
+                aria-label={`${key} 值`}
+                className="scroll-elegant max-h-32 overflow-auto whitespace-pre-wrap break-all px-2.5 py-2 text-xs text-muted"
+              >
+                {value || '（空）'}
+              </pre>
             </div>
           ))}
         </div>

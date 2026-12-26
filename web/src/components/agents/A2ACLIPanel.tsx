@@ -18,7 +18,14 @@ function CommandBlock({ label, value }: { label: string; value: string }) {
         <p className="text-xs font-medium text-ink">{label}</p>
         <CopyButton value={value} label={`复制${label}命令`} size="sm" />
       </div>
-      <pre className="token-value overflow-x-auto px-3 py-2 text-xs">{value}</pre>
+      <pre
+        tabIndex={0}
+        role="region"
+        aria-label={`${label}命令`}
+        className="token-value overflow-x-auto px-3 py-2 text-xs"
+      >
+        {value}
+      </pre>
     </div>
   )
 }

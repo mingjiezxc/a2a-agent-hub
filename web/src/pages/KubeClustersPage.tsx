@@ -126,16 +126,16 @@ export default function KubeClustersPage() {
           />
         ) : (
           <>
-            <TableWrap>
+            <TableWrap label="集群连接列表">
               <table className="table-shell">
                 <thead>
                   <tr>
-                    <th>集群</th>
-                    <th>认证 / API Server</th>
-                    <th>命名空间</th>
-                    <th>连接状态</th>
-                    <th>关联</th>
-                    <th className="text-right">操作</th>
+                    <th scope="col">集群</th>
+                    <th scope="col">认证 / API Server</th>
+                    <th scope="col">命名空间</th>
+                    <th scope="col">连接状态</th>
+                    <th scope="col">关联</th>
+                    <th scope="col" className="text-right">操作</th>
                   </tr>
                 </thead>
                 <tbody>

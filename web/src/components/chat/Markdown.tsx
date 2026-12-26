@@ -16,6 +16,10 @@ const components: Components = {
     void node
     return <img {...props} alt={props.alt ?? ''} loading="lazy" referrerPolicy="no-referrer" />
   },
+  pre({ node, ...props }) {
+    void node
+    return <pre {...props} tabIndex={0} role="region" aria-label="代码块" />
+  },
 }
 
 export function ChatMarkdown({ content, className }: { content: string; className?: string }) {

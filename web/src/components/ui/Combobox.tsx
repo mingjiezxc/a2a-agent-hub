@@ -194,6 +194,8 @@ export function Combobox({
       return
     }
     if (event.key === 'Enter') {
+      // Safari can report the confirming Enter with keyCode 229 after compositionend.
+      if (event.nativeEvent.keyCode === 229) return
       if (activeOption) {
         event.preventDefault()
         choose(activeOption)

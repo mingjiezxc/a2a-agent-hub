@@ -76,9 +76,25 @@ export function SectionHeader({
   )
 }
 
-export function TableWrap({ children, className }: { children: ReactNode; className?: string }) {
+export function TableWrap({
+  children,
+  className,
+  label = '可滚动数据表格',
+}: {
+  children: ReactNode
+  className?: string
+  label?: string
+}) {
   return (
-    <div className={cn('scroll-elegant overflow-x-auto rounded-xl border border-line', className)}>
+    <div
+      role="region"
+      aria-label={label}
+      tabIndex={0}
+      className={cn(
+        'scroll-elegant overflow-x-auto rounded-xl border border-line focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
+        className,
+      )}
+    >
       {children}
     </div>
   )

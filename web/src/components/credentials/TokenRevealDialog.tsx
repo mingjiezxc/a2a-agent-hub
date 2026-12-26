@@ -69,7 +69,7 @@ export function TokenRevealDialog({
                 value={credential.token}
                 aria-label="完整访问令牌"
                 onFocus={(event) => event.currentTarget.select()}
-                className="token-value min-w-0 flex-1 px-3 py-2 select-all"
+                className="token-value min-w-11 flex-1 px-3 py-2 select-all"
               />
               <Button variant="secondary" onClick={() => void handleCopy()} aria-label="复制完整令牌">
                 <Copy aria-hidden className="h-4 w-4" />
@@ -84,7 +84,12 @@ export function TokenRevealDialog({
 
           <div>
             <p className="mb-1.5 text-xs font-medium text-ink">MCP 客户端配置</p>
-            <pre className="token-value overflow-x-auto p-3 text-xs leading-5">
+            <pre
+              tabIndex={0}
+              role="region"
+              aria-label="MCP 客户端配置示例"
+              className="token-value overflow-x-auto p-3 text-xs leading-5"
+            >
 {`POST /mcp
 Authorization: Bearer ${credential.token}`}
             </pre>

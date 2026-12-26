@@ -53,14 +53,14 @@ export function KagentPanel({ meta }: { meta: KagentMeta }) {
         {meta.conditions.length ? (
           <div className="mt-3 border-t border-line pt-3">
             <p className="mb-2 text-xs font-medium text-ink">Status 条件</p>
-            <TableWrap>
+            <TableWrap label="Kagent 状态条件">
               <table className="table-shell">
                 <thead>
                   <tr>
-                    <th>类型</th>
-                    <th>状态</th>
-                    <th>原因</th>
-                    <th>说明</th>
+                    <th scope="col">类型</th>
+                    <th scope="col">状态</th>
+                    <th scope="col">原因</th>
+                    <th scope="col">说明</th>
                   </tr>
                 </thead>
                 <tbody>

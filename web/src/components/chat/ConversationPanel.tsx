@@ -158,8 +158,20 @@ export function ConversationPanel({
                         onKeyDown={(event) => {
                           if (event.key === 'Enter') {
                             event.preventDefault()
+                            if (
+                              event.nativeEvent.isComposing ||
+                              event.nativeEvent.keyCode === 229
+                            ) {
+                              return
+                            }
                             void commitRename(conversation)
                           } else if (event.key === 'Escape') {
+                            if (
+                              event.nativeEvent.isComposing ||
+                              event.nativeEvent.keyCode === 229
+                            ) {
+                              return
+                            }
                             event.preventDefault()
                             cancelRename()
                           }

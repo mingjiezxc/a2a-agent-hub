@@ -308,13 +308,13 @@ export default function AgentDetailPage() {
                 {agent.interfaces.length === 0 ? (
                   <p className="mt-3 text-xs text-subtle">Agent Card 未声明接口。</p>
                 ) : (
-                  <TableWrap className="mt-3">
+                  <TableWrap label="Agent 接口列表" className="mt-3">
                     <table className="table-shell">
                       <thead>
                         <tr>
-                          <th>URL</th>
-                          <th>传输</th>
-                          <th>协议版本</th>
+                          <th scope="col">URL</th>
+                          <th scope="col">传输</th>
+                          <th scope="col">协议版本</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -345,7 +345,12 @@ export default function AgentDetailPage() {
                     <span className="ml-auto text-xs font-normal text-subtle group-open:hidden">展开</span>
                     <span className="ml-auto hidden text-xs font-normal text-subtle group-open:inline">收起</span>
                   </summary>
-                  <pre className="scroll-elegant mt-3 max-h-96 overflow-auto rounded-lg border border-line bg-surface-muted p-3 font-mono text-xs leading-5 text-muted">
+                  <pre
+                    tabIndex={0}
+                    role="region"
+                    aria-label="Agent Card JSON"
+                    className="scroll-elegant mt-3 max-h-96 overflow-auto rounded-lg border border-line bg-surface-muted p-3 font-mono text-xs leading-5 text-muted"
+                  >
                     {JSON.stringify(agent.card, null, 2)}
                   </pre>
                 </details>

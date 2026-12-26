@@ -134,15 +134,15 @@ export default function KubeMcpPage() {
           />
         </div>
       ) : (
-        <TableWrap>
+        <TableWrap label="MCP 部署列表">
           <table className="table-shell">
             <thead>
               <tr>
-                <th>服务</th>
-                <th>镜像</th>
-                <th>状态</th>
-                <th>入口</th>
-                <th className="text-right">操作</th>
+                <th scope="col">服务</th>
+                <th scope="col">镜像</th>
+                <th scope="col">状态</th>
+                <th scope="col">入口</th>
+                <th scope="col" className="text-right">操作</th>
               </tr>
             </thead>
             <tbody>
@@ -595,7 +595,12 @@ function MCPEditorForm({
         {preview ? (
           <details className="rounded-lg border border-line bg-surface-muted/40 px-3 py-2">
             <summary className="cursor-pointer text-xs font-semibold text-ink">预览资源（服务端 dry-run 通过）</summary>
-            <pre className="scroll-elegant mt-2 max-h-72 overflow-auto whitespace-pre-wrap break-all font-mono text-[11px] text-muted">
+            <pre
+              tabIndex={0}
+              role="region"
+              aria-label="MCP 部署预览"
+              className="scroll-elegant mt-2 max-h-72 overflow-auto whitespace-pre-wrap break-all font-mono text-[11px] text-muted"
+            >
               {JSON.stringify(preview, null, 2)}
             </pre>
           </details>

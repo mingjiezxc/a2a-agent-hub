@@ -258,7 +258,12 @@ export default function SettingsPage() {
             </div>
             <div>
               <p className="text-xs text-subtle">认证 Header</p>
-              <pre className="token-value mt-1 overflow-x-auto px-3 py-2 text-xs">
+              <pre
+                tabIndex={0}
+                role="region"
+                aria-label="MCP 认证 Header 示例"
+                className="token-value mt-1 overflow-x-auto px-3 py-2 text-xs"
+              >
 {`Authorization: Bearer ahub_<prefix>_<secret>`}
               </pre>
             </div>
@@ -288,7 +293,12 @@ export default function SettingsPage() {
             </div>
             <div>
               <p className="text-xs text-subtle">认证 Header</p>
-              <pre className="token-value mt-1 overflow-x-auto px-3 py-2 text-xs">
+              <pre
+                tabIndex={0}
+                role="region"
+                aria-label="A2A CLI 认证 Header 示例"
+                className="token-value mt-1 overflow-x-auto px-3 py-2 text-xs"
+              >
 {`Authorization: Bearer ahub_<prefix>_<secret>`}
               </pre>
             </div>

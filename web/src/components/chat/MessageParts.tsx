@@ -24,7 +24,12 @@ function ToolPayloadBlock({ label, payload }: { label: string; payload: ToolPayl
   return (
     <div className="mt-1.5">
       <p className="text-[11px] font-medium text-subtle">{label}</p>
-      <pre className="mt-1 max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-md bg-surface p-2 font-mono text-xs leading-5 text-muted">
+      <pre
+        tabIndex={0}
+        role="region"
+        aria-label={`${label}内容`}
+        className="mt-1 max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-md bg-surface p-2 font-mono text-xs leading-5 text-muted"
+      >
         {text}
       </pre>
     </div>
@@ -101,7 +106,12 @@ function ToolDetail({ tool }: { tool: ToolCall }) {
         {hasError ? (
           <div className="mt-1.5">
             <p className="text-[11px] font-medium text-danger">错误</p>
-            <pre className="mt-1 max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-md bg-surface p-2 font-mono text-xs leading-5 text-danger">
+            <pre
+              tabIndex={0}
+              role="region"
+              aria-label="工具调用错误"
+              className="mt-1 max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-md bg-surface p-2 font-mono text-xs leading-5 text-danger"
+            >
               {tool.error}
             </pre>
           </div>
@@ -191,7 +201,12 @@ export function ArtifactList({ artifacts }: { artifacts: Artifact[] }) {
             {artifact.mime ? <Badge variant="outline">{artifact.mime}</Badge> : null}
           </div>
           {artifact.text ? (
-            <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-md bg-surface-muted p-2 font-mono text-xs text-muted">
+            <pre
+              tabIndex={0}
+              role="region"
+              aria-label={`产物 ${artifact.name || '内容'}`}
+              className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-md bg-surface-muted p-2 font-mono text-xs text-muted"
+            >
               {artifact.text}
             </pre>
           ) : null}

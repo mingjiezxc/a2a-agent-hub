@@ -58,6 +58,34 @@ describe('ConversationPanel rename', () => {
     await waitFor(() => expect(screen.queryByLabelText('会话标题')).not.toBeInTheDocument())
   })
 
+  it('ignores Enter while an IME composition is active', () => {
+    const onRename = vi.fn(async () => true)
+    renderPanel(onRename)
+
+    fireEvent.click(screen.getByRole('button', { name: '重命名会话：旧标题' }))
+    const input = screen.getByLabelText('会话标题')
+    fireEvent.change(input, { target: { value: '新标题' } })
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true })
+    // Safari can report the confirming Enter with keyCode 229 after compositionend.
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 })
+
+    expect(onRename).not.toHaveBeenCalled()
+    expect(screen.getByLabelText('会话标题')).toBeInTheDocument()
+  })
+
+  it('ignores Escape while an IME composition is active', () => {
+    const onRename = vi.fn(async () => true)
+    renderPanel(onRename)
+
+    fireEvent.click(screen.getByRole('button', { name: '重命名会话：旧标题' }))
+    const input = screen.getByLabelText('会话标题')
+    fireEvent.keyDown(input, { key: 'Escape', isComposing: true })
+    fireEvent.keyDown(input, { key: 'Escape', keyCode: 229 })
+
+    expect(onRename).not.toHaveBeenCalled()
+    expect(screen.getByLabelText('会话标题')).toBeInTheDocument()
+  })
+
   it('cancels with Escape without calling the API', () => {
     const onRename = vi.fn(async () => true)
     renderPanel(onRename)

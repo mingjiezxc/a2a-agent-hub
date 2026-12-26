@@ -347,14 +347,14 @@ export default function ObservabilityPage() {
               {summary.by_agent.length === 0 ? (
                 <p className="mt-3 text-xs text-subtle">所选范围内没有用量记录。</p>
               ) : (
-                <TableWrap className="mt-3">
+                <TableWrap label="按 Agent 用量" className="mt-3">
                   <table className="table-shell">
                     <thead>
                       <tr>
-                        <th>Agent</th>
-                        <th>轮次</th>
-                        <th>Token</th>
-                        <th className="hidden sm:table-cell">工具</th>
+                        <th scope="col">Agent</th>
+                        <th scope="col">轮次</th>
+                        <th scope="col">Token</th>
+                        <th scope="col" className="hidden sm:table-cell">工具</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -386,13 +386,13 @@ export default function ObservabilityPage() {
               {summary.by_tool.length === 0 ? (
                 <p className="mt-3 text-xs text-subtle">所选范围内没有工具调用记录。</p>
               ) : (
-                <TableWrap className="mt-3">
+                <TableWrap label="按工具用量" className="mt-3">
                   <table className="table-shell">
                     <thead>
                       <tr>
-                        <th>工具</th>
-                        <th>调用次数</th>
-                        <th className="w-1/3">占比</th>
+                        <th scope="col">工具</th>
+                        <th scope="col">调用次数</th>
+                        <th scope="col" className="w-1/3">占比</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -420,13 +420,13 @@ export default function ObservabilityPage() {
                 title="按用户"
                 description="管理员可查看全部用户；普通成员仅看到自己的用量。"
               />
-              <TableWrap className="mt-3">
+              <TableWrap label="按用户用量" className="mt-3">
                 <table className="table-shell">
                   <thead>
                     <tr>
-                      <th>用户</th>
-                      <th>轮次</th>
-                      <th>Token</th>
+                      <th scope="col">用户</th>
+                      <th scope="col">轮次</th>
+                      <th scope="col">Token</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -482,17 +482,17 @@ export default function ObservabilityPage() {
                 className="py-8"
               />
             ) : (
-              <TableWrap>
+              <TableWrap label="用量事件列表">
                 <table className="table-shell">
                   <thead>
                     <tr>
-                      <th>时间</th>
-                      <th>类型</th>
-                      <th>用户</th>
-                      <th className="hidden md:table-cell">Agent</th>
-                      <th>详情</th>
-                      <th className="hidden lg:table-cell">来源</th>
-                      <th className="hidden sm:table-cell">Trace</th>
+                      <th scope="col">时间</th>
+                      <th scope="col">类型</th>
+                      <th scope="col">用户</th>
+                      <th scope="col" className="hidden md:table-cell">Agent</th>
+                      <th scope="col">详情</th>
+                      <th scope="col" className="hidden lg:table-cell">来源</th>
+                      <th scope="col" className="hidden sm:table-cell">Trace</th>
                     </tr>
                   </thead>
                   <tbody>

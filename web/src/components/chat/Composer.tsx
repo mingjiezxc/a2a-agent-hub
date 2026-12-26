@@ -33,8 +33,8 @@ export function Composer({
 
   function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (event.key !== 'Enter' || event.shiftKey) return
-    if (event.nativeEvent.isComposing) return
     event.preventDefault()
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
     if (canSend) onSend()
   }
 
@@ -58,7 +58,7 @@ export function Composer({
             onKeyDown={handleKeyDown}
             disabled={disabled}
             placeholder={placeholder ?? '输入消息，按 Enter 发送，Shift + Enter 换行'}
-            className="composer-textarea max-h-40 min-h-10 w-full resize-none bg-transparent px-2 py-1.5 text-sm text-ink placeholder:text-subtle focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+            className="composer-textarea max-h-40 min-h-11 w-full resize-y bg-transparent px-2 py-1.5 text-sm text-ink placeholder:text-subtle focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-60"
           />
           <div className="flex flex-wrap items-center gap-2 px-1">
             <p className="hidden items-center gap-1 text-xs text-subtle sm:flex">

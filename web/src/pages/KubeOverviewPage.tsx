@@ -248,15 +248,15 @@ export default function KubeOverviewPage() {
               description="先在上方扫描结果中确认并关联一个 Kagent 或 Agentgateway。"
             />
           ) : (
-            <TableWrap>
+            <TableWrap label="Kube 关联列表">
               <table className="table-shell">
                 <thead>
                   <tr>
-                    <th>关联</th>
-                    <th>集群</th>
-                    <th>类型 / 目标</th>
-                    <th>状态</th>
-                    <th>操作</th>
+                    <th scope="col">关联</th>
+                    <th scope="col">集群</th>
+                    <th scope="col">类型 / 目标</th>
+                    <th scope="col">状态</th>
+                    <th scope="col">操作</th>
                   </tr>
                 </thead>
                 <tbody>

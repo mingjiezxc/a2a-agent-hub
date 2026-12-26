@@ -145,6 +145,10 @@ describe('Combobox', () => {
     fireEvent.keyDown(input, { key: 'Enter', isComposing: true })
     expect(onCommit).not.toHaveBeenCalled()
     expect(screen.getByRole('listbox')).toBeDefined()
+    // Safari can deliver the confirming Enter with keyCode 229 and isComposing false.
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 })
+    expect(onCommit).not.toHaveBeenCalled()
+    expect(screen.getByRole('listbox')).toBeDefined()
     fireEvent.keyDown(input, { key: 'Escape', isComposing: true })
     expect(screen.getByRole('listbox')).toBeDefined()
   })

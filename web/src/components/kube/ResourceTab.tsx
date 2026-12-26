@@ -148,14 +148,14 @@ export function ResourceTab({ clusterId, type, association, namespace, canWrite 
       ) : resources.length === 0 ? (
         <EmptyState title="暂无资源" description="在当前命名空间中还没有发现此类资源。" />
       ) : (
-        <TableWrap>
+        <TableWrap label="Kubernetes 资源列表">
           <table className="table-shell">
             <thead>
               <tr>
-                <th>名称</th>
-                <th>归属</th>
-                <th>状态</th>
-                <th className="text-right">操作</th>
+                <th scope="col">名称</th>
+                <th scope="col">归属</th>
+                <th scope="col">状态</th>
+                <th scope="col" className="text-right">操作</th>
               </tr>
             </thead>
             <tbody>
@@ -514,7 +514,12 @@ function ResourceEditorForm({
         {preview?.valid ? (
           <details className="rounded-lg border border-line bg-surface-muted/40 px-3 py-2 text-xs">
             <summary className="cursor-pointer font-medium text-ink">查看将写入的内容</summary>
-            <pre className="scroll-elegant mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-all font-mono text-[11px] text-muted">
+            <pre
+              tabIndex={0}
+              role="region"
+              aria-label="将写入的资源预览"
+              className="scroll-elegant mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-all font-mono text-[11px] text-muted"
+            >
               {JSON.stringify(preview.spec, null, 2)}
             </pre>
           </details>

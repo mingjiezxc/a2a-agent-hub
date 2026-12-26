@@ -115,16 +115,16 @@ function UsersContent() {
             />
           </div>
         ) : (
-          <TableWrap>
+          <TableWrap label="用户列表">
             <table className="table-shell">
               <thead>
                 <tr>
-                  <th>用户</th>
-                  <th className="hidden sm:table-cell">身份</th>
-                  <th>角色</th>
-                  <th>状态</th>
-                  <th className="hidden lg:table-cell">最近登录</th>
-                  <th className="text-right">操作</th>
+                  <th scope="col">用户</th>
+                  <th scope="col" className="hidden sm:table-cell">身份</th>
+                  <th scope="col">角色</th>
+                  <th scope="col">状态</th>
+                  <th scope="col" className="hidden lg:table-cell">最近登录</th>
+                  <th scope="col" className="text-right">操作</th>
                 </tr>
               </thead>
               <tbody>

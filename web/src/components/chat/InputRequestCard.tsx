@@ -160,7 +160,7 @@ export function InputRequestCard({
   return (
     <section
       aria-label="等待你的确认"
-      className="flex max-h-[65vh] flex-col rounded-xl border border-accent/30 bg-accent-soft/40 p-4 shadow-sm"
+      className="flex max-h-[65dvh] flex-col rounded-xl border border-accent/30 bg-accent-soft/40 p-4 shadow-sm"
     >
       <div className="flex min-h-0 flex-1 items-start gap-3">
         <span
@@ -182,7 +182,7 @@ export function InputRequestCard({
           </div>
 
           <div
-            className="scroll-elegant mt-2 min-h-0 max-h-[45vh] overflow-y-auto pr-1.5"
+            className="scroll-elegant mt-2 min-h-0 max-h-[45dvh] overflow-y-auto pr-1.5"
             data-input-scroll="true"
           >
             {summary ? (
@@ -329,7 +329,12 @@ function ToolDecision({
         <summary className="cursor-pointer px-2.5 py-1.5 text-xs font-medium text-muted hover:text-ink">
           查看完整参数
         </summary>
-        <pre className="max-h-56 overflow-auto whitespace-pre-wrap break-words border-t border-line px-2.5 py-2 font-mono text-[11px] leading-5 text-muted">
+        <pre
+          tabIndex={0}
+          role="region"
+          aria-label="工具调用完整参数"
+          className="max-h-56 overflow-auto whitespace-pre-wrap break-words border-t border-line px-2.5 py-2 font-mono text-[11px] leading-5 text-muted"
+        >
           {args}
         </pre>
       </details>

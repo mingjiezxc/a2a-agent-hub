@@ -115,16 +115,24 @@ function GroupsContent() {
             />
           </div>
         ) : (
-          <TableWrap>
+          <TableWrap label="用户组列表">
             <table className="table-shell">
               <thead>
                 <tr>
-                  <th>名称</th>
-                  <th className="hidden sm:table-cell">描述</th>
-                  <th>成员</th>
-                  <th className="hidden sm:table-cell">引用 Agent</th>
-                  <th className="hidden lg:table-cell">更新时间</th>
-                  <th className="text-right">操作</th>
+                  <th scope="col">名称</th>
+                  <th scope="col" className="hidden sm:table-cell">
+                    描述
+                  </th>
+                  <th scope="col">成员</th>
+                  <th scope="col" className="hidden sm:table-cell">
+                    引用 Agent
+                  </th>
+                  <th scope="col" className="hidden lg:table-cell">
+                    更新时间
+                  </th>
+                  <th scope="col" className="text-right">
+                    操作
+                  </th>
                 </tr>
               </thead>
               <tbody>

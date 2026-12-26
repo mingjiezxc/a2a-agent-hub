@@ -70,7 +70,12 @@ function DetailRow({ item, colSpan }: { item: AuditItem; colSpan: number }) {
           <div className="min-w-0">
             <p className="mb-1 text-xs text-subtle">Detail</p>
             {detailText ? (
-              <pre className="scroll-elegant max-h-64 overflow-auto rounded-lg border border-line bg-surface p-2 font-mono text-xs leading-5 text-muted">
+              <pre
+                tabIndex={0}
+                role="region"
+                aria-label="审计详情"
+                className="scroll-elegant max-h-64 overflow-auto rounded-lg border border-line bg-surface p-2 font-mono text-xs leading-5 text-muted"
+              >
                 {detailText}
               </pre>
             ) : (
@@ -215,18 +220,18 @@ function AuditContent() {
                 />
               </div>
             ) : (
-              <TableWrap>
+              <TableWrap label="审计日志列表">
                 <table className="table-shell">
                   <thead>
                     <tr>
-                      <th>时间</th>
-                      <th>操作者</th>
-                      <th>动作</th>
-                      <th className="hidden lg:table-cell">对象</th>
-                      <th>结果</th>
-                      <th className="hidden xl:table-cell">IP</th>
-                      <th className="hidden md:table-cell">Trace</th>
-                      <th className="w-16 text-right">详情</th>
+                      <th scope="col">时间</th>
+                      <th scope="col">操作者</th>
+                      <th scope="col">动作</th>
+                      <th scope="col" className="hidden lg:table-cell">对象</th>
+                      <th scope="col">结果</th>
+                      <th scope="col" className="hidden xl:table-cell">IP</th>
+                      <th scope="col" className="hidden md:table-cell">Trace</th>
+                      <th scope="col" className="w-16 text-right">详情</th>
                     </tr>
                   </thead>
                   <tbody>

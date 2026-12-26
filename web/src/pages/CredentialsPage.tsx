@@ -125,7 +125,12 @@ export default function CredentialsPage() {
               <CopyableValue value={mcpEndpoint} label="复制 MCP 端点" size="md" />
             </div>
             <p className="mt-3 text-xs text-subtle">认证 Header</p>
-            <pre className="token-value mt-1 overflow-x-auto px-3 py-2 text-xs">
+            <pre
+              tabIndex={0}
+              role="region"
+              aria-label="认证 Header 示例"
+              className="token-value mt-1 overflow-x-auto px-3 py-2 text-xs"
+            >
 {`Authorization: Bearer ahub_<prefix>_<secret>`}
             </pre>
           </div>
@@ -182,18 +187,18 @@ export default function CredentialsPage() {
             />
           </div>
         ) : (
-          <TableWrap>
+          <TableWrap label="访问令牌列表">
             <table className="table-shell">
               <thead>
                 <tr>
-                  <th>名称</th>
-                  <th className="hidden sm:table-cell">前缀</th>
-                  <th className="hidden lg:table-cell">权限</th>
-                  <th className="hidden xl:table-cell">Agent 范围</th>
-                  <th className="hidden md:table-cell">创建</th>
-                  <th>状态</th>
-                  <th className="hidden lg:table-cell">最近使用</th>
-                  <th className="text-right">操作</th>
+                  <th scope="col">名称</th>
+                  <th scope="col" className="hidden sm:table-cell">前缀</th>
+                  <th scope="col" className="hidden lg:table-cell">权限</th>
+                  <th scope="col" className="hidden xl:table-cell">Agent 范围</th>
+                  <th scope="col" className="hidden md:table-cell">创建</th>
+                  <th scope="col">状态</th>
+                  <th scope="col" className="hidden lg:table-cell">最近使用</th>
+                  <th scope="col" className="text-right">操作</th>
                 </tr>
               </thead>
               <tbody>

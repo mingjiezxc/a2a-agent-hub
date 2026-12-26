@@ -176,7 +176,7 @@ describe('InputRequestCard long ask_user', () => {
     expect(screen.getAllByText(question)).toHaveLength(1)
     const scroller = screen.getByText(question).closest('[data-input-scroll]')
     expect(scroller).not.toBeNull()
-    expect(scroller).toHaveClass('overflow-y-auto', 'max-h-[45vh]')
+    expect(scroller).toHaveClass('overflow-y-auto', 'max-h-[45dvh]')
   })
 
   it('renders markdown in ask_user questions as formatting', () => {

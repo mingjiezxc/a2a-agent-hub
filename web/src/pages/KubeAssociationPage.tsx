@@ -225,15 +225,15 @@ function AssociationWorkspace({ kind, id }: { kind: string; id: string }) {
           {detail.items.length === 0 ? (
             <p className="mt-3 text-xs text-muted">这个关联还没有发现 Agent。</p>
           ) : (
-            <TableWrap className="mt-3">
+            <TableWrap label="Kagent Agent 目录" className="mt-3">
               <table className="table-shell">
                 <thead>
                   <tr>
-                    <th>Agent</th>
-                    <th>模板</th>
-                    <th>模型</th>
-                    <th>状态</th>
-                    <th>操作</th>
+                    <th scope="col">Agent</th>
+                    <th scope="col">模板</th>
+                    <th scope="col">模型</th>
+                    <th scope="col">状态</th>
+                    <th scope="col">操作</th>
                   </tr>
                 </thead>
                 <tbody>

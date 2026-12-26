@@ -142,11 +142,21 @@ function VirtualTokensContent() {
         <div className="mt-3 grid gap-4 md:grid-cols-2">
           <div>
             <p className="text-xs text-subtle">认证 Header</p>
-            <pre className="token-value mt-1 overflow-x-auto px-3 py-2 text-xs">
+            <pre
+              tabIndex={0}
+              role="region"
+              aria-label="认证 Header 示例"
+              className="token-value mt-1 overflow-x-auto px-3 py-2 text-xs"
+            >
 {`Authorization: Bearer ahubvt_<prefix>_<secret>`}
             </pre>
             <p className="mt-3 text-xs text-subtle">A2A 端点（以已授权 Agent 为准）</p>
-            <pre className="token-value mt-1 overflow-x-auto px-3 py-2 text-xs leading-5">
+            <pre
+              tabIndex={0}
+              role="region"
+              aria-label="A2A 端点示例"
+              className="token-value mt-1 overflow-x-auto px-3 py-2 text-xs leading-5"
+            >
 {`GET  /a2a/agents/<agent-id>/.well-known/agent-card.json
 POST /a2a/agents/<agent-id>/rpc`}
             </pre>
@@ -211,7 +221,7 @@ POST /a2a/agents/<agent-id>/rpc`}
             />
           </div>
         ) : (
-          <TableWrap>
+          <TableWrap label="虚拟令牌列表">
             <table className="table-shell">
               <caption className="sr-only">虚拟令牌列表</caption>
               <thead>

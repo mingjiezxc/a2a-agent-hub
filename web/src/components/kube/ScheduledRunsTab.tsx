@@ -99,17 +99,17 @@ export function ScheduledRunsTab({ clusterId, associationId, consoleUrl }: Sched
           description="当前 kagent 中没有可读取的定时任务。如需创建，请在 Kagent UI 的 Schedules 页面操作。"
         />
       ) : (
-        <TableWrap>
+        <TableWrap label="定时任务列表">
           <table className="table-shell">
             <thead>
               <tr>
-                <th>名称</th>
-                <th>Agent</th>
-                <th>Cron / 时区</th>
-                <th>状态</th>
-                <th>下次执行（本地时间）</th>
-                <th>创建者</th>
-                <th>Prompt</th>
+                <th scope="col">名称</th>
+                <th scope="col">Agent</th>
+                <th scope="col">Cron / 时区</th>
+                <th scope="col">状态</th>
+                <th scope="col">下次执行（本地时间）</th>
+                <th scope="col">创建者</th>
+                <th scope="col">Prompt</th>
               </tr>
             </thead>
             <tbody>
