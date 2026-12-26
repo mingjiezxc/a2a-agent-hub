@@ -11,6 +11,7 @@ import {
   type MCPServer,
 } from '../../lib/schemas'
 import { formatRelativeTime } from '../../lib/format'
+import '../../lib/zod-config'
 import { z } from 'zod'
 import { useCurrentUser } from '../../hooks/use-me'
 import { Badge } from '../ui/Badge'

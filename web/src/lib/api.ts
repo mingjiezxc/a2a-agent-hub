@@ -1,3 +1,4 @@
+import './zod-config'
 import { z, ZodError } from 'zod'
 import { getCsrfToken } from './csrf'
 
